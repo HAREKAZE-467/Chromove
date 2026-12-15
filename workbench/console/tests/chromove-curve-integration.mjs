@@ -106,6 +106,8 @@ try{
     assert.ok(!await green(.27));
     await edit();
     async function number(title,value){
+      const more=bar.locator('.transform-more[aria-expanded=false]');
+      if(await more.isVisible())await more.click();
       const input=bar.getByLabel(title,{exact:true});await input.fill(String(value));await input.press('Tab');
     }
     const action=name=>bar.getByRole('button',{name,exact:true});
@@ -143,12 +145,16 @@ try{
     await model.waitFor({timeout:35000});if(!await uv.isVisible())await btn('双视图').click();
     await tree.getByText('弧面校正',{exact:true}).first().click();await until(blue,'重开后保护区');
     const actions=page.locator('.chromove-design-actions:visible').first();
-    await actions.getByText('显示原图').click();
+    async function extra(label){
+      if(!await actions.getByText(label).isVisible())await actions.locator('.design-more').click();
+      await actions.getByText(label).click();
+    }
+    await extra('显示原图');
     await page.locator('#assets [data-asset-id="'+original.image+'"]').waitFor();
     await actions.getByText('变形与贴合').click();await bar.waitFor();
     assert.equal(await bar.getByLabel('横向弧度').inputValue(),'60');
     await action('取消').click();
-    await actions.getByText('再次放置').click();await page.keyboard.press('Escape');
+    await extra('再次放置');await page.keyboard.press('Escape');
     assert.equal((await api(route)).revision,doc.revision);
     const target=layer();
     await actions.getByText('编辑内容').click();await saved('新建分层副本');
@@ -166,7 +172,7 @@ try{
     assert.equal(doc.paint.imageDocuments[documentId].layers[0].opacity,.62);
     if(!await uv.isVisible())await btn('双视图').click();
     await until(blue,'回贴后保留保护区');
-    await actions.getByText('再次放置').click();await click(uv,.32,.47);
+    await extra('再次放置');await click(uv,.32,.47);
     await saved('复用素材');
     assert.equal(doc.paint.layers.length,3);
     assert.equal(layer().image,doc.paint.layers[1].image);assert.notEqual(layer().id,target.id);

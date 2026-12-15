@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-only
 // Only UI copy belongs here. Project keys, filenames and user labels stay intact.
 export const studioNames={
-  workspaces:{material:'创作',drawing:'素材画布',modeling:'建模'},
+  workspaces:{material:'贴图制作',drawing:'素材画布',modeling:'建模'},
   editors:{viewport:'3D 视图',image:'素材画布',scene:'模型结构',properties:'涂装属性',
     layers:'涂装图层',textureSets:'贴图组',imageProperties:'素材属性',imageLayers:'素材图层',library:'素材库'}
 };

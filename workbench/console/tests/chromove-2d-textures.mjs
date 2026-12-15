@@ -87,6 +87,7 @@ try{
   assert.equal(await page.locator('#delivery-dialog').getAttribute('data-task'),'maps');
   await pick('贴图尺寸').selectOption('1024');
   await pick('Shell').uncheck();await pick('Latch').check();
+  if(await page.locator('.map-options[aria-expanded=false]').isVisible())await page.locator('.map-options').click();
   await pick('高度 · 16 位').check();await pick('RGBA 组合').check();
   await pick('A').selectOption('black');
   const first=unzipSync(await download());
@@ -107,6 +108,7 @@ try{
   }
   console.log('PASS PBR 双组 16 张 2K 贴图');
   await selectTask('maps');
+  if(await page.locator('.map-options[aria-expanded=false]').isVisible())await page.locator('.map-options').click();
   await pick('高度 · 16 位').check();
   const third=unzipSync(await download());
   for(const [name,bytes] of Object.entries(third))if(name.endsWith('.png'))assert.equal((await sharp(bytes).metadata()).width,4096);

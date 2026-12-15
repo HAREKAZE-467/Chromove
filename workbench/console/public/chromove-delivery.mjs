@@ -3,7 +3,7 @@ import {installPurpose} from './chromove-purpose-export.mjs';
 const tasks={
   image:['图像 · PNG','按原始画布大小导出 sRGB 图像，保留透明区域。多张图像自动合为 ZIP。'],
   boards:['展示图 · ZIP','选择展示画板，按各自的版式批量输出 PNG 与文件清单。'],
-  maps:['所选贴图 · ZIP','选择贴图和部件，导出时自动准备当前版本的 4K 预览。'],
+  maps:['贴图 PNG · ZIP','默认导出颜色贴图。需要 DDS 和 BLK 时，请选「游戏涂装 DDS」。'],
   pbr:['PBR 材质 · ZIP','默认导出全部贴图组和八张独立贴图，可另选 RGBA 通道组合。'],
   game:['游戏涂装 · DDS','颜色贴图 _c 与可选材质贴图 _n，连同 BLK 一起下载为 ZIP。'],
   texture:['工程贴图 · ZIP','按材质槽整理贴图及工程文件。游戏用 DDS 请选游戏涂装。'],
@@ -27,7 +27,7 @@ export function installDelivery({syncTransfer,exportProject,state}){
     const simple=document.documentElement.dataset.interface==='simple';
     more.hidden=!simple;
     more.setAttribute('aria-expanded',String(expanded));
-    more.textContent=expanded?'收起其他格式':'全部格式';
+    more.textContent=expanded?'收起其他格式':'更多格式';
     for(const tab of tabs){
       const type=tab.dataset.export;
       tab.hidden=simple&&!expanded&&!frequent.includes(type)&&type!==dialog.dataset.task;

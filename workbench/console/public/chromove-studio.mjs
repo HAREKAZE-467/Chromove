@@ -66,7 +66,7 @@ export function installStudio(host,hooks,bridge,getAreas){
     const view=area('viewport'),uv=area('uv');
     const selected=uv?.querySelector('[data-studio-uv][aria-pressed=true]')?.dataset.studioUv;
     const mode=selected&&selected!=='view'?selected:view?.dataset.studioMode||'view';
-    for(const b of rail.children)b.setAttribute('aria-pressed',String(mode===b.dataset.tool));
+    for(const b of rail.children)if(b.dataset.tool)b.setAttribute('aria-pressed',String(mode===b.dataset.tool));
   }
   host.addEventListener('studio-layout',render,{signal});
   host.addEventListener('studio-tool',syncTools,{signal});
@@ -97,6 +97,19 @@ export function installStudio(host,hooks,bridge,getAreas){
     }
     rail.append(b);
   }
+  // In simple mode reveal secondary tools in place. Keep the selected tool visible.
+  const more=button('', '选区、钢笔、蒙版和新建画布',()=>{
+    const expanded=more.getAttribute('aria-expanded')!=='true';
+    more.setAttribute('aria-expanded',String(expanded));
+    more.lastElementChild.textContent=expanded?'收起':'更多';
+    if(expanded)more.scrollIntoView({block:'nearest'});
+    else rail.scrollTop=0;
+  });
+  more.className='studio-tool-more';
+  more.setAttribute('aria-expanded','false');
+  more.setAttribute('aria-label','更多创作工具');
+  more.innerHTML='<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M5 12h1m5 0h1m5 0h1"/></svg><span>更多</span>';
+  rail.append(more);
   delivery.onclick=()=>source.click();
   const monitor=new MutationObserver(()=>delivery.disabled=source.disabled);
   delivery.disabled=source.disabled;monitor.observe(source,{attributeFilter:['disabled']});

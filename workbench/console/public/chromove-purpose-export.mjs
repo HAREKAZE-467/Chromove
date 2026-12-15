@@ -84,6 +84,20 @@ export function installPurpose(state){
       const all=element(group,'div');
       for(const k of keys)channels.push(check(all,k==='height'?'高度 · 16 位':specs[k].name,k,task==='pbr'||k==='color'));
       const packed=check(all,'RGBA 组合','rgba',false);channels.push(packed);
+      if(task==='maps'&&document.documentElement.dataset.interface==='simple'){
+        const more=element(all,'button','更多贴图');
+        more.type='button';more.className='map-options';
+        more.setAttribute('aria-expanded','false');
+        function reveal(open){
+          more.setAttribute('aria-expanded',String(open));
+          more.textContent=open?'收起未选项':'更多贴图';
+          // Selected channels remain visible even after collapsing the list.
+          for(const input of channels)input.parentElement.hidden=!open&&input.value!=='color'&&!input.checked;
+        }
+        more.onclick=()=>reveal(more.getAttribute('aria-expanded')!=='true');
+        all.addEventListener('change',()=>reveal(more.getAttribute('aria-expanded')==='true'));
+        reveal(false);
+      }
       const components=element(group,'div');components.hidden=true;
       const options=scalar.map(k=>[k,specs[k]?.name??(k==='white'?'白色 1':'黑色 0')]);
       for(const [i,label] of [...'RGBA'].entries())rgba.push(choice(components,label,options,['ao','roughness','metallic','alpha'][i]));

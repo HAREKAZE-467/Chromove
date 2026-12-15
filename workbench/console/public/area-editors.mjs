@@ -122,7 +122,15 @@ export function registerAreaEditors(registry,bridge){
       acceptDecal.disabled=cancelDecal.disabled=adjustment.saving();
       const state=adjustment.state();
       transformOptions.hidden=!!state.count||state.protect||adjustment.tool()!=='free';
-      groupOptions.hidden=!state.count||adjustment.tool()!=='free';
+      groupOptions.hidden=state.protect||adjustment.tool()!=='free';
+      advancedTransform.hidden=!!state.count;
+      if(groupOptions.hidden||state.count)advancedTransform.setAttribute('aria-expanded','false');
+      for(const [name,input] of groupInputs){
+        const label=(state.count?'整体':'贴花')+(name==='scale'?'缩放':'旋转');
+        input.setAttribute('aria-label',label);
+        input.parentElement.firstChild.nodeValue=label;
+      }
+      for(const button of groupOptions.querySelectorAll('button'))button.disabled=adjustment.saving();
       const quick=adjustment.tool()==='move'&&!adjustment.dirty();
       acceptDecal.hidden=quick;
       for(const button of singleTools)button.hidden=!!state.count||quick&&button.dataset.decalOption!=='follow';
@@ -154,7 +162,7 @@ export function registerAreaEditors(registry,bridge){
         (state.truncated?'高密度模型仅显示部分范围 · ':'')+'青色为投射范围 · 单击加保护，点红区移除 · 以实际贴图为准':!adjustment.visible()?
         '转动或缩放视图找回贴花 · Esc 取消':state.count?
         '联合变换 · '+state.count+' 层 · 拖动平移 · 四角等比 · 圆点旋转'+(adjustment.tool()==='free'?' · Enter 确认':' · 松手保存'):adjustment.tool()==='move'?
-        (state.follow?'随形移动':'平面移动')+' · 四角等比 · 边点拉伸 · Ctrl+T 更多变换':
+        (state.follow?'随形移动':'平面移动')+' · Alt 拖框复制 · 拖动中 Ctrl 暂停吸附 · Ctrl+T 变换':
         (state.crop?'橙色边点裁切 · 向外拖动可恢复':'四角等比 · 边点拉伸 · 圆点旋转')+' · Enter 确认 · Esc 取消';
       status.title=status.textContent;
     }
@@ -200,7 +208,10 @@ export function registerAreaEditors(registry,bridge){
       }else if(!layerIsVisible(doc.paint.layers,layer)||layerLockOwner(doc.paint.layers,layer)||!projectionIsCurrent(doc,layer)){
         ctx.error(Error('请选择可见、未锁定且绑定当前模型的贴花层'));return true;
       }
-      if(mode!==adjustmentMode)setMode(adjustmentMode);
+      if(mode!==adjustmentMode){
+        advancedTransform.setAttribute('aria-expanded','false');
+        setMode(adjustmentMode);
+      }
       project.setEditorDomain('material');
       const origin={...project.origin(),layerId:layer.id,selection:JSON.stringify(bridge.layerSelection())};
       adjustment.start(origin,group?.projector??layer.projector,doc.paint.assets[layer.image],tool,group);
@@ -995,6 +1006,8 @@ export function registerAreaEditors(registry,bridge){
     for(const [key,label,unit] of [['scale','整体缩放','%'],['rotation','整体旋转','°']]){
       const wrap=el('label'),input=el('input');input.type='number';input.step='any';
       input.setAttribute('aria-label',label);
+      input.title=key==='scale'?'相对进入变换时的大小，100% 为原大小':'输入角度，负值反向旋转';
+      input.dataset.decalField=key;
       const refresh=()=>input.value=Number(adjustment.state()[key].toFixed(3));
       input.onchange=()=>{adjustment.groupField(key,input.valueAsNumber);refresh();};
       input.onkeydown=e=>{
@@ -1005,8 +1018,19 @@ export function registerAreaEditors(registry,bridge){
       };
       groupInputs.set(key,input);wrap.append(label,input,unit);groupOptions.append(wrap);
     }
-    groupOptions.append(button('重置变换',()=>adjustment.groupField('reset',0),'恢复本次调整前的整组位置、比例和角度'));
-    adjustBar.append(...singleTools,transformOptions,groupOptions,zoneControls);
+    for(const degrees of [-90,90]){
+      const turn=button(degrees>0?'+90°':'−90°',()=>adjustment.groupField('rotation',adjustment.state().rotation+degrees),'相对当前角度旋转 '+degrees+'°');
+      turn.dataset.turn=String(degrees);groupOptions.append(turn);
+    }
+    groupOptions.append(button('重置变换',()=>adjustment.groupField('reset',0),'恢复本次调整前的位置、比例和角度'));
+    const advancedTransform=button('形变与裁切',()=>{
+      advancedTransform.setAttribute('aria-expanded',String(advancedTransform.getAttribute('aria-expanded')!=='true'));
+    },'调整宽高、弧度、翻转和裁切');
+    advancedTransform.className='transform-more';
+    advancedTransform.setAttribute('aria-expanded','false');
+    groupOptions.append(advancedTransform);
+    transformOptions.classList.add('decal-shape');
+    adjustBar.append(...singleTools,groupOptions,transformOptions,zoneControls);
     const groupBar=el('div','chromove-transform-actions'),groupLabel=el('span');
     groupBar.hidden=true;groupBar.append(groupLabel,button('整组移动',()=>startDecalAdjustment('move'),'移动所选贴花 · V'),
       button('联合变换',()=>startDecalAdjustment('free'),'移动、等比缩放和旋转 · Ctrl+T'));
@@ -1021,6 +1045,7 @@ export function registerAreaEditors(registry,bridge){
         try{await run(layer,pathSource(project.document,layer.id,true));}
         catch(e){ctx.error(e);}
       },title);
+      if(kind==='decal'&&designButtons.length>=2)node.classList.add('design-extra');
       designButtons.push({kind,node});designBar.append(node);
     }
     designAction('decal','变形与贴合',()=>startDecalAdjustment('free'));
@@ -1032,6 +1057,21 @@ export function registerAreaEditors(registry,bridge){
     designAction('path','双视图改点',layer=>bridge.editSurfacePath(ctx.areaId,layer.id));
     designAction('path','打开路径层',(_,source)=>bridge.refineSurfacePath(source.id,source.layer.id));
     designAction('path','存为素材',(layer,source)=>bridge.stashPath(source.id,layer.id),'保留原路径，将整张透明路径图存入项目图片');
+    const moreDesign=button('更多',()=>expandDesign(moreDesign.getAttribute('aria-expanded')!=='true'),
+      '移动、自由变换、修图、定向、查看原图、替换高清原件或再次放置');
+    function expandDesign(open){
+      moreDesign.setAttribute('aria-expanded',String(open));
+      moreDesign.textContent=open?'收起':'更多';
+    }
+    expandDesign(false);
+    moreDesign.setAttribute('aria-label','更多贴花操作');
+    moreDesign.className='design-more';
+    designBar.append(moreDesign);
+    designBar.addEventListener('keydown',event=>{
+      if(event.key==='Escape'&&moreDesign.getAttribute('aria-expanded')==='true'){
+        event.stopPropagation();expandDesign(false);moreDesign.focus();
+      }
+    });
     function syncDesignActions(){
       designBar.hidden=true;
       if(!shown||artworkPreview||ctx.workspaceName!=='material'||mode!=='view'||!project.document||
@@ -1043,6 +1083,8 @@ export function registerAreaEditors(registry,bridge){
         !layerLockOwner(doc.paint.layers,layer)&&layerIsVisible(doc.paint.layers,layer)&&projectionIsCurrent(doc,layer)?
         'decal':pathSource(doc,layer.id,true)?'path':null;
       if(!kind)return;
+      if(designBar.dataset.layer!==layer.id||kind!=='decal')expandDesign(false);
+      moreDesign.hidden=kind!=='decal';
       designBar.dataset.layer=layer.id;const master=kind==='decal'&&doc.paint.assets[layer.image];
       designName.textContent=layer.name;designName.title=master?layer.name+' · 原件 '+master.width+' × '+master.height:layer.name;
       for(const {node} of designButtons)if(node.dataset.master==='true'&&master)
@@ -1600,9 +1642,24 @@ export function registerAreaEditors(registry,bridge){
       },
       sample:pickMaterial,place:(projector,hit)=>{const origin=placement;if(!origin||origin.layerId!==project.layerId)return;void bridge.validateSurface(hit,origin).then(()=>project.commands([{op:'update',id:origin.layerId,patch:{projector}}],origin)).then(()=>{placement=null;setMode('view');}).catch(ctx.error);},isHandHeld:()=>false,uvClip:()=>null
     });
-    adjustment=createDecalAdjustment({view,viewport,signal,getUV:()=>paired&&shown?bridge.decalPane():null,preview:operation=>project.draft(operation),refine:bridge.refineProjection,
+    adjustment=createDecalAdjustment({view,viewport,signal,
+      centers:()=>{
+        const doc=project.document,selected=new Set(bridge.layerSelection());
+        return doc.paint.layers.filter(l=>l.projector&&l.opacity!==0&&!selected.has(l.id)&&
+          layerIsVisible(doc.paint.layers,l)&&projectionIsCurrent(doc,l)).map(l=>l.projector.center);
+      },
+      getUV:()=>paired&&shown?bridge.decalPane():null,preview:operation=>project.draft(operation),refine:bridge.refineProjection,
       commit:async(operation,origin,hit)=>{
         if(hit)await bridge.validateSurface(hit,origin);
+        if(operation.op==='duplicate'){
+          const before=new Set(project.document.paint.layers.map(l=>l.id));
+          const updated=await project.commands([operation],origin);
+          const copy=updated.paint.layers.find(l=>!before.has(l.id));
+          if(copy&&project.document?.id===origin.id&&project.layerId===origin.layerId){
+            project.selectLayer(copy.id);bridge.revealPlacedLayer(copy);
+          }
+          return updated;
+        }
         return project.commands(Array.isArray(operation)?operation:[operation],origin);
       },exit:()=>{
         const restoreFocus=document.activeElement===document.body||adjustBar.contains(document.activeElement);
@@ -1908,7 +1965,10 @@ export function registerAreaEditors(registry,bridge){
       if(view.hasPointerCapture(cursorPointer))view.releasePointerCapture(cursorPointer);cursorPointer=null;event.stopImmediatePropagation();
     },{capture:true,signal});
     view.addEventListener('dblclick',event=>{
-      if(!event.target.matches('canvas')||artworkPreview||inModeling()||event.button!==0||
+      // Pointer capture can retarget the second click to the selection frame.
+      const frameHit=adjustment.active()&&(event.target===view||
+        event.target.matches('.decal-transform-frame,.decal-transform-frame [data-decal-handle="move"]'));
+      if(!(event.target.matches('canvas')||frameHit)||artworkPreview||inModeling()||event.button!==0||
          event.altKey||event.ctrlKey||event.metaKey||event.shiftKey||bridge.busy()||picking||
          armedAsset||bridge.materialPreview().inspection||painter.isEditing()||modeler.isDragging()||
          regionGesture.armed()||focusGesture.armed()||view.dataset.renderPhase==='paused')return;

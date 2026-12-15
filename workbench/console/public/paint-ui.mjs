@@ -587,10 +587,12 @@ const assetViewer=createImageViewer({resolve:id=>{
 const imageShelf=createImageShelf({
   read:()=>doc,selected:()=>selectedAsset,busy:()=>busy,choose:selectModelAsset,view:showAsset,
   refresh:()=>{if(doc){renderAssets();renderAssetRoles();libraryUI?.sync();}},
+  currentLayer:()=>selection.size===1?layer()?.id:null,
   locate:({material,layer:item})=>{
     if(busy||hasActiveEdits()||areaSystem?.hasDecalDraft()||!areaSystem?.revealMaterialLayer(material,item.id)){
       imageShelf.notice('请先结束当前操作，再定位贴花');return;
     }
+    revealPlacedLayer(item.id);
     if(material===doc.source.material&&projectionIsCurrent(doc,item))areaSystem.frameAssetLayer(item);
   }
 });
@@ -1340,6 +1342,58 @@ function renderProperties(form=$('properties'),scope=null){
     duplicate.disabled=items.some(item=>{const owner=lockOwner(item);return !!owner&&owner!==item;});
     if(areaSystem)actions.append(localButton('联合变换',()=>areaSystem.adjustSelectedDecal()));
     actions.append(group,duplicate);
+    const batch=propertySection(form,'batch-edit','批量修改',{hint:items.length+' 层'});
+    batch.classList.add('batch-layer-fields');
+    const commonOpacity=items.every(item=>item.opacity===items[0].opacity);
+    const opacity=element('input');
+    opacity.type='number';opacity.min='0';opacity.max='100';opacity.step='any';
+    opacity.placeholder=commonOpacity?Math.round((items[0].opacity??1)*100)+'%':'混合';
+    const blend=element('select'),image=element('select');
+    blend.add(new Option('保持原样',''));
+    for(const [value,title] of channelBlendChoices('color'))blend.add(new Option(title,value));
+    image.add(new Option('保持原图',''));
+    const canReplace=items.every(item=>canEditArtwork(item)&&!item.instanceId);
+    if(canReplace)for(const [value,title] of choices)image.add(new Option(title,value));
+    const row=(label,node,key)=>{
+      const wrap=element('label',label);node.dataset.batch=key;node.setAttribute('aria-label','批量'+label);
+      wrap.append(node);batch.append(wrap);
+    };
+    row('不透明度 %',opacity,'opacity');
+    if(!items.some(item=>item.kind==='group'))row('颜色混合',blend,'blend');
+    if(canReplace)row('替换原图',image,'image');
+    const blocked=items.some(lockOwner)||items.length>128||items.some(item=>item.instanceId||item.id.startsWith('surface-'));
+    const message=element('small');
+    const operations=()=>items.flatMap(item=>{
+      const patch={};
+      if(opacity.value!==''&&opacity.valueAsNumber/100!==(item.opacity??1))patch.opacity=opacity.valueAsNumber/100;
+      if(blend.value&&blend.value!==layerChannelBlend(item,'color'))patch.blend=blend.value;
+      if(image.value&&image.value!==item.image)patch.image=image.value;
+      return Object.keys(patch).length?[{op:'update',id:item.id,patch}]:[];
+    });
+    const apply=button('应用到所选图层',()=>{
+      checkTarget();
+      if(blocked||items.length!==selection.size||items.some(item=>!selection.has(item.id))||
+        !opacity.validity.valid||areaSystem?.hasDecalDraft()||hasActiveEdits())throw Error('请先完成当前编辑，再检查所选图层');
+      const changes=operations();
+      if(!changes.length)throw Error('没有需要修改的图层');
+      return command(changes);
+    });
+    apply.dataset.batch='apply';
+    const update=()=>{
+      const count=operations().length;
+      apply.disabled=blocked||!count||!opacity.validity.valid;
+      message.textContent=blocked?(items.length>128?'一次最多修改 128 层':items.some(lockOwner)?'请先排除锁定图层':'关联图层请单独编辑'):
+        !opacity.validity.valid?'不透明度范围为 0 到 100':count?'将修改 '+count+' 层，可一次撤销':'留空的项目保留原值';
+    };
+    for(const control of [opacity,image,blend]){
+      control.disabled=blocked;
+      control.addEventListener('input',update);control.addEventListener('change',update);
+    }
+    opacity.onkeydown=e=>{
+      if(e.key==='Enter'){e.preventDefault();e.stopPropagation();apply.click();}
+      if(e.key==='Escape'){e.preventDefault();e.stopPropagation();opacity.value='';update();opacity.blur();}
+    };
+    batch.append(message,apply);update();
     const section=propertySection(form,'selection','图层操作');
     appendLayerFolderPicker(section,items,commandTarget);
     section.append(actions);return;
@@ -1690,7 +1744,10 @@ function renderProperties(form=$('properties'),scope=null){
     const projection=propertySection(form,'projection',l.space==='uv'?'图像变换':'贴花变换');
     const sourceAsset=doc.paint.assets[l.image];
     if(!l.text&&sourceAsset&&(l.projector||l.space==='uv')){
-      projection.append(element('small','原件 '+sourceAsset.width+' × '+sourceAsset.height+' · 4K 合成读取原件'),
+      const reveal=localButton('定位原图 · '+imageShelf.title(l.image),()=>revealImage(l.image));
+      reveal.className='decal-source-link';
+      reveal.title='在项目素材库中显示 '+imageShelf.title(l.image);
+      projection.append(reveal,element('small','原件 '+sourceAsset.width+' × '+sourceAsset.height+' · 4K 合成读取原件'),
         localButton('原位替换高清原件…',()=>replaceMaster(l)));
     }
     if(l.text)projection.append(localButton('编辑文字…',()=>editTextLayer(l)));
@@ -2825,9 +2882,12 @@ function syncAssetApplyLabel(){
 }
 $('asset-role').addEventListener('change',syncAssetApplyLabel);
 function revealImage(id){
-  if(!doc?.paint.assets[id]||busy||areaSystem?.hasDecalDraft())return;
+  if(!doc?.paint.assets[id]||busy)return;
+  if(areaSystem?.hasDecalDraft()){$('status').textContent='请先确认或取消贴花变换，再定位原图';return;}
   areaSystem?.areas.openEditor('library',{reuse:'shader'});
-  imageShelf.reset();libraryUI.showImages();renderAssets();selectModelAsset(id);
+  const visibleTile=$('assets').querySelector('[data-asset-id="'+CSS.escape(id)+'"]');
+  if(!visibleTile||imageShelf.batch)imageShelf.reset();
+  libraryUI.showImages();renderAssets();selectModelAsset(id);syncModelAssets();
   const tile=$('assets').querySelector('[data-asset-id="'+CSS.escape(id)+'"]');
   tile?.scrollIntoView({block:'nearest'});tile?.focus({preventScroll:true});
 }
@@ -2932,12 +2992,14 @@ function stopAssetComparison(){
   comparingAsset=null;
   areaSystem.project.draft(null);
   compareAsset.removeAttribute('aria-pressed');
+  compareAsset.textContent='按住对比';
 }
 function compareModelAsset(){
   const op=modelReplacement();
   if(!op||busy||comparingAsset||areaSystem.hasDecalDraft())return;
   comparingAsset={id:doc.id,revision:doc.revision,layerId:op.id};
   compareAsset.setAttribute('aria-pressed','true');
+  compareAsset.textContent='松开恢复';
   areaSystem.project.draft(op);
 }
 compareAsset.onpointerdown=event=>{

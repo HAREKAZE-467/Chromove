@@ -2,12 +2,14 @@
 
 **直接在 3D 模型上设计涂装。** 转动模型决定构图，沿着曲面画蒙版，在旁边的 2D 贴图上精修边缘。Chromove 从《战争雷霆》涂装制作出发，也适合给车辆、道具和其他三维模型设计表面纹理。
 
-[下载 Windows x64 预发布版](https://github.com/HAREKAZE-467/Chromove/releases/tag/v0.1.0-alpha.1) · [使用说明](docs/windows.md) · [提交 Issue](https://github.com/HAREKAZE-467/Chromove/issues/new) · [从源码构建](docs/build.md) · [English](README.en.md)
+[下载 Windows x64 预发布版](https://github.com/HAREKAZE-467/Chromove/releases/tag/v0.1.1) · [使用说明](docs/windows.md) · [提交 Issue](https://github.com/HAREKAZE-467/Chromove/issues/new) · [从源码构建](docs/build.md) · [English](README.en.md)
 
 ![Chromove 随形布色 · 直接在 3D 模型上设计涂装，右侧为 J-35 长门白无垢金属漆版](docs/images/Chromove-J35.png)
 
 
 拿封面这套涂装来说，长门的脸放在哪里，才不会被机身的转折打断？「長門」两个字顺着机翼排开，从斜上方看还能读清吗？这些问题，转动模型、边画边看，往往就有了答案。
+
+**0.1.1 公测更新**　按 V 后按住 Alt 拖动选中的贴花框即可复制，拖动时可对齐中心。多选图层可以批量换图和调整不透明度。[查看更新记录](CHANGELOG.md)
 
 ## 从 Arachne 到 Chromove
 
@@ -38,14 +40,14 @@ Chromove 基于 [AvroraCL 的 Arachne](https://github.com/AvroraCL/arachne) 继�
 
 ## 第一次使用，先给模型加一个自己的标记
 
-1. 在[发布页](https://github.com/HAREKAZE-467/Chromove/releases/tag/v0.1.0-alpha.1)的 **Assets** 中下载 `Chromove-0.1.0-alpha.1-Windows-x64.zip` 和 `SHA256SUMS.txt`。按[使用说明](docs/windows.md)核对校验值，完整解压到新目录，打开 `Chromove.exe`。
+1. 在[发布页](https://github.com/HAREKAZE-467/Chromove/releases/tag/v0.1.1)的 **Assets** 中下载 `Chromove-0.1.1-Windows-x64.zip` 和 `SHA256SUMS.txt`。按[使用说明](docs/windows.md)核对校验值，完整解压到新目录，打开 `Chromove.exe`。
 2. 打开示例工程，切到「双视图」。把一张带透明背景的 PNG 拖到模型上。
 3. 拖动框内移动，拖动四角缩放，拖动圆点旋转。按 `Ctrl + T` 进入自由变换，`Enter` 确认，`Esc` 取消。
 4. 转动模型检查侧面，再到 2D 视图放大检查边缘。保存工程副本，需要交付时再导出贴图。
 
 > **Alpha 试用提醒**
 >
-> 当前版本为 v0.1.0-alpha.1，Windows x64 便携包未签名。请使用工程副本试用，替换游戏文件前先在独立目录核对结果。部分 UV 接缝仍需手工检查，AI 改图和拆层效果仍在验证。游戏客户端和全新系统安装尚未完成最终验收。
+> 当前版本为 v0.1.1，Windows x64 便携包未签名。请使用工程副本试用，替换游戏文件前先在独立目录核对结果。部分 UV 接缝仍需手工检查，AI 改图和拆层效果仍在验证。游戏客户端和全新系统安装尚未完成最终验收。
 
 ## 欢迎提交 Issue
 

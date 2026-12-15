@@ -3,7 +3,7 @@
 在发布页选择名称包含 Windows-x64 的 ZIP。将压缩包与 SHA256SUMS.txt 下载到同一目录。在该目录打开 PowerShell 核对校验值。
 
 ```powershell
-Get-FileHash -Algorithm SHA256 -LiteralPath .\Chromove-0.1.0-alpha.1-Windows-x64.zip
+Get-FileHash -Algorithm SHA256 -LiteralPath .\Chromove-0.1.1-Windows-x64.zip
 Get-Content .\SHA256SUMS.txt
 ```
 

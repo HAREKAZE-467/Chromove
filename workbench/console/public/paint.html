@@ -140,13 +140,13 @@
   </nav>
   <button type="button" data-interface-switch id="interface-mode">简易模式</button>
   <nav class="area-switch" aria-label="制作区域">
-    <button type="button" data-area-mode="material" title="模型贴图、图层和材质" aria-pressed="false" disabled>创作</button>
+    <button type="button" data-area-mode="material" title="模型贴图、图层和材质" aria-pressed="false" disabled>贴图制作</button>
     <button type="button" data-area-mode="drawing" aria-pressed="true" title="独立素材与分层内容编辑" disabled>素材画布</button>
     <button type="button" data-area-mode="modeling" aria-pressed="false" disabled>建模</button>
     <button type="button" id="poster-workspace" aria-pressed="false" aria-haspopup="dialog" title="模型渲染、智能处理、海报排版和导出" disabled>海报</button>
   </nav>
   <nav id="studio-views" aria-label="创作视图" hidden>
-    <button data-canvas="viewport">3D 模型</button><button data-canvas="uv" title="完整 UV 贴图">2D 贴图</button><button data-canvas="both">双视图</button>
+    <button data-canvas="viewport">3D 模型</button><button data-canvas="both" title="模型与贴图并排编辑">双视图</button><button data-canvas="uv" title="完整 UV 贴图">2D 贴图</button>
   </nav>
   <span class="window-project-title" hidden></span>
   <div class="project-tools" role="group" aria-label="工程保存">
@@ -159,7 +159,7 @@
       <span></span>
     </button>
     <div class="project-save-settings">
-      <label class="project-autosave" title="定时写入正式工程。关闭后，编辑仅写入恢复草稿。"><input id="project-autosave" type="checkbox" checked>自动保存</label>
+      <label class="project-autosave" title="定时写入正式工程。关闭后，编辑仅写入恢复草稿。"><input id="project-autosave" aria-label="自动保存" type="checkbox" checked><span>自动保存</span></label>
       <details class="paint-menu project-save-menu" name="paint-menubar-menu">
         <summary aria-label="自动保存间隔" title="自动保存间隔">
           <span id="project-autosave-interval">5 分钟</span>
@@ -726,10 +726,10 @@
   <header><strong id="delivery-title">导出</strong><small id="delivery-revision"></small><button id="close-delivery" type="button" autofocus>关闭</button></header>
   <nav id="export-types" aria-label="导出内容">
     <button data-export="image">图像</button>
-    <button data-export="maps">所选贴图</button>
+    <button data-export="maps">贴图 PNG</button>
     <button data-export="pbr">PBR 材质</button>
     <button data-export="boards">展示图</button>
-    <button data-export="game" aria-pressed="true">游戏涂装</button>
+    <button data-export="game" aria-pressed="true">游戏涂装 DDS</button>
     <button data-export="texture">引擎预设</button>
     <button data-export="model">带贴图 GLB</button>
     <button data-export="render">渲染图片</button>

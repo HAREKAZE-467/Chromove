@@ -127,7 +127,8 @@ figure img{width:100%;aspect-ratio:1;object-fit:contain;background:#353535;borde
 :host(:not([data-detached],[data-size=mini]))>section{width:min(var(--panel-width),100vw - 16px);height:min(var(--panel-height),100dvh - 24px)}
 #resize-panel{position:absolute;bottom:0;right:0;width:15px;height:15px;cursor:nwse-resize;touch-action:none;background:repeating-linear-gradient(135deg,transparent 0 2px,#888 2px 3px);clip-path:polygon(100% 10%,100% 100%,10% 100%)}
 :host([data-detached]) #resize-panel,:host([data-size=mini]) #resize-panel{display:none}
-#connection{color:var(--accent);font-size:12px;white-space:nowrap}
+.head #connection{width:auto;max-width:96px;overflow:hidden;text-overflow:ellipsis;color:var(--accent);font-size:12px;white-space:nowrap}
+.head button:focus-visible{outline:2px solid var(--accent);outline-offset:-2px}
 #dialog-input{display:block;padding:6px;background:#1d1d1e;border-radius:12px;border:1px solid #514b46}
 #dialog-input:focus-within{border-color:var(--accent)}
 #dialog-input textarea{display:block;width:100%;border:0;outline:0;background:none}

@@ -2,7 +2,7 @@
 export const template=`
 <div class="head" data-grip>
   <svg viewBox="0 0 24 24" width="19" height="19" fill="none" stroke="currentColor" stroke-width="1.6" aria-hidden="true"><path d="m3 8 9-5 9 5-9 5zM3 12l9 5 9-5M3 16l9 5 9-5"/></svg>
-  <strong>创作助手</strong><button id="home" aria-label="返回会话" title="返回会话">↩</button><button id="tools" title="工具与记录" aria-expanded="false">☰</button><button id="connection" title="连接与模型设置">连接 ▾</button>
+  <strong>创作助手</strong><button id="home" aria-label="返回会话" title="返回会话">↩</button><button id="tools" aria-label="工具与记录" title="工具与记录" aria-expanded="false">☰</button><button id="connection" title="连接与模型设置">连接 ▾</button>
   <span class="space" data-grip></span>
   <button data-action="prefs" title="AI 与自动化设置" aria-label="AI 与自动化设置">⚙</button>
   <button data-action="mini" title="迷你指令栏" aria-label="迷你指令栏">−</button>
@@ -25,7 +25,7 @@ export const template=`
 </nav>
 <main>
   <div class="column">
-    <section id="timeline" hidden><div id="events"></div><p id="welcome-line">描述想法，或粘贴图片开始。选中贴花后可直接输入移动、缩放指令。</p></section>
+    <section id="timeline" hidden><div id="events"></div><p id="welcome-line">输入想法或粘贴图片。选中贴花后，可以直接说「向右移动一点」。</p></section>
     <details id="brief-panel">
       <summary>工程要求与接手</summary>
       <div id="brief-form">

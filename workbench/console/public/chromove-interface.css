@@ -22,8 +22,39 @@
   justify-content:center;gap:3px;padding:4px;flex:none
 }
 :root[data-interface=simple] #studio-tools button span{display:block;font-size:12px;line-height:16px}
-:root[data-interface=simple] #studio-tools button:is([data-tool=select],[data-tool=pen],[data-tool=mask],[data-tool=new]):not([aria-pressed=true]){display:none}
-:root[data-interface=simple] #studio-tools button[data-tool=paint]{margin-top:8px}
+:root[data-interface=simple] #studio-tools:has(.studio-tool-more[aria-expanded=false]) button:is([data-tool=select],[data-tool=pen],[data-tool=mask],[data-tool=new]):not([aria-pressed=true]){display:none}
+:root[data-interface=simple] #studio-tools button[data-tool=paint]{margin-top:4px}
+#studio-tools .studio-tool-more,.chromove-design-actions .design-more{display:none}
+:root[data-interface=simple] #studio-tools .studio-tool-more,
+:root[data-interface=simple] .chromove-design-actions .design-more:not([hidden]){display:flex;align-items:center;justify-content:center}
+:root[data-interface=simple] .chromove-design-actions:has(.design-more[aria-expanded=false]) .design-extra{display:none}
+#studio-tools .studio-tool-more,.chromove-design-actions .design-more{color:var(--studio-light)}
+#studio-tools .studio-tool-more[aria-expanded=true]{background:var(--studio-selection)}
+#studio-tools button:focus-visible,.chromove-design-actions button:focus-visible,#studio-views button:focus-visible{
+  outline:2px solid var(--studio-light);outline-offset:-2px
+}
+/* Keep the direct manipulation controls available through the same disclosure. */
+:root[data-interface=simple] #workspace .editor-viewport-stage:has(>.chromove-design-actions:not([hidden])>.design-more:not([hidden])[aria-expanded=false])>.editor-viewport>.area-projector-gizmo{display:none}
+/* The projector and layer toolbars share the viewport anchor. */
+#workspace .editor-viewport-stage:has(>.chromove-design-actions:not([hidden]))>.editor-viewport>.area-projector-gizmo{bottom:58px;max-width:calc(100% - 24px);overflow-x:auto}
+#workspace .chromove-design-actions{box-sizing:border-box;max-width:calc(100% - 24px);overflow-x:auto}
+#workspace .chromove-design-actions>span{max-width:clamp(72px,10vw,155px)}
+#workspace .chromove-design-actions button{border-radius:4px}
+#workspace .chromove-design-actions button:hover{background:var(--studio-selection);color:var(--studio-light)}
+#workspace #studio-tools button[aria-pressed=true]{box-shadow:inset 3px 0 var(--studio-orange)}
+#delivery-dialog #purpose-options .map-options{background:#40342c;color:#ffcaab;padding:4px 10px;border:0;border-radius:4px;cursor:pointer}
+#delivery-dialog #purpose-options label[hidden]{display:none!important}
+#delivery-dialog #export-types [data-export]{white-space:nowrap;padding-inline:9px}
+.paint-menubar #interface-mode{background:transparent;border-color:transparent;color:#c4bfba}
+.paint-menubar #interface-mode:hover{background:#393532;color:#fff}
+.paint-menubar #studio-views{background:transparent;border-radius:0;border-left:1px solid #434141;padding-left:9px;gap:2px}
+.paint-menubar #studio-views button[aria-pressed=true]{box-shadow:inset 0 -2px var(--studio-orange);background:#332e2b}
+.paint-menubar #agent-follow span{display:none}
+.paint-menubar #agent-follow{min-width:27px}
+.paint-menubar .project-save-settings:has(input:not(:checked)) .project-autosave{color:#ffb789}
+@media(max-height:640px){
+  :root[data-interface=simple] #studio-tools button{height:41px;gap:0;padding:2px}
+}
 #delivery-dialog #export-types button[hidden]{display:none}
 #delivery-dialog #export-types #export-more{color:#d9ab8c;background:#302b27;margin-top:5px;font-size:13px}
 @media(max-width:1370px){
@@ -45,6 +76,13 @@
 
 /* The full controls stay bound to the same selection in either mode. */
 #workspace #shelf-more,#workspace .channel-more{display:none}
+:root[data-interface=simple] #workspace :is(#shelf-more,.channel-more)[aria-expanded=true]{box-shadow:inset 0 -2px var(--studio-orange)}
+:root[data-interface=simple] #workspace #shelf-tools button:focus-visible,
+#workspace #layers .layer-select:focus-visible,#workspace .channel-more:focus-visible{outline:2px solid var(--studio-light);outline-offset:-2px}
+#workspace #layers .layer-select:hover{background-color:#ffffff0a}
+#workspace #shelf-tools #shelf-more{white-space:nowrap;flex-shrink:0}
+#workspace #shelf-tools #shelf-more::after{content:' ›';margin-left:4px}
+#workspace #shelf-tools #shelf-more[aria-expanded=true]::after{content:' ‹'}
 :root[data-interface=simple] #workspace #shelf-more,
 :root[data-interface=simple] #workspace .channel-more{
   display:inline-flex;align-items:center;justify-content:center;
@@ -57,12 +95,30 @@
 :root[data-interface=simple] #workspace .property-channel-switches:has(.channel-more[aria-expanded=false])
   [data-channel-key]:not([data-channel-key=color]):not(:has(input:checked)){display:none}
 :root[data-interface=simple] #workspace [data-editor=library]:has(#shelf-more[aria-expanded=false]) :is(
-  #shelf-catalog,#shelf-edit,#shelf-sort,.custom-select:has(#shelf-sort),#asset-role,.custom-select:has(#asset-role),#apply-asset,#model-compare
+  #shelf-catalog,#shelf-edit,#shelf-sort,.custom-select:has(#shelf-sort),#asset-role,.custom-select:has(#asset-role),#apply-asset,#model-compare:disabled
 ){display:none}
 #workspace #shelf-tools:has(#shelf-more[aria-expanded=true]) #model-asset-actions :is(#model-directed,#asset-draw):enabled,
 :root[data-interface=professional] #workspace #model-asset-actions :is(#model-directed,#asset-draw):enabled{display:inline-flex}
 #workspace #shelf-tools #shelf-more{order:2;margin-left:auto}
 #workspace #shelf-tools #model-asset-actions{min-width:min-content}
+#workspace #model-compare[aria-pressed=true],#workspace .transform-more[aria-expanded=true]{background:var(--studio-selection);color:var(--studio-light)}
+#workspace .transform-more{display:none}
+:root[data-interface=simple] #workspace .transform-more:not([hidden]){display:inline-flex;align-items:center}
+:root[data-interface=simple] #workspace .chromove-decal-options:has(.transform-more[aria-expanded=false]) + .decal-shape{display:none}
+#workspace .chromove-decal-options [data-decal-field]{min-width:62px}
+#workspace .decal-source-link{max-width:100%;white-space:nowrap;text-overflow:ellipsis;overflow:hidden;text-align:left;color:var(--studio-light)}
+#workspace .property-section-body.batch-layer-fields{display:grid;gap:4px;padding-block:5px}
+#workspace .batch-layer-fields label{display:grid;margin-block:0;min-height:26px;grid-template-columns:90px minmax(0,1fr);align-items:center;font-size:12px}
+#workspace .batch-layer-fields :is(input,select,.custom-select){width:100%;min-width:0;box-sizing:border-box}
+#workspace .batch-layer-fields small{font-size:12px;color:#c6c0bb}
+#workspace .batch-layer-fields button[data-batch=apply]:enabled{background:var(--studio-selection);color:var(--studio-light)}
+.decal-move-guide{position:absolute;inset:0;pointer-events:none;overflow:hidden}
+.decal-move-guide i{position:absolute;background:#ffbf82;box-shadow:0 0 2px #382317}
+.decal-move-guide i:first-child{width:1px;top:0;bottom:0}
+.decal-move-guide i:nth-child(2){height:1px;left:0;right:0}
+.decal-move-guide span{position:absolute;top:36px;left:50%;transform:translateX(-50%);padding:4px 8px;border-radius:4px;background:#211d19ed;color:#ffd1a8;font:12px/1.5 system-ui;white-space:nowrap}
+#workspace .decal-source-link:hover{text-decoration:underline}
+#shelf-uses [aria-current=true]{box-shadow:inset 3px 0 var(--studio-orange);background:var(--studio-selection)}
 :root[data-interface=simple] #delivery-dialog:is([data-task=maps],[data-task=game]) .delivery-overview{
   padding:4px 0;background:transparent;align-items:center
 }
@@ -75,9 +131,30 @@
   html[data-windows-titlebar] .paint-menubar .area-switch button{padding-inline:4px}
 }
 @media(max-width:1290px){
-  html[data-windows-titlebar] .paint-menubar .project-save-settings{display:none}
+  .paint-menubar .project-autosave span{display:none}
 }
 
+/* Keep save controls reachable alongside the native caption buttons. */
+html .paint-menubar .project-tools .project-save-settings{display:inline-flex}
+@media(max-width:1180px){
+  .paint-menubar .project-tools{gap:3px;padding-left:2px}
+  .paint-menubar .project-autosave{padding-inline:3px}
+  .paint-menubar #studio-views{margin-inline:3px;padding-left:4px}
+}
+@media(max-width:1230px){
+  html .paint-menubar,html[data-windows-titlebar] .paint-menubar{
+    display:grid;grid-template-columns:auto auto minmax(0,1fr) auto;grid-template-rows:34px 32px;
+    align-items:center;row-gap:0;height:auto
+  }
+  .paint-menubar #open-welcome{grid-area:1/1}
+  .paint-menubar .app-menus{grid-area:1/2}
+  .paint-menubar .window-project-title{grid-area:1/3}
+  .paint-menubar .project-tools{grid-area:1/4}
+  .paint-menubar #interface-mode{grid-area:2/4;justify-self:end}
+  .paint-menubar .area-switch{grid-area:2/1/3/3;justify-self:start}
+  .paint-menubar #studio-views{grid-area:2/3/3/5;justify-self:start}
+  .paint-menubar .area-switch button,.paint-menubar #studio-views button{padding-inline:6px}
+}
 #new-paint-dialog:not(.model-import){width:min(550px,95vw)}
 #new-paint-dialog:not(.model-import) .paint-form-content>label:not([hidden]){grid-template-columns:142px minmax(0,1fr)}
 #new-paint-form #new-paint-model-drop{border:1px dashed #886044;border-radius:6px;background:#302a26;padding:10px}

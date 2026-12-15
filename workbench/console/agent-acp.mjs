@@ -38,7 +38,7 @@ export function openACP(file,cwd,{provider,launch,timeout,onClose,onEvent=()=>{}
   return {
     async initialize(){
       const result=await pipe.request('initialize',{
-        protocolVersion:1,clientCapabilities:{},clientInfo:{name:'chromove',version:'0.1.0'}
+        protocolVersion:1,clientCapabilities:{},clientInfo:{name:'chromove',version:'0.1.1'}
       });
       if(result.protocolVersion!==1)throw Error('protocol_error');
       const caps=result.agentCapabilities;

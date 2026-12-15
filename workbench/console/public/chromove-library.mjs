@@ -22,7 +22,7 @@ export function projectImages(paint,slot){
   return usage;
 }
 
-export function createImageShelf({read,selected,refresh,choose,view,locate,busy}){
+export function createImageShelf({read,selected,refresh,choose,view,locate,busy,currentLayer=()=>null}){
   const $=id=>document.getElementById(id);
   const grid=$('assets'),input=$('asset-search'),filter=$('shelf-filter'),edit=$('shelf-edit');
   const star=$('shelf-star'),multi=$('shelf-multi'),all=$('shelf-all'),find=$('shelf-find');
@@ -150,6 +150,7 @@ export function createImageShelf({read,selected,refresh,choose,view,locate,busy}
     if(star.dataset.icon!==icon){star.dataset.icon=icon;star.innerHTML=workspaceIcons[icon];}
     find.hidden=!refs||!tools.hasAttribute('data-model');
     find.textContent='定位贴花'+(refs?' · '+refs.length:'');
+    find.title=refs?.map(({layer,material})=>layer.name+' · '+material).join('\n')||'';
     find.disabled=busy();
     $('shelf-source').disabled=busy();
     $('shelf-clear').hidden=!input.value&&mode==='all'&&sort.value==='default';
@@ -190,6 +191,9 @@ export function createImageShelf({read,selected,refresh,choose,view,locate,busy}
     list.replaceChildren(...refs.map((ref,i)=>{
       const {layer,material}=ref;
       const b=node('button','',String(i+1)+' · '+layer.name+'  /  '+material+(layer.visible===false?' · 隐藏':''));
+      const active=material===read().source.material&&layer.id===currentLayer();
+      if(active){b.setAttribute('aria-current','true');b.textContent+=' · 当前';}
+      if(layer.locked)b.textContent+=' · 已锁定';
       b.type='button';b.onclick=()=>{picker.close();locate(ref);};return b;
     }));
     if(refs.length)picker.showModal();

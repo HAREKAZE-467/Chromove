@@ -643,6 +643,14 @@ function applyOperations(next,operations,registered,{compact=false,textureSeeds,
         }
       });
       p.layers.splice(index,0,...layers);
+      if(Object.hasOwn(o,'copyProjector')){
+        const copy=layers[0];
+        if(layers.length!==1||copy.kind!=='decal'||!copy.projector||copy.instanceId||!o.copyProjector)
+          throw Error('只能拖动复制单个独立投射贴花');
+        const update=editMaterialProperties('materialUpdate',p.layers,{targetId:copy.id},{projector:o.copyProjector},copy);
+        Object.assign(copy,update.fields);
+        reproject.push(copy.id);
+      }
       continue;
     }
     if(op==='move'){
