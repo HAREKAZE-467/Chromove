@@ -1,0 +1,134 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import {spawnSync} from 'node:child_process';
+import fs from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
+import {callPathKernel,dataDirectory,checkedRootAliases} from '../release-paths.mjs';
+import {portableSource,resolveSource,workspaceRoot} from '../workspace-paths.mjs';
+import {checkWorkbenchRuntime,paintKernelName,paintToolsPath} from '../paint-tools.mjs';
+import {createFileFingerprint} from '../file-fingerprint.mjs';
+import {APP_VERSION,PACKAGE_VERSION,RELEASE_TAG} from '../public/app-version.mjs';
+
+test('native runtime preflight loads the drawing library and diagnoses missing or damaged components',{
+  skip:!fs.existsSync(paintToolsPath())&&'build the Rust workbench tools'
+},t=>{
+  const dir=fs.mkdtempSync(path.join(os.tmpdir(),'阿拉克涅 运行时-'));
+  t.after(()=>fs.rmSync(dir,{recursive:true,force:true}));
+  const tool=paintToolsPath(),kernel=path.join(path.dirname(tool),paintKernelName());
+  const check=(library,...required)=>spawnSync(tool,['check-runtime',library,...required],{encoding:'utf8',windowsHide:true});
+  const valid=check(kernel);
+  assert.equal(valid.status,0,valid.stderr);
+  assert.deepEqual(checkWorkbenchRuntime(),{api:2,version:APP_VERSION});
+  assert.equal(spawnSync(tool,['--version'],{encoding:'utf8'}).stdout.trim(),'arachne-paint-tools '+APP_VERSION);
+  const missingRuntime=check(kernel,path.join(dir,'缺少的 组件'));
+  assert.equal(missingRuntime.status,1);
+  assert.match(missingRuntime.stderr,/内置运行时不完整.*缺少的 组件/);
+  const absent=check(path.join(dir,paintKernelName()));
+  assert.equal(absent.status,1);
+  assert.match(absent.stderr,/找不到内置绘制库/);
+  const damaged=path.join(dir,paintKernelName());
+  fs.writeFileSync(damaged,'incomplete native component');
+  const invalid=check(damaged);
+  assert.equal(invalid.status,1);
+  assert.match(invalid.stderr,/内置绘制库无法加载/);
+});
+
+test('worker fingerprints follow replacement even when size and mtime are unchanged',t=>{
+  const dir=fs.mkdtempSync(path.join(os.tmpdir(),'arachne-fingerprint-'));
+  t.after(()=>fs.rmSync(dir,{recursive:true,force:true}));
+  const file=path.join(dir,'tool'),next=path.join(dir,'tool.next');
+  let reads=0;
+  const fingerprint=createFileFingerprint(path=>{reads++;return fs.readFileSync(path,'utf8');});
+  assert.equal(fingerprint(file),null);
+  fs.writeFileSync(file,'v1');fs.utimesSync(file,100,100);
+  assert.equal(fingerprint(file),'v1');
+  assert.equal(fingerprint(file),'v1');
+  assert.equal(reads,1);
+  fs.writeFileSync(next,'v2');fs.utimesSync(next,100,100);
+  fs.renameSync(next,file);
+  assert.equal(fingerprint(file),'v2');
+  assert.equal(reads,2);
+  const racing=createFileFingerprint(path=>{fs.writeFileSync(path,'updated');return 'v2';});
+  assert.throws(()=>racing(file),/文件已变化/);
+  fs.unlinkSync(file);
+  assert.equal(fingerprint(file),null);
+});
+
+test('release version agrees across display, package and lockfile',()=>{
+  const pkg=JSON.parse(fs.readFileSync(new URL('../package.json',import.meta.url))),lock=JSON.parse(fs.readFileSync(new URL('../package-lock.json',import.meta.url)));
+  assert.equal(pkg.version,PACKAGE_VERSION);assert.equal(lock.version,PACKAGE_VERSION);assert.equal(lock.packages[''].version,PACKAGE_VERSION);assert.equal(RELEASE_TAG,'v'+APP_VERSION);
+  for(const file of ['../../../package.json','../release-support/windows/app.json']){
+    assert.equal(JSON.parse(fs.readFileSync(new URL(file,import.meta.url))).version,PACKAGE_VERSION);
+  }
+});
+test('external release data requires explicit absolute opt-in without weakening development guard',()=>{
+  const root=path.parse(process.cwd()).root,program=path.join(root,'app','console'),projects=path.join(root,'users','项目 资料');
+  assert.equal(dataDirectory(program,{}),path.join(program,'data'));
+  assert.throws(()=>dataDirectory(program,{ARACHNE_DATA_DIR:projects}));
+  assert.throws(()=>dataDirectory(program,{ARACHNE_ALLOW_EXTERNAL_DATA:'1',ARACHNE_DATA_DIR:'relative'}));
+  for(const dir of [root,path.dirname(program),program])assert.throws(()=>dataDirectory(program,{ARACHNE_ALLOW_EXTERNAL_DATA:'1',ARACHNE_DATA_DIR:dir}));
+  assert.equal(dataDirectory(program,{ARACHNE_ALLOW_EXTERNAL_DATA:'1',ARACHNE_DATA_DIR:projects}),projects);
+});
+test('saved install aliases are bounded absolute non-root paths',()=>{
+  const root=path.parse(process.cwd()).root,alias=path.join(root,'Applications','阿拉克涅.app');
+  assert.deepEqual(checkedRootAliases([alias,root,null,12,'relative']),[alias]);
+  assert.throws(()=>checkedRootAliases({}));assert.throws(()=>checkedRootAliases(Array(33).fill('/app')));
+  const current=path.join(alias,'current');
+  const previous=Array.from({length:32},(_,i)=>path.join(alias,String(i)));
+  assert.deepEqual(checkedRootAliases(previous,current),[...previous.slice(1),current]);
+});
+
+test('saving package references twice preserves model and file digests, including older doubled references',()=>{
+  const suffix='workbench/console/中文 工程/model.glb';
+  const packagePath='arachne-package:/'+suffix;
+  const absolute=path.join(workspaceRoot,suffix);
+  const doubled='arachne-package:/workbench/console/'+packagePath;
+  const original={format:'glb',reviewSource:absolute,files:{[absolute]:'content hash'},material:'镁灰外壳'};
+  const stored=portableSource(original);
+  assert.deepEqual(stored,{...original,reviewSource:packagePath,files:{[packagePath]:'content hash'}});
+  assert.deepEqual(portableSource(stored),stored);
+  assert.deepEqual(resolveSource(stored),original);
+  const prior={...stored,reviewSource:doubled,files:{[doubled]:'content hash'}};
+  assert.deepEqual(resolveSource(prior),original);
+  assert.deepEqual(portableSource(prior),stored);
+  assert.throws(()=>resolveSource({reviewSource:'arachne-package:/../outside.glb'}),/越出工作区/);
+});
+
+test('Windows path mapping restores mixed-case aliases and rejects workspace ancestors',()=>{
+  const layout={
+    windows:true,workspace:'D:/新 版本/Workspace',cwd:'D:/新 版本/Workspace/Console',
+    roots:['C:/旧版本/Workspace','D:/新 版本/Workspace'],files:{'C:/Old/File.bin':'Assets/缓存.bin'}
+  };
+  const map=(operation,value)=>callPathKernel(operation,[layout,value],'invalid source path');
+  const model='C:/旧版本/WorkSpace/Assets/模型.glb',file='C:/Old/File.bin';
+  const resolved=map(0,{reviewSource:model,files:{[model]:'a',[file]:'b'}});
+  const current=path.win32.join(layout.workspace,'Assets/模型.glb');
+  const cache=path.win32.join(layout.workspace,'Assets/缓存.bin');
+  assert.deepEqual(resolved,{reviewSource:current,files:{[current]:'a',[cache]:'b'}});
+  const canonical='arachne-package:/Assets/模型.glb';
+  assert.deepEqual(map(1,resolved),{reviewSource:canonical,files:{[canonical]:'a','arachne-package:/Assets/缓存.bin':'b'}});
+  assert.deepEqual(map(0,{reviewSource:'C:/旧版本/Workspace-Other/模型.glb'}),{reviewSource:'C:/旧版本/Workspace-Other/模型.glb'});
+  assert.throws(()=>map(0,{reviewSource:'arachne-package:/D:/outside.glb'}),/invalid source path/);
+  assert.match(callPathKernel(2,[true,'D:/App/Console','d:/app',true,true],'invalid path'),/覆盖程序/);
+  assert.equal(callPathKernel(2,[true,'D:/App/Console','D:/App/Console/data',false,false],'invalid path'),null);
+  assert.deepEqual(callPathKernel(3,[true,['D:/','//server/share/','D:/App','//server/share/Arachne'],null],'invalid aliases'),
+    ['D:/App','//server/share/Arachne']);
+});
+
+test('historical projection plans preserve Windows registration paths and share the retained source',()=>{
+  const reviewSource='D:/工作区/模型 源稿/model.glb';
+  const old='a'.repeat(64),current='b'.repeat(64),edited='c'.repeat(64);
+  const history=path.win32.join(path.win32.dirname(reviewSource),'history',old);
+  const file=name=>path.win32.join(history,name);
+  const files=Object.fromEntries(['model.glb','base.png','metadata.json','registration.json'].map(name=>[file(name),old]));
+  const source={format:'glb',reviewSource,files:{[reviewSource]:current,...files},material:'外壳',history:[old]};
+  const plan=(source,bindings)=>callPathKernel(4,[true,source,bindings],'invalid source path');
+  assert.deepEqual(plan(source,[['original',null],[current,null],[old,null],[edited,old]]),[
+    [[current,null],[old,old],[edited,old]],
+    {[old]:{format:'glb',reviewSource:file('model.glb'),files,material:'外壳',
+      baseImage:file('base.png'),cacheRun:file('surface/cache'),bundle:file('surface/guides')}}
+  ]);
+  delete source.files[file('registration.json')];
+  assert.match(plan(source,[[old,null]]).error,/历史 GLB/);
+});

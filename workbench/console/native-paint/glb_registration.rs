@@ -1,0 +1,627 @@
+//! Register an editable GLB while retaining its original geometry and UVs.
+
+use crate::document_png::encode;
+use crate::glb_history::Retention;
+use crate::glb_texture_maps::registration_maps;
+use crate::glb_topology::write_model_topology;
+use crate::mesh_vectors::{cross, difference, dot, unit, Point};
+use crate::model_transform::{compose, replay_steps, Matrix, Step};
+use crate::registered_glb::{with_registered_geometry, with_registration_source, RegisteredGlb, RegistrationSource};
+use crate::registration_surface::{drawable_uv, normal_basis, paint_uv, transform, uv_in_range};
+use indexmap::IndexMap;
+use serde::{de::DeserializeOwned, Deserialize, Serialize};
+use serde_json::{json, value::{to_raw_value, RawValue}};
+use crate::render_png::png_size_matches;
+use crate::file_hash::{digest_hex, sha256_reader};
+use sha2::{Digest, Sha256};
+use std::collections::{HashMap, HashSet};
+use std::fs::{self, File};
+use std::io::{BufReader, Read};
+use std::path::{Path, PathBuf};
+
+type Result<T> = std::result::Result<T, Box<dyn std::error::Error>>;
+pub(crate) type Object = IndexMap<String, Box<RawValue>>;
+const LAYOUT_CHANGED: &str = "物体层级、网格或材质槽已改变。请从同一源稿导出并保持原有名称和顺序";
+const EDIT_TARGET: &str = "GLB 建模命令或目标索引无效";
+
+#[derive(Deserialize)]
+pub(crate) struct MaterialFork {
+    source: String,
+    name: String,
+    nodes: HashSet<String>,
+}
+
+#[derive(Default, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub(crate) struct Config {
+    pub(crate) input: PathBuf,
+    pub(crate) out: PathBuf,
+    material: Option<Selection>,
+    #[serde(default)]
+    pub(crate) material_forks: Vec<MaterialFork>,
+    pub(crate) previous_model: Option<PathBuf>,
+    #[serde(skip)]
+    pub(crate) authored_topology: bool,
+    pub(crate) retention: Option<Retention>,
+    pub(crate) target_material: Option<String>,
+    texture_import: Option<TextureImport>,
+    #[serde(default)]
+    pub(crate) position_replay: Vec<Step>,
+    #[serde(default)]
+    pub(crate) marked_materials: Vec<String>,
+    #[serde(default)]
+    pub(crate) transmission_materials: Vec<String>,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub(crate) struct TextureImport {
+    pub(crate) out: PathBuf,
+    pub(crate) layer_id: String,
+}
+
+#[derive(Serialize)]
+pub struct ImportedPaint {
+    assets: IndexMap<String, ImportedImage>,
+    layer: serde_json::Value,
+}
+
+#[derive(Serialize)]
+struct ImportedImage {
+    id: String,
+    sha256: String,
+    file: String,
+    name: String,
+    width: u32,
+    height: u32,
+}
+
+#[derive(Deserialize)]
+#[serde(untagged)]
+pub(crate) enum Selection {
+    Index(usize),
+    Default(String),
+}
+
+pub(crate) fn field<T: DeserializeOwned>(object: &Object, name: &str) -> Result<Option<T>> {
+    Ok(object.get(name).map(|raw| serde_json::from_str(raw.get())).transpose()?)
+}
+
+pub(crate) fn set(object: &mut Object, name: &str, value: impl Serialize) -> Result<()> {
+    object.insert(name.to_owned(), to_raw_value(&value)?);
+    Ok(())
+}
+
+fn names(items: &mut [Object], prefix: &str, material: bool) -> Result<Vec<String>> {
+    let mut used = HashSet::new();
+    let mut names = Vec::with_capacity(items.len());
+    for (i, item) in items.iter_mut().enumerate() {
+        let value = field::<String>(item, "name").ok().flatten().unwrap_or_default();
+        let stripped: String = value.chars().filter(|&c| c >= ' ' && c != '\x7f').collect();
+        let base: String = stripped.trim().chars().take(220).collect();
+        let base = if base.is_empty() || matches!(base.as_str(), "constructor" | "prototype" | "__proto__") {
+            format!("{prefix} {}", i + 1)
+        } else { base };
+        let mut candidate = base.clone();
+        let mut suffix = 2;
+        while !used.insert(candidate.clone()) {
+            candidate = format!("{base} ({suffix})");
+            suffix += 1;
+        }
+        set(item, "name", &candidate)?;
+        if material {
+            let mut extras: Object = field(item, "extras")?.unwrap_or_default();
+            set(&mut extras, "sourceMaterial", &candidate)?;
+            set(item, "extras", extras)?;
+        }
+        names.push(candidate);
+    }
+    Ok(names)
+}
+
+struct SceneMetadata {
+    document: Object,
+    materials: Vec<Object>,
+    names: Vec<String>,
+    node_names: Vec<String>,
+}
+
+impl SceneMetadata {
+    fn prepare(model: &RegisteredGlb<'_>) -> Result<Self> {
+        let mut document: Object = serde_json::from_slice(model.metadata)?;
+        let mut nodes: Vec<Object> = field(&document, "nodes")?.ok_or("GLB 场景结构无效")?;
+        let node_names = names(&mut nodes, "物体", false)?;
+        set(&mut document, "nodes", nodes)?;
+        let mut materials: Vec<Object> = field(&document, "materials")?.unwrap_or_default();
+        if model.plan.fallback >= 0 {
+            materials.push(Object::new());
+            let mut meshes: Vec<Object> = field(&document, "meshes")?.ok_or("GLB 场景结构无效")?;
+            for mesh in &mut meshes {
+                let mut primitives: Vec<Object> = field(mesh, "primitives")?.ok_or("GLB 场景结构无效")?;
+                for primitive in &mut primitives {
+                    if !primitive.contains_key("material") {
+                        set(primitive, "material", model.plan.fallback)?;
+                    }
+                }
+                set(mesh, "primitives", primitives)?;
+            }
+            set(&mut document, "meshes", meshes)?;
+        }
+        let names = names(&mut materials, "材质", true)?;
+        set(&mut document, "materials", &materials)?;
+        Ok(Self { document, materials, names, node_names })
+    }
+
+    fn repeat_uv_tiles(&mut self, model: &RegisteredGlb<'_>) -> Result<HashMap<isize, [i32; 2]>> {
+        let mut bounds = HashMap::new();
+        for binding in &model.plan.primitives {
+            let Some(uv) = model.primitive(binding)?.uv else { continue; };
+            let (low, high) = bounds.entry(binding.material)
+                .or_insert(([f64::INFINITY; 2], [f64::NEG_INFINITY; 2]));
+            for index in 0..uv.shape.count {
+                let point = uv.vector::<2>(index);
+                for axis in 0..2 {
+                    low[axis] = low[axis].min(point[axis]);
+                    high[axis] = high[axis].max(point[axis]);
+                }
+            }
+        }
+        let textures: Vec<Object> = field(&self.document, "textures")?.unwrap_or_default();
+        let samplers: Vec<Object> = field(&self.document, "samplers")?.unwrap_or_default();
+        let mut offsets = HashMap::new();
+        for (index, material) in self.materials.iter_mut().enumerate() {
+            let mut extras: Object = field(material, "extras")?.unwrap_or_default();
+            let had_tile = extras.shift_remove("chromoveRepeatUvTile").is_some();
+            let Some(&(low, high)) = bounds.get(&(index as isize)) else {
+                if had_tile { set(material, "extras", extras)?; }
+                continue;
+            };
+            let tile = low.map(f64::floor);
+            let within_one_tile = (0..2).all(|axis| tile[axis].abs() <= f64::from(i32::MAX) &&
+                high[axis] <= tile[axis] + 1.0);
+            if within_one_tile && tile != [0.0, 0.0] &&
+                repeats_shifted_axes(material, &textures, &samplers, tile)? {
+                let offset = tile.map(|value| value as i32);
+                offsets.insert(index as isize, offset);
+                set(&mut extras, "chromoveRepeatUvTile", offset)?;
+                set(material, "extras", extras)?;
+            } else if had_tile {
+                set(material, "extras", extras)?;
+            }
+        }
+        if !offsets.is_empty() || !self.materials.is_empty() {
+            set(&mut self.document, "materials", &self.materials)?;
+        }
+        Ok(offsets)
+    }
+
+    fn label(&self, index: isize) -> &str {
+        self.names.get(index as usize).map_or("(none)", String::as_str)
+    }
+
+    fn node_name(&self, index: usize) -> &str { &self.node_names[index] }
+}
+
+pub(crate) struct Hierarchy {
+    locals: Vec<Matrix>,
+    parents: Vec<isize>,
+    ids: Vec<usize>,
+    pub(crate) rows: HashMap<usize, usize>,
+}
+
+impl Hierarchy {
+    pub(crate) fn from_model(model: &RegisteredGlb<'_>) -> Self {
+        let nodes = &model.plan.nodes;
+        let rows: HashMap<_, _> = nodes.iter().enumerate().map(|(row, node)| (node.id, row)).collect();
+        let parents = nodes.iter().map(|node| rows.get(&(node.parent as usize)).map_or(-1, |&row| row as isize)).collect();
+        Self { locals: nodes.iter().map(|node| node.local).collect(), parents,
+            ids: nodes.iter().map(|node| node.id).collect(), rows }
+    }
+
+    pub(crate) fn worlds(&self) -> Result<Vec<Matrix>> {
+        let mut worlds = vec![[[0.; 4]; 4]; self.locals.len()];
+        if !compose(&self.locals, &self.parents, &mut worlds) { return Err("GLB 物体层级顺序无效".into()); }
+        Ok(worlds)
+    }
+
+    pub(crate) fn local(&self, id: usize) -> Matrix { self.locals[self.rows[&id]] }
+}
+
+fn repeats_shifted_axes(material: &Object, textures: &[Object], samplers: &[Object], tile: [f64; 2]) -> Result<bool> {
+    if material.contains_key("extensions") { return Ok(false); }
+    let pbr: Object = field(material, "pbrMetallicRoughness")?.unwrap_or_default();
+    for (parent, slot) in [(&pbr, "baseColorTexture"), (&pbr, "metallicRoughnessTexture"),
+        (material, "normalTexture"), (material, "occlusionTexture"), (material, "emissiveTexture")] {
+        let Some(info) = field::<Object>(parent, slot)? else { continue; };
+        if info.contains_key("extensions") { return Ok(false); }
+        if field::<usize>(&info, "texCoord")?.unwrap_or(0) != 0 { continue; }
+        let Some(texture) = field::<usize>(&info, "index")?.and_then(|index| textures.get(index)) else {
+            return Ok(false);
+        };
+        if let Some(index) = field::<usize>(texture, "sampler")? {
+            let Some(sampler) = samplers.get(index) else { return Ok(false); };
+            for (axis, name) in ["wrapS", "wrapT"].into_iter().enumerate() {
+                if tile[axis] != 0.0 && field::<u32>(sampler, name)?.unwrap_or(10497) != 10497 {
+                    return Ok(false);
+                }
+            }
+        }
+    }
+    Ok(true)
+}
+
+struct Summary {
+    uv: String,
+    eligible: Vec<isize>,
+    vertex_count: usize,
+    minimum: Point,
+    maximum: Point,
+}
+
+fn summarize(model: &RegisteredGlb<'_>, tiles: &HashMap<isize, [i32; 2]>) -> Result<Summary> {
+    let hierarchy = Hierarchy::from_model(model);
+    let worlds = hierarchy.worlds()?;
+    let mut digest = Sha256::new();
+    let mut eligible = Vec::new();
+    let mut known = HashSet::new();
+    let mut vertex_count = 0;
+    let (mut minimum, mut maximum) = ([f64::INFINITY; 3], [f64::NEG_INFINITY; 3]);
+    for binding in &model.plan.primitives {
+        let part = model.primitive(binding)?;
+        part.hash_uv(binding.node, &mut digest);
+        vertex_count += part.positions.shape.count;
+        let world = &worlds[hierarchy.rows[&binding.node]];
+        let world = [world[0], world[1], world[2]];
+        if part.normals.is_some() && normal_basis(&world).is_none() {
+            return Err("GLB 物体变换无法用于法线计算".into());
+        }
+        let [u_offset, v_offset] = tiles.get(&binding.material).copied().unwrap_or_default().map(f64::from);
+        let mut usable = known.contains(&binding.material);
+        let mut order = part.vertex_order();
+        while let (Some(a), Some(b), Some(c)) = (order.next(), order.next(), order.next()) {
+            let ids = [a, b, c];
+            let [a, b, c] = ids.map(|i| transform(part.positions.vector::<3>(i), &world));
+            for point in [a, b, c] {
+                for i in 0..3 {
+                    if !point[i].is_finite() { return Err("GLB 物体变换包含无效数值".into()); }
+                    minimum[i] = minimum[i].min(point[i]);
+                    maximum[i] = maximum[i].max(point[i]);
+                }
+            }
+            if !usable {
+                if let Some(uv) = &part.uv {
+                    let uv = ids.map(|i| {
+                        let [u, v] = uv.vector::<2>(i);
+                        paint_uv([u - u_offset, v - v_offset])
+                    });
+                    usable = uv_in_range(uv) && drawable_uv(unit(cross(difference(b, a), difference(c, a))), uv);
+                }
+            }
+        }
+        if usable && known.insert(binding.material) { eligible.push(binding.material); }
+    }
+    if model.plan.primitives.is_empty() {
+        minimum = [-0.5; 3];
+        maximum = [0.5; 3];
+    }
+    Ok(Summary { uv: digest_hex(digest.finalize()), eligible, vertex_count, minimum, maximum })
+}
+
+pub(crate) struct Replay {
+    pub(crate) hierarchy: Hierarchy,
+    node_rows: Vec<usize>,
+    pub(crate) vertices: Vec<Vec<Point>>,
+    pub(crate) changed: Vec<bool>,
+}
+
+impl Replay {
+    pub(crate) fn new(model: &RegisteredGlb<'_>) -> Result<Self> {
+        let hierarchy = Hierarchy::from_model(model);
+        let mut node_rows = Vec::with_capacity(model.plan.primitives.len());
+        let mut vertices = Vec::with_capacity(model.plan.primitives.len());
+        for binding in &model.plan.primitives {
+            let rows = model.primitive(binding)?.positions;
+            node_rows.push(hierarchy.rows[&binding.node]);
+            vertices.push((0..rows.shape.count).map(|i| rows.vector::<3>(i)).collect());
+        }
+        let changed = vec![false; vertices.len()];
+        Ok(Self { hierarchy, node_rows, vertices, changed })
+    }
+
+    pub(crate) fn apply(&mut self, steps: impl IntoIterator<Item = Step>) -> Result<()> {
+        let hierarchy = &mut self.hierarchy;
+        replay_steps(steps, &mut hierarchy.locals, &hierarchy.parents, &hierarchy.ids,
+            &self.node_rows, &mut self.vertices, &mut self.changed)
+            .map_err(|status| if status == 2 { "GLB 建模变换无法求解" } else { EDIT_TARGET })?;
+        Ok(())
+    }
+}
+
+fn verify_update(config: &Config, model: &RegisteredGlb<'_>, metadata: &SceneMetadata, uv: &str) -> Result<()> {
+    let Some(previous_path) = &config.previous_model else { return Ok(()) };
+    with_registered_geometry(previous_path, None, |previous| {
+        verify_replacement(config, previous, model, metadata, uv)
+    })
+}
+
+fn verify_replacement(
+    config: &Config, previous: &RegisteredGlb<'_>, model: &RegisteredGlb<'_>, metadata: &SceneMetadata, uv: &str,
+) -> Result<()> {
+    if !config.authored_topology {
+        verify_layout(config, previous, model, metadata, uv)?;
+    }
+    for (name, material) in metadata.names.iter().zip(&metadata.materials) {
+        if config.transmission_materials.contains(name)
+            && !field::<Object>(material, "extensions")?.unwrap_or_default().contains_key("KHR_materials_transmission")
+        {
+            return Err(format!("「{name}」已调整透射，请保留源材质的透射通道或先恢复材质参数").into());
+        }
+        if config.marked_materials.contains(name)
+            && field::<Object>(material, "pbrMetallicRoughness")?.unwrap_or_default().contains_key("baseColorTexture")
+        {
+            return Err(format!("「{name}」已使用附属材质标记，请保留纯色底材或先移除标记").into());
+        }
+    }
+    Ok(())
+}
+
+fn verify_layout(
+    config: &Config, previous: &RegisteredGlb<'_>, model: &RegisteredGlb<'_>, metadata: &SceneMetadata, uv: &str,
+) -> Result<()> {
+    let old_doc: Object = serde_json::from_slice(previous.metadata)?;
+    let names: Vec<Object> = field(&old_doc, "nodes")?.ok_or(LAYOUT_CHANGED)?;
+    if previous.plan.nodes.len() != model.plan.nodes.len()
+        || previous.plan.primitives.len() != model.plan.primitives.len()
+    {
+        return Err(LAYOUT_CHANGED.into());
+    }
+    for (old, new) in previous.plan.nodes.iter().zip(&model.plan.nodes) {
+        let old_name = field::<String>(&names[old.id], "name")?.filter(|name| !name.is_empty())
+            .unwrap_or_else(|| format!("Node {}", old.id));
+        if (old.id, old.parent, old_name.as_str()) != (new.id, new.parent, metadata.node_name(new.id)) {
+            return Err(LAYOUT_CHANGED.into());
+        }
+    }
+    for (old, new) in previous.plan.primitives.iter().zip(&model.plan.primitives) {
+        let original = previous.material_label(old.material);
+        let assigned = metadata.label(new.material);
+        let derived = config.material_forks.iter().any(|fork|
+            fork.source == original && fork.name == assigned && fork.nodes.contains(metadata.node_name(new.node)));
+        if (old.node, old.primitive) != (new.node, new.primitive)
+            || (!derived && (old.mesh != new.mesh || original != assigned))
+            || previous.primitive(old)?.positions.shape.count != model.primitive(new)?.positions.shape.count
+        {
+            return Err(LAYOUT_CHANGED.into());
+        }
+    }
+    if previous.uv_digest()? != uv {
+        return Err("三角形索引或原 UV 已改变。请保留拓扑与 UV 后再更新，或另建工程".into());
+    }
+    if !config.position_replay.is_empty() {
+        let (mut a, mut b) = (Replay::new(previous)?, Replay::new(model)?);
+        for step in &config.position_replay {
+            if step.kind.as_deref() == Some("vertexPositions") {
+                for target in &step.targets {
+                    let mesh = target.mesh.ok_or(EDIT_TARGET)?;
+                    let (old, new) = (a.vertices.get(mesh).ok_or(EDIT_TARGET)?, b.vertices.get(mesh).ok_or(EDIT_TARGET)?);
+                    for &id in target.vertices.as_ref().ok_or(EDIT_TARGET)? {
+                        if old.get(id).ok_or(EDIT_TARGET)? != new.get(id).ok_or(EDIT_TARGET)? {
+                            let name = metadata.node_name(model.plan.primitives[mesh].node);
+                            return Err(format!("源稿与工作台同时修改了「{name}」的同一组顶点，请先协调两处顶点修改").into());
+                        }
+                    }
+                }
+            }
+            a.apply([step.clone()])?;
+            b.apply([step.clone()])?;
+        }
+    }
+    Ok(())
+}
+
+fn choose_material(config: &Config, metadata: &SceneMetadata, summary: &Summary, model: &RegisteredGlb<'_>) -> Result<isize> {
+    let fallback = model.plan.fallback;
+    // Keep a detached paint stack on its original material. Never transfer
+    // strokes to the next object just because the last user was removed.
+    if config.authored_topology {
+        if let Some(i) = metadata.names.iter().position(|n| Some(n) == config.target_material.as_ref()) {
+            if model.detached_material(&metadata.names[i]) {
+                return Ok(i as isize);
+            }
+        }
+    }
+    if summary.eligible.is_empty() {
+        return Err("请选择至少有一个材质使用有效 TEXCOORD_0 且 UV 位于 0–1 内的 GLB".into());
+    }
+    if config.previous_model.is_some() {
+        return summary.eligible.iter().copied().find(|&i| Some(metadata.label(i)) == config.target_material.as_deref())
+            .ok_or_else(|| "原涂装材质已无有效 UV 面，不能更新工程模型".into());
+    }
+    let selected = match &config.material {
+        None => return Ok(summary.eligible[0]),
+        Some(Selection::Index(i)) if *i < metadata.materials.len() => *i as isize,
+        Some(Selection::Default(label)) if label == "default" && fallback >= 0 => fallback,
+        _ => return Err("所选 GLB 材质不存在".into()),
+    };
+    if summary.eligible.contains(&selected) { Ok(selected) }
+    else { Err("所选材质没有有效 TEXCOORD_0 或 UV 超出 0–1".into()) }
+}
+
+#[derive(Serialize)]
+struct Base {
+    color: String,
+    metallic: f64,
+    roughness: f64,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    alpha: Option<f64>,
+}
+
+fn base_material(metadata: &SceneMetadata, index: isize) -> Result<(Base, [u8; 3])> {
+    let empty = Object::new();
+    let material = metadata.materials.get(index as usize).unwrap_or(&empty);
+    let pbr: Object = field(material, "pbrMetallicRoughness")?.unwrap_or_default();
+    let values: [f64; 4] = field(&pbr, "baseColorFactor")?.unwrap_or([1.; 4]);
+    let [r, g, b, a] = values.map(|value| value.clamp(0.0, 1.0));
+    let rgb = [r, g, b].map(|v| {
+        let encoded = if v <= 0.0031308 { v * 12.92 } else { 1.055 * v.powf(1.0 / 2.4) - 0.055 };
+        (encoded * 255.0).round_ties_even() as u8
+    });
+    let color = format!("#{:02x}{:02x}{:02x}", rgb[0], rgb[1], rgb[2]);
+    let metallic = field(&pbr, "metallicFactor")?.unwrap_or(1.0);
+    let roughness = field(&pbr, "roughnessFactor")?.unwrap_or(1.0);
+    if ![metallic, roughness].iter().all(|v| (0.0..=1.0).contains(v)) {
+        return Err("GLB 基础材质参数无效".into());
+    }
+    let mode: Option<String> = field(material, "alphaMode")?;
+    Ok((Base { color, metallic, roughness, alpha: (a < 1.0 && mode.is_some_and(|v| v != "OPAQUE")).then_some(a) }, rgb))
+}
+
+fn write_json(path: &Path, value: impl Serialize) -> Result<()> {
+    serde_json::to_writer(File::create(path)?, &value)?;
+    Ok(())
+}
+
+pub(crate) fn import_paint(
+    out: &Path,
+    layer_id: &str,
+    channels: &[&str],
+    base: impl Serialize,
+    material: Option<&str>,
+) -> Result<ImportedPaint> {
+    let catalog: serde_json::Value = serde_json::from_str(
+        include_str!("uv-selection-wasm/src/material_graph/catalog.json"),
+    )?;
+    let mut maps = IndexMap::new();
+    let mut assets = IndexMap::new();
+    let mut enabled = IndexMap::from([("color", false), ("metallic", false), ("roughness", false)]);
+    for &channel in channels {
+        let label = catalog["channels"][channel]["name"].as_str().ok_or("源贴图通道无效")?;
+        let source = out.join(format!("{channel}.png"));
+        let mut input = BufReader::new(File::open(&source)?);
+        if input.get_ref().metadata()?.len() > 64 * 1024 * 1024 {
+            return Err("源贴图转换后超过 64 MiB".into());
+        }
+        let mut header = [0; 24];
+        input.read_exact(&mut header)?;
+        let width = u32::from_be_bytes(header[16..20].try_into()?);
+        let height = u32::from_be_bytes(header[20..24].try_into()?);
+        if width == 0 || height == 0 || !png_size_matches(&header, [width, height]) {
+            return Err("源贴图 PNG 尺寸无效".into());
+        }
+        let id = sha256_reader(header.as_slice().chain(input))?;
+        maps.insert(channel, id.clone());
+        enabled.insert(channel, true);
+        if !assets.contains_key(&id) {
+            let file = format!("paint-{id}.png");
+            fs::rename(source, out.join(&file))?;
+            let name = if let Some(material) = material {
+                let mut used = 0;
+                format!("{material} · {label}").trim().chars().take_while(|c| {
+                    used += c.len_utf16();
+                    used <= 100
+                }).collect()
+            } else {
+                format!("源材质_{label}.png")
+            };
+            assets.insert(id.clone(), ImportedImage {
+                id: id.clone(), sha256: id, file, name, width, height,
+            });
+        }
+    }
+    Ok(ImportedPaint {
+        assets,
+        layer: json!({
+            "id":layer_id,"kind":"fill","name":"源材质贴图","visible":true,"opacity":1,
+            "blend":"normal","channels":enabled,"values":base,"maps":maps,
+            "x":0.5,"y":0.5,"scale":1,"rotation":0,"mask":null
+        }),
+    })
+}
+
+pub fn register_glb(config_file: &Path) -> Result<Option<ImportedPaint>> {
+    let config: Config = serde_json::from_reader(BufReader::new(File::open(config_file)?))?;
+    Ok(register(config)?.paint)
+}
+
+pub(crate) fn register_demo_glb(input: &Path, out: &Path) -> Result<()> {
+    register(Config { input: input.to_owned(), out: out.to_owned(), ..Config::default() })?;
+    Ok(())
+}
+
+pub(crate) fn register_import(
+    input: PathBuf,
+    out: PathBuf,
+    material: Option<Selection>,
+    texture_import: Option<TextureImport>,
+) -> Result<Option<ImportedPaint>> {
+    Ok(register(Config { input, out, material, texture_import, ..Config::default() })?.paint)
+}
+
+pub(crate) struct Registration {
+    pub(crate) metadata: Vec<u8>,
+    pub(crate) sha: String,
+    paint: Option<ImportedPaint>,
+}
+
+pub(crate) fn register(config: Config) -> Result<Registration> {
+    let path = config.input.clone();
+    with_registration_source(&path, |input| register_source(config, input))
+}
+
+fn register_source(config: Config, mut input: RegistrationSource<'_>) -> Result<Registration> {
+    let model = &input.model;
+    let mut metadata = SceneMetadata::prepare(model)?;
+    let tiles = metadata.repeat_uv_tiles(model)?;
+    let summary = summarize(model, &tiles)?;
+    verify_update(&config, model, &metadata, &summary.uv)?;
+    let selected = choose_material(&config, &metadata, &summary, model)?;
+    let (base, rgb) = base_material(&metadata, selected)?;
+    let output = config.out.join("model.glb");
+    let normalized = serde_json::to_vec(&metadata.document)?;
+    let (sha, input_sha) = input.write_normalized(&output, &normalized)?;
+    let model = &input.model;
+    write_model_topology(model, &sha, &config.out.join("topology.json"))?;
+    let mut definition = json!({
+        "source_sha256":sha, "input_sha256":input_sha,
+        "uv_before":summary.uv, "uv_after":summary.uv, "uv_unchanged":true,
+        "mesh_count":model.plan.primitives.len(), "vertex_count":summary.vertex_count,
+        "material":metadata.label(selected), "base":base
+    });
+    if let Some(retention) = &config.retention {
+        let previous = config.previous_model.as_deref().ok_or("历史投影模型清单无效")?;
+        let history = retention.stage(previous, &config.out, &sha, &input_sha)?;
+        if !history.is_empty() {
+            definition["history"] = serde_json::to_value(history)?;
+        }
+    }
+    let base_image = config.out.join("base.png");
+    if config.previous_model.is_none() {
+        let mut info = png::Info::with_size(4096, 4096);
+        info.color_type = png::ColorType::Rgb;
+        let row = rgb.repeat(4096);
+        fs::write(&base_image, encode(info, false, |_| &row)?)?;
+    }
+    let paint = if let Some(textures) = &config.texture_import {
+        let channels = registration_maps(&normalized, &mut input.binary, selected, &textures.out, &base_image)?;
+        if channels.is_empty() {
+            None
+        } else {
+            definition["importedMaps"] = json!(channels);
+            Some(import_paint(&textures.out, &textures.layer_id, &channels, &base, None)?)
+        }
+    } else {
+        None
+    };
+    write_json(&config.out.join("metadata.json"), definition)?;
+    let center: Point = std::array::from_fn(|i| (summary.minimum[i] + summary.maximum[i]) / 2.0);
+    let diagonal = difference(summary.maximum, summary.minimum);
+    let span = (1.12 * dot(diagonal, diagonal).sqrt()).max(0.001);
+    write_json(&config.out.join("registration.json"), json!({
+        "cameras":{"center":center,"views":{"top":{"right":[1,0,0],"up":[0,1,0],"dir":[0,0,1],
+            "span":span,"cam_loc":[center[0],center[1],center[2]+span*2.0]}}},
+        "settings":{"designs":{"top":{"flip_u":false,"flip_v":false}}, "mode":"baseline",
+            "angle_margin":0.08,"min_projection_cos":0.2,"grazing_cos":0.2,"projection_exclude_objects":[],
+            "projection_exclude_regions":[],"projection_exclude_materials":[],"guide":{"facing_power":3}}
+    }))?;
+    Ok(Registration { metadata: normalized, sha, paint })
+}

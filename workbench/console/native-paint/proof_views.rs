@@ -1,0 +1,401 @@
+//! Orthographic contact sheets for checking UV placement without a render service.
+//! This deliberately previews base colour under a fixed light, not the final PBR render.
+use crate::{
+    document_png::{document_png_info, encode_scanlines},
+    glb_surface_cache::{load_model_surface, SurfaceSettings},
+    mesh_vectors::{cross, dot, unit, Point},
+    registered_glb::with_registered_geometry,
+    registration_surface::{to_paint, Surface},
+};
+use serde_json::Value;
+use std::{collections::HashMap, path::Path};
+
+type Result<T> = std::result::Result<T, Box<dyn std::error::Error>>;
+
+// The sampler records only the frontmost triangle at each pixel. Estimate
+// screen axes from three small visible patches, omitting occluded markers.
+struct Guide<'a> {
+    slot: i32,
+    boxes: Vec<(&'a str, [f64; 4])>,
+    samples: Vec<u16>,
+}
+
+impl Guide<'_> {
+    fn shade(&mut self, index: usize, slot: i32, u: f64, v: f64) -> Option<[u8; 3]> {
+        self.samples[index] = 0;
+        if slot != self.slot {
+            return None;
+        }
+        let (i, (_, [l, t, r, b])) = self
+            .boxes
+            .iter()
+            .enumerate()
+            .find(|(_, (_, [l, t, r, b]))| *l <= u && u < *r && *t <= v && v < *b)?;
+        let x = (u - l) / (r - l);
+        let y = (v - t) / (b - t);
+        let points = [(0.2, 0.2), (0.8, 0.2), (0.2, 0.8)];
+        if let Some(j) = points
+            .iter()
+            .position(|(a, b)| (x - a).hypot(y - b) < 0.055)
+        {
+            self.samples[index] = (i * 3 + j + 1) as u16;
+        }
+        let arrow = |p: f64, q: f64| {
+            let d = (q - 0.2).abs();
+            (p >= 0.2 && p <= 0.72 && d < 0.037)
+                || ((0.69..0.91).contains(&p) && d < (0.91 - p) * 0.58)
+        };
+        Some(if (x - 0.2).hypot(y - 0.2) < 0.067 {
+            [255, 255, 255]
+        } else if arrow(x, y) {
+            [255, 69, 50]
+        } else if arrow(y, x) {
+            [49, 245, 144]
+        } else if x.min(y).min(1. - x).min(1. - y) < 0.016 {
+            [150, 190, 224]
+        } else if ((x * 6.).floor() as i32 + (y * 6.).floor() as i32) % 2 == 0 {
+            [49, 64, 87]
+        } else {
+            [33, 44, 61]
+        })
+    }
+    fn angles(&self, size: usize) -> Value {
+        let mut sums = vec![[0.; 3]; 3 * self.boxes.len()];
+        for (idx, &sample) in self.samples.iter().enumerate() {
+            if sample == 0 {
+                continue;
+            }
+            let [x, y, n] = &mut sums[sample as usize - 1];
+            *x += (idx % size) as f64;
+            *y += (idx / size) as f64;
+            *n += 1.;
+        }
+        let mut result = serde_json::json!({});
+        for ((name, _), points) in self.boxes.iter().zip(sums.chunks_exact(3)) {
+            if points.iter().any(|p| p[2] < 2.) {
+                continue;
+            }
+            let center = |i: usize| [points[i][0] / points[i][2], points[i][1] / points[i][2]];
+            let [x, y] = center(0);
+            let angle = |[u, v]: [f64; 2]| (v - y).atan2(u - x).to_degrees().round() as i32;
+            result[*name] = serde_json::json!([angle(center(1)), angle(center(2))]);
+        }
+        result
+    }
+}
+
+pub struct ProofViews {
+    mesh: Surface,
+    objects: Vec<String>,
+    slots: HashMap<String, i32>,
+    colors: HashMap<i32, Vec<[u8; 3]>>,
+}
+
+impl ProofViews {
+    /// A local geometry preview, with neither external textures nor scene scripts.
+    pub(crate) fn archive(bytes: &[u8], uv: &str) -> Result<Vec<u8>> {
+        let model = crate::registered_glb::RegisteredGlb::parse_geometry(bytes)?;
+        if model.uv_digest()? != uv {
+            return Err("预览模型 UV 指纹不符".into());
+        }
+        let (mesh, _, objects) = load_model_surface(&model, None, &SurfaceSettings::default(), false)?;
+        let view = Self { mesh, objects, slots: HashMap::new(), colors: HashMap::new() };
+        view.png(&[[1.0, 0.69, 1.2]], 256)
+    }
+
+    pub fn open(doc: &Value) -> Result<Self> {
+        let source = &doc["source"];
+        if source["format"] != "glb" {
+            return Err("多视角预览需要已登记的 GLB 模型".into());
+        }
+        let file = source["reviewSource"].as_str().ok_or("缺少模型路径")?;
+        let sha = source["files"][file].as_str().ok_or("未登记模型指纹")?;
+        with_registered_geometry(
+            Path::new(file),
+            Some((sha, "模型指纹已改变")),
+            |model| {
+                if source["uvSha256"] != model.uv_digest()? {
+                    return Err("模型 UV 已变化".into());
+                }
+                let modeling = serde_json::from_value(doc["modeling"].clone())?;
+                let (mesh, slots, objects) =
+                    load_model_surface(model, modeling, &SurfaceSettings::default(), false)?;
+                Ok(Self {
+                    mesh,
+                    objects,
+                    slots: slots.into_iter().map(|(n, i)| (n.to_owned(), i)).collect(),
+                    colors: HashMap::new(),
+                })
+            },
+        )
+    }
+    pub fn text_axes(doc: &Value) -> Result<Vec<[f64; 2]>> {
+        let points: Vec<[f64; 2]> = serde_json::from_value(doc["points"].clone())?;
+        let view = Self::open(doc)?;
+        let name = doc["source"]["material"].as_str().ok_or("缺少文字材质槽")?;
+        let slot = *view.slots.get(name).ok_or("找不到文字材质槽")?;
+        Ok(points
+            .into_iter()
+            .map(|p| crate::text_uv::at(&view.mesh, slot, p))
+            .collect())
+    }
+
+    /// Work in the current, evaluated mesh, including object scales and edits.
+    pub fn panels(&self, slot: &str, regions: &[[f64; 4]], islands: usize) -> Result<Value> {
+        let id = *self.slots.get(slot).ok_or("找不到标识材质槽")?;
+        let mut info = crate::panel_measure::inspect(&self.mesh, id, regions, islands)?;
+        if let Some(rows) = info["islands"].as_array_mut() {
+            for row in rows {
+                if let Some(name) = row["object"]
+                    .as_u64()
+                    .and_then(|i| self.objects.get(i as usize))
+                {
+                    row["name"] = Value::String(name.clone());
+                }
+            }
+        }
+        Ok(info)
+    }
+
+    pub fn opposite(&self, slot: &str, source: &Value, axis: &str) -> Result<Value> {
+        let id = *self.slots.get(slot).ok_or("找不到标识材质槽")?;
+        let mut matched = crate::panel_measure::opposite(&self.mesh, id, source, axis)?;
+        if let Some(name) = matched["object"]
+            .as_u64()
+            .and_then(|i| self.objects.get(i as usize))
+        {
+            matched["name"] = Value::String(name.clone());
+        }
+        Ok(matched)
+    }
+
+    // Downsample a finished master exactly as the 3rd DDS mip. Only
+    // retain a 512 RGB surface per slot, even with many 4K sources.
+    pub fn delivery_texture(&mut self, slot: &str, frame: &[u8]) -> Result<()> {
+        if frame.len() != 4096 * 4096 * 15 {
+            return Err("交付预览像素不完整".into());
+        }
+        if let Some(&id) = self.slots.get(slot) {
+            if self.colors.len() >= 128 {
+                return Err("预览最多支持 128 个纹理集".into());
+            }
+            let mut bytes = frame;
+            let mut image = Vec::new();
+            let mut stride = 15;
+            for side in [4096, 2048, 1024] {
+                let mut next = Vec::with_capacity(side * side / 4 * 3);
+                for rows in bytes.chunks_exact(2 * side * stride) {
+                    let (a, b) = rows.split_at(side * stride);
+                    for x in (0..side * stride).step_by(2 * stride) {
+                        for c in x..x+3 {
+                            let v = a[c] as u16 + b[c] as u16
+                                + a[c+stride] as u16 + b[c+stride] as u16;
+                            next.push(((v + 2) / 4) as u8);
+                        }
+                    }
+                }
+                image = next;
+                bytes = &image;
+                stride = 3;
+            }
+            self.colors.insert(id, image.chunks_exact(3).map(|p| [p[0],p[1],p[2]]).collect());
+        }
+        Ok(())
+    }
+
+    pub fn texture(&mut self, slot: &str, frame: &[u8]) -> Result<()> {
+        if frame.len() != 512 * 512 * 15 {
+            return Err("预览像素不完整".into());
+        }
+        if let Some(&id) = self.slots.get(slot) {
+            if self.colors.len() >= 128 {
+                return Err("预览最多支持 128 个纹理集".into());
+            }
+            self.colors.insert(
+                id,
+                frame.chunks_exact(15).map(|p| [p[0], p[1], p[2]]).collect(),
+            );
+        }
+        Ok(())
+    }
+    pub fn missing(&self) -> Vec<&str> {
+        let mut missing: Vec<_> = self
+            .slots
+            .iter()
+            .filter(|(_, id)| !self.colors.contains_key(id))
+            .map(|(s, _)| s.as_str())
+            .collect();
+        missing.sort_unstable();
+        missing
+    }
+    pub fn png(&self, directions: &[Point], size: usize) -> Result<Vec<u8>> {
+        Ok(self.sheet(directions, size, None)?.0)
+    }
+
+    pub fn guided_png(
+        &self,
+        directions: &[Point],
+        size: usize,
+        slot: &str,
+        regions: &std::collections::BTreeMap<String, [f64; 4]>,
+    ) -> Result<(Vec<u8>, Vec<Value>)> {
+        let slot = *self.slots.get(slot).ok_or("区域文件的材质槽不存在")?;
+        if !(1..=128).contains(&regions.len()) {
+            return Err("方向图支持 1–128 个区域".into());
+        }
+        let boxes = regions.iter().map(|(k, b)| (k.as_str(), *b)).collect();
+        self.sheet(
+            directions,
+            size,
+            Some(Guide {
+                slot,
+                boxes,
+                samples: Vec::new(),
+            }),
+        )
+    }
+
+    fn sheet(
+        &self,
+        directions: &[Point],
+        size: usize,
+        mut guide: Option<Guide>,
+    ) -> Result<(Vec<u8>, Vec<Value>)> {
+        let mut angles = Vec::new();
+        if !(1..=6).contains(&directions.len()) || !(128..=1024).contains(&size) {
+            return Err("视图数量或尺寸无效".into());
+        }
+        let columns = directions.len().min(3);
+        let width = columns * size;
+        let height = directions.len().div_ceil(columns) * size;
+        let mut pixels = vec![[36, 39, 44]; width * height];
+        for (index, &eye) in directions.iter().enumerate() {
+            let offset = (index / columns) * size * width + index % columns * size;
+            if let Some(g) = &mut guide {
+                g.samples.resize(size * size, 0);
+                g.samples.fill(0);
+            }
+            self.draw(
+                unit(eye),
+                size,
+                width,
+                &mut pixels[offset..],
+                guide.as_mut(),
+            )?;
+            if let Some(g) = &guide {
+                angles.push(g.angles(size));
+            }
+        }
+        let info = document_png_info(width as u32, height as u32, png::ColorType::Rgb, 1, &[]);
+        let mut png = Vec::new();
+        encode_scanlines(info, &mut png, |stream| {
+            stream.write_all(pixels.as_flattened())
+        })?;
+        Ok((png, angles))
+    }
+
+    fn draw(
+        &self,
+        eye: Point,
+        size: usize,
+        stride: usize,
+        pixels: &mut [[u8; 3]],
+        mut guide: Option<&mut Guide>,
+    ) -> Result<()> {
+        let up = if eye[1].abs() > 0.999 {
+            [0., 0., -1.]
+        } else {
+            [0., 1., 0.]
+        };
+        // Surface positions and normals are Z-up, CLI directions use glTF Y-up.
+        let (eye, up) = (to_paint(eye), to_paint(up));
+        let right = unit(cross(up, eye));
+        let down = cross(right, eye);
+        let project = |p| [dot(p, right), dot(p, down), dot(p, eye)];
+        let mut lo = [f64::INFINITY; 2];
+        let mut hi = [f64::NEG_INFINITY; 2];
+        for &p in self.mesh.positions.iter().flatten() {
+            let q = project(p);
+            for i in 0..2 {
+                lo[i] = lo[i].min(q[i]);
+                hi[i] = hi[i].max(q[i]);
+            }
+        }
+        let span = (hi[0] - lo[0]).max(hi[1] - lo[1]);
+        if !span.is_finite() || span <= 0. {
+            return Err("模型无可见范围".into());
+        }
+        let scale = 0.91 * size as f64 / span;
+        let screen = |p| {
+            let mut q = project(p);
+            for i in 0..2 {
+                q[i] = (q[i] - (hi[i] + lo[i]) * 0.5) * scale + size as f64 * 0.5;
+            }
+            q
+        };
+        let mut depth = vec![f64::NEG_INFINITY; size * size];
+        let light = unit(std::array::from_fn(|i| {
+            eye[i] - 0.55 * down[i] - 0.3 * right[i]
+        }));
+        for (face, triangle) in self.mesh.positions.iter().enumerate() {
+            let [a, b, c] = triangle.map(screen);
+            let det = (b[0] - a[0]) * (c[1] - a[1]) - (b[1] - a[1]) * (c[0] - a[0]);
+            if det.abs() < 1e-10 {
+                continue;
+            }
+            let range = |i: usize| {
+                let start = a[i].min(b[i]).min(c[i]).floor() as usize;
+                let end = a[i].max(b[i]).max(c[i]).ceil() as usize;
+                start..end.min(size)
+            };
+            let colors = self
+                .colors
+                .get(&self.mesh.materials[face])
+                .filter(|_| self.mesh.valid[face] != 0);
+            let uv = self.mesh.uv[face];
+            let lights = self.mesh.shading[face].map(|n| 0.54 + 0.52 * dot(n, light).max(0.));
+            for y in range(1) {
+                for x in range(0) {
+                    let dx = x as f64 + 0.5 - a[0];
+                    let dy = y as f64 + 0.5 - a[1];
+                    let u = (dx * (c[1] - a[1]) - dy * (c[0] - a[0])) / det;
+                    let v = (dy * (b[0] - a[0]) - dx * (b[1] - a[1])) / det;
+                    if u < -1e-9 || v < -1e-9 || u + v > 1.000000001 {
+                        continue;
+                    }
+                    let weights = [1. - u - v, u, v];
+                    let z = dot(weights, [a[2], b[2], c[2]]);
+                    if z <= depth[y * size + x] {
+                        continue;
+                    }
+                    depth[y * size + x] = z;
+                    if let Some(g) = guide.as_mut() {
+                        let slot = if self.mesh.valid[face] != 0 {
+                            self.mesh.materials[face]
+                        } else {
+                            -1
+                        };
+                        if let Some(color) = g.shade(
+                            y * size + x,
+                            slot,
+                            dot(weights, uv.map(|p| p[0])),
+                            1. - dot(weights, uv.map(|p| p[1])),
+                        ) {
+                            pixels[y * stride + x] = color;
+                            continue;
+                        }
+                    }
+                    let rgb = colors.map_or([145, 148, 153], |tex| {
+                        let at = |n: f64| ((n * 512.) as usize).min(511);
+                        let s = at(dot(weights, uv.map(|p| p[0])));
+                        let t = at(1. - dot(weights, uv.map(|p| p[1])));
+                        tex[t * 512 + s]
+                    });
+                    let strength = dot(weights, lights);
+                    pixels[y * stride + x] = rgb.map(|c| (c as f64 * strength).round() as u8);
+                }
+            }
+        }
+        Ok(())
+    }
+}

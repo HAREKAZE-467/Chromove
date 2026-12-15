@@ -1,0 +1,244 @@
+//! ID palettes for the writable faces of a registered GLB.
+
+use crate::glb_binary::{split_glb, AccessorDirectory, Component, Entry, Rows, ACCESSOR_RANGE};
+use serde::Deserialize;
+use std::path::Path;
+
+type Color = [u8; 3];
+
+const UV_FACES: &str = "网格烘焙缓存的像素与三角面索引不一致";
+const FACE_BINDING: &str = "当前几何与登记模型的面编号不一致";
+const COLOR_FORMAT: &str = "目标模型的 COLOR_0 顶点色格式无效";
+const MISSING_COLOR: &str = "目标材质缺少 COLOR_0 顶点色，请改用物体 ID 或材质槽 ID";
+const GRADIENT_COLOR: &str = "顶点色 ID 要求每个三角面颜色一致，渐变顶点色请改用物体 ID";
+const INDEX_FORMAT: &str = "GLB 三角形索引无效";
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct Document {
+    nodes: Vec<Node>,
+    meshes: Vec<Mesh>,
+    #[serde(flatten)]
+    directory: AccessorDirectory,
+}
+
+#[derive(Deserialize)]
+struct Node {
+    mesh: Option<usize>,
+}
+
+#[derive(Deserialize)]
+struct Mesh {
+    primitives: Vec<Primitive>,
+}
+
+#[derive(Deserialize)]
+struct Primitive {
+    attributes: Attributes,
+    indices: Option<usize>,
+}
+
+#[derive(Deserialize)]
+struct Attributes {
+    #[serde(rename = "POSITION")]
+    position: usize,
+    #[serde(rename = "COLOR_0")]
+    color: Option<usize>,
+}
+
+impl Rows<'_> {
+    fn color(&self, vertex: usize) -> Result<Color, &'static str> {
+        let row = self.row(vertex).ok_or(INDEX_FORMAT)?;
+        let size = self.component.size();
+        Ok(std::array::from_fn(|channel| {
+            let bytes = &row[channel * size..(channel + 1) * size];
+            if self.component == Component::F32 {
+                (f32::from_le_bytes(bytes.try_into().unwrap()).clamp(0.0, 1.0) * 255.0).round_ties_even() as u8
+            } else if self.shape.normalized {
+                (self.component.normalize(bytes).clamp(0.0, 1.0) * 255.0).round_ties_even() as u8
+            } else {
+                if self.component.integer(bytes).unwrap() > 0 { 255 } else { 0 }
+            }
+        }))
+    }
+}
+
+#[derive(Debug, PartialEq, Eq, PartialOrd, Ord)]
+struct Face {
+    node: i32,
+    polygon: i32,
+    atlas_index: usize,
+}
+
+fn reached_faces(ids: &[i32], owners: &[i32], nodes: &[i32], polygons: &[i32]) -> Result<Vec<Face>, &'static str> {
+    let mut seen = vec![0_u8; nodes.len()];
+    for &id in ids {
+        let &face = owners.get(id as usize).ok_or(UV_FACES)?;
+        *seen.get_mut(face as usize).ok_or(UV_FACES)? = 1;
+    }
+    let mut faces: Vec<_> = seen.into_iter().enumerate().filter(|&(_, reached)| reached != 0)
+        .map(|(i, _)| Face { node: nodes[i], polygon: polygons[i], atlas_index: i }).collect();
+    faces.sort_unstable();
+    Ok(faces)
+}
+
+fn vertex_palette(glb: &[u8], faces: &[Face], output: &mut [Color]) -> Result<(), &'static str> {
+    let (json, binary) = split_glb(glb).map_err(|_| "登记模型不是有效的 GLB 2.0")?;
+    let document: Document = serde_json::from_slice(json).map_err(|_| "GLB 场景结构无效")?;
+    let entry = |key| document.directory.accessors.get(key).ok_or(ACCESSOR_RANGE);
+    for mut faces in faces.chunk_by(|a, b| a.node == b.node) {
+        let mesh = document.nodes.get(faces[0].node as usize).and_then(|node| node.mesh)
+            .and_then(|id| document.meshes.get(id)).ok_or(FACE_BINDING)?;
+        if faces[0].polygon < 0 {
+            return Err(FACE_BINDING);
+        }
+        let mut offset = 0usize;
+        for part in &mesh.primitives {
+            let position: &Entry = entry(part.attributes.position)?;
+            let indices: Option<&Entry> = part.indices.map(entry).transpose()?;
+            let count = indices.unwrap_or(position).count;
+            if !(1..=3_000_000).contains(&count) || count % 3 != 0 {
+                return Err(INDEX_FORMAT);
+            }
+            let end = offset.checked_add(count / 3).ok_or(FACE_BINDING)?;
+            let (reached, remaining) = faces.split_at(faces.partition_point(|face| (face.polygon as usize) < end));
+            if !reached.is_empty() {
+                let color = entry(part.attributes.color.ok_or(MISSING_COLOR)?)?;
+                let columns = match color.kind.as_str() {
+                    "VEC3" => 3,
+                    "VEC4" => 4,
+                    _ => return Err(COLOR_FORMAT),
+                };
+                if color.count != position.count {
+                    return Err(COLOR_FORMAT);
+                }
+                let colors = Rows::read(binary, &document.directory, color, columns)?;
+                let indices = if let Some(indices) = indices {
+                    let rows = Rows::read(binary, &document.directory, indices, 1)?;
+                    if indices.kind != "SCALAR" || rows.shape.normalized || rows.component == Component::F32 {
+                        return Err(INDEX_FORMAT);
+                    }
+                    Some(rows)
+                } else {
+                    None
+                };
+                for face in reached {
+                    let start = (face.polygon as usize - offset) * 3;
+                    let read = |i| colors.color(match &indices {
+                        Some(indices) => indices.vertex_index(i).ok_or(INDEX_FORMAT)?,
+                        None => i,
+                    });
+                    let a = read(start)?;
+                    if a != read(start + 1)? || a != read(start + 2)? {
+                        return Err(GRADIENT_COLOR);
+                    }
+                    output[face.atlas_index] = a;
+                }
+            }
+            faces = remaining;
+            if faces.is_empty() {
+                break;
+            }
+            offset = end;
+        }
+        if !faces.is_empty() {
+            return Err(FACE_BINDING);
+        }
+    }
+    Ok(())
+}
+
+pub(crate) fn vertex_id_palette(
+    path: &Path, atlas: &crate::mesh_bake::BakeUv, nodes: &[i32], polygons: &[i32],
+) -> Result<Vec<Color>, Box<dyn std::error::Error>> {
+    let glb = std::fs::read(path).map_err(|error| format!("读取顶点色 ID 源 GLB 失败：{error}"))?;
+    let faces = reached_faces(&atlas.ids, &atlas.owners, nodes, polygons)?;
+    let mut output = vec![[0; 3]; nodes.len()];
+    vertex_palette(&glb, &faces, &mut output)?;
+    Ok(output)
+}
+
+pub(crate) fn object_id_palette(nodes: &[i32]) -> Vec<Color> {
+    nodes.iter().map(|&node| {
+        let [_, r, g, b] = (node as u32).wrapping_add(1).wrapping_mul(0x79b951).to_be_bytes();
+        [r, g, b]
+    }).collect()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use serde_json::json;
+
+    #[test]
+    fn reached_faces_deduplicate_and_ignore_unwritable_texels() {
+        let owners = [3, -1, 2, 1, 2, 0];
+        let nodes = [1, 2, 7, 4];
+        let polygons = [0, 0, 10, 2];
+        let faces = reached_faces(&[0, 2, 4], &owners, &nodes, &polygons).unwrap();
+        assert_eq!(faces, [Face { node: 4, polygon: 2, atlas_index: 3 },
+                           Face { node: 7, polygon: 10, atlas_index: 2 }]);
+        assert!(reached_faces(&[1], &owners, &nodes, &polygons).is_err());
+    }
+
+    #[test]
+    fn indexed_palette_skips_hidden_primitives_and_rejects_gradients() {
+        let mut binary = vec![0; 72];
+        for vertex in 0..6 {
+            for channel in [if vertex == 3 { 0.0f32 } else { 0.5 }, 0.3, 1.25, 0.4] {
+                binary.extend(channel.to_le_bytes());
+            }
+        }
+        for index in [0u16, 1, 2, 0, 1, 3] {
+            binary.extend(index.to_le_bytes());
+        }
+        for _ in 0..3 {
+            for channel in [65535u16, 25700, 0] {
+                binary.extend(channel.to_le_bytes());
+            }
+        }
+        binary.extend([0, 0]);
+        let doc = json!({
+            "nodes":[{"mesh":0},{"mesh":1}],
+            "meshes":[{"primitives":[
+                {"attributes":{"POSITION":0}},
+                {"attributes":{"POSITION":0,"COLOR_0":1},"indices":2}
+            ]},{"primitives":[{"attributes":{"POSITION":3,"COLOR_0":4}}]}],
+            "accessors":[
+                {"bufferView":0,"componentType":5126,"count":6,"type":"VEC3"},
+                {"bufferView":1,"componentType":5126,"count":6,"type":"VEC4"},
+                {"bufferView":2,"componentType":5123,"count":6,"type":"SCALAR"},
+                {"bufferView":0,"componentType":5126,"count":3,"type":"VEC3"},
+                {"bufferView":3,"componentType":5123,"count":3,"type":"VEC3","normalized":true}
+            ],
+            "bufferViews":[
+                {"byteOffset":0,"byteLength":72},
+                {"byteOffset":72,"byteLength":96,"byteStride":16},
+                {"byteOffset":168,"byteLength":12},
+                {"byteOffset":180,"byteLength":18}
+            ]
+        });
+        let mut bytes = serde_json::to_vec(&doc).unwrap();
+        bytes.resize(bytes.len().next_multiple_of(4), b' ');
+        let mut glb = b"glTF".to_vec();
+        for value in [2, (28 + bytes.len() + binary.len()) as u32, bytes.len() as u32] {
+            glb.extend(value.to_le_bytes());
+        }
+        glb.extend(b"JSON");
+        glb.extend(bytes);
+        glb.extend((binary.len() as u32).to_le_bytes());
+        glb.extend(b"BIN\0");
+        glb.extend(binary);
+
+        let mut palette = [[0; 3]; 3];
+        let faces = |polygon| [
+            Face { node: 0, polygon, atlas_index: 0 },
+            Face { node: 1, polygon: 0, atlas_index: 2 },
+        ];
+        vertex_palette(&glb, &faces(2), &mut palette).unwrap();
+        assert_eq!(palette, [[128, 76, 255], [0, 0, 0], [255, 100, 0]]);
+        assert_eq!(vertex_palette(&glb, &faces(0), &mut palette), Err(MISSING_COLOR));
+        assert_eq!(vertex_palette(&glb, &faces(3), &mut palette), Err(GRADIENT_COLOR));
+        assert_eq!(vertex_palette(&glb, &faces(4), &mut palette), Err(FACE_BINDING));
+    }
+}

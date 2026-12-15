@@ -1,0 +1,3 @@
+import test from 'node:test';import assert from 'node:assert/strict';import {sceneOptions,SCENE_DEFAULTS} from '../public/scene-options.mjs';
+test('space settings are independent copies and retain physical preview ranges',()=>{const a=sceneOptions(),b=sceneOptions();a.exposure=1;assert.equal(b.exposure,0);assert.equal(SCENE_DEFAULTS.exposure,0);assert.equal(sceneOptions({background:'transparent',ground:true,samples:128}).samples,128);});
+test('invalid scene commands, colors and unbounded render work are rejected',()=>{for(const raw of [{samples:10000},{resolution:2},{rotation:-1},{ground:'true'},{exposure:Infinity},{backgroundColor:'url(secret)'},{backgroundColor:'#123'},{script:'x'},{environment:'unknown'},{bounces:3.5}])assert.throws(()=>sceneOptions(raw));});

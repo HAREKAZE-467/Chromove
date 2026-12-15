@@ -1,0 +1,154 @@
+/* Node editing shares the application's type, icons, menus and numeric fields. */
+.work-area:has(>:is(#shader-editor,.shader-editor)){position:relative}
+:is(#shader-editor,.shader-editor){
+  box-sizing:border-box;display:none;position:relative;isolation:isolate;container-type:inline-size;
+  flex:none;height:clamp(310px,38vh,480px);min-height:160px;border-top:1px solid #101010;
+  color:#d6d6d6;background:#252525;font-size:var(--paint-font-ui,13px);
+}
+#workspace[data-work-area=modeling] :is(#shader-editor,.shader-editor){display:flex;flex-direction:column}
+:is(#shader-editor,.shader-editor).shader-empty{height:180px;min-height:160px}
+:is(#shader-editor,.shader-editor).shader-collapsed{height:auto!important;min-height:0}
+#workspace[data-work-area=modeling] :is(#shader-editor,.shader-editor)[data-maximized]{position:absolute;inset:0;height:auto!important;z-index:30}
+.shader-toolbar{
+  display:flex;align-items:center;flex:none;gap:6px;min-width:0;min-height:38px;padding:3px 8px;
+  background:#292929;border-bottom:1px solid #171717;
+}
+.shader-editor-title{font-size:13px;font-weight:600;white-space:nowrap;margin-right:8px}
+.shader-toolbar button{min-height:28px;padding:3px 7px;font-size:13px;border-radius:4px}
+.shader-toolbar .shader-collapse{flex:none;width:22px;min-width:22px;padding:0;background:transparent;color:#a3a3a3;border:0}
+.shader-toolbar .shader-icon-button{display:grid;place-items:center;flex:none;width:28px;min-width:28px;padding:5px;background:transparent;border:0;color:#bbb}
+.shader-icon-button .chrome-icon{display:block;width:17px;height:17px}
+.shader-toolbar .shader-icon-button:is(:hover,[aria-pressed=true]):not(:disabled){background:#414141;color:#eee}
+.shader-toolbar .shader-icon-button:disabled{opacity:.3}
+.shader-toolbar .custom-select{--select-height:28px;--select-arrow-padding:22px;--select-arrow-inset:7px;--select-start-padding:8px;flex:none;width:auto;min-width:66px;max-width:100px}
+.shader-add{display:inline-flex;align-items:center;gap:5px;padding:3px 7px;background:transparent;border:0;color:inherit}
+.shader-add::after{content:'';border:3px solid transparent;border-top-color:currentColor;transform:translateY(2px)}
+.scene-context-menu .node-menu-search{margin:2px 3px 4px;width:calc(100% - 6px);min-width:0}
+.scene-context-menu kbd .chrome-icon{width:12px;height:12px;vertical-align:middle}
+.scene-context-menu button[aria-expanded=true]{background:var(--chrome-hover)}
+.shader-toolbar .custom-select-button{min-height:28px;padding:3px 22px 3px 8px;background-color:transparent;border-color:transparent;font-size:13px}
+.shader-toolbar .custom-select-button:hover:not(:disabled){background-color:#383838}
+.shader-material{display:block;flex:1;min-width:0;max-width:360px;margin-left:auto;margin-right:10px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;text-align:right;color:#a5a5a5;font-size:12px}
+.shader-stage{
+  position:relative;flex:1;min-height:0;overflow:hidden;touch-action:none;outline:none;
+  background-color:#202020;background-image:radial-gradient(#393939 .75px,transparent .85px);background-size:20px 20px;
+}
+.shader-context-path{position:absolute;z-index:2;top:10px;left:10px;display:flex;align-items:center;max-width:calc(100% - 20px);margin:0;padding:0;list-style:none;pointer-events:none;user-select:none;color:#dedede;font-size:12px;line-height:20px;text-shadow:0 1px 2px #171717}
+.shader-context-path li{display:flex;align-items:center;gap:5px;min-width:0}
+.shader-context-path li+li{margin-left:6px}
+.shader-path-icon,.shader-path-separator{display:grid;place-items:center;flex:none}
+.shader-path-icon svg{width:15px;height:15px}
+.shader-path-separator svg{width:11px;height:11px;color:#999}
+.shader-path-name{min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.shader-stage:focus-visible{box-shadow:inset 0 0 0 1px #505050}
+.shader-stage[data-panning],.shader-stage[data-panning] *{cursor:grabbing!important}
+.shader-world{position:absolute;inset:0;overflow:visible}
+.shader-wires{position:absolute;inset:0;width:100%;height:100%;pointer-events:none}
+.shader-wires path{fill:none;stroke:#c7c729;stroke-width:1.8;opacity:.82;vector-effect:non-scaling-stroke}
+.shader-wires path[data-type=scalar]{stroke:#a1a1a1}.shader-wires path[data-type=surface]{stroke:#63c763}.shader-wires path[data-type=vector]{stroke:#6363c7}
+.shader-wires path.selected{stroke-width:2.3;opacity:1;filter:drop-shadow(0 0 2px #ffffff44)}
+.shader-wires path.muted{stroke:#999;stroke-dasharray:5 4;opacity:.5}
+.shader-wires path.pending{stroke:#eee;stroke-width:2;opacity:1;stroke-dasharray:5 4}
+.shader-wires path.cut{stroke:#eee;opacity:1;stroke-dasharray:3 3}
+.shader-wires path.cut-stroke{stroke:#ddd;stroke-width:1.2;stroke-dasharray:4 3;opacity:1}
+.shader-stage[data-cutting]{cursor:crosshair}
+.shader-port[data-link-target]::after{border-color:#eee;outline:1px solid #999;outline-offset:1px}
+.shader-port[data-link-invalid]::after{border-style:dashed;border-color:#aaa}
+.shader-node{
+  position:absolute;box-sizing:border-box;width:224px;background:#303030;border:1px solid #141414;border-radius:6px;
+  box-shadow:0 4px 14px #0008;overflow:visible;user-select:none;
+}
+.shader-node.selected{border-color:#f0f0f0;box-shadow:0 0 0 1px #ffffff77,0 6px 18px #000a}
+/* Title colors identify node families; sockets and wires use their own data types. */
+.shader-node:is([data-type=image],[data-type=noise],[data-type=noise3d],[data-type=wave]){--node-title:#a45825}
+.shader-node:is([data-type=pbr],[data-type=environment]){--node-title:#357a43}
+.shader-node:is([data-type=output],[data-type=worldOutput]){--node-title:#9b4058}
+.shader-node:is([data-type=paint],[data-type=brush]){--node-title:#287878}
+.shader-node:is([data-type=uv],[data-type=mapping]){--node-title:#7555a1}
+.shader-node:is([data-type=color],[data-type=mix],[data-type=ramp]){--node-title:#8b6c22}
+.shader-node:is([data-type=value],[data-type=math],[data-type=separateColor],[data-type=combineColor]){--node-title:#686868}
+.shader-node-title{
+  display:flex;align-items:center;gap:7px;box-sizing:border-box;min-height:30px;padding:4px 10px;
+  font-size:13px;font-weight:600;color:#fff;background:var(--node-title,#3d3d3d);border-bottom:1px solid #1f1f1f;
+  box-shadow:inset 0 1px 0 #ffffff22;border-radius:5px 5px 0 0;cursor:grab;
+}
+.shader-node-title:active{cursor:grabbing}
+.shader-node-icon{display:grid;place-items:center;flex:none;width:15px;opacity:.85}
+.shader-node-icon .chrome-icon{width:15px;height:15px}
+.shader-node-name{flex:1;min-width:0;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.shader-node-grip{width:8px;height:12px;opacity:.5;background:radial-gradient(currentColor 1px,transparent 1px) 0 0/4px 4px}
+.shader-outputs{padding:3px 0}
+.shader-port-row.out{position:relative;display:flex;justify-content:flex-end;align-items:center;min-height:26px;padding:0 12px;font-size:13px;color:#c6c6c6}
+.shader-params{padding:3px 10px 7px;display:flex;flex-direction:column;gap:2px}
+.shader-outputs+.shader-params{border-top:1px solid #ffffff06}
+.shader-input-row,.shader-parameter-row{position:relative;display:grid;grid-template-columns:70px minmax(0,1fr);align-items:center;gap:7px;min-height:30px;font-size:13px}
+.shader-param-name{white-space:nowrap;overflow:hidden;text-overflow:ellipsis;color:#cdcdcd;font-size:13px}
+.shader-input-row{min-height:27px}
+.shader-link-source{overflow:hidden;text-overflow:ellipsis;white-space:nowrap;font-size:12px;text-align:right;color:#949494}
+.shader-link-source::before{content:'↳';margin-right:5px;color:#737373}
+.shader-unlinked{color:#777;text-align:right;font-size:12px}
+.shader-port{
+  --socket:#c7c729;position:absolute;box-sizing:border-box;display:grid;place-items:center;z-index:1;
+  width:20px;height:26px;min-width:20px!important;min-height:26px!important;margin:0;
+  top:50%;transform:translateY(-50%);padding:0!important;background:transparent!important;border:0!important;border-radius:0;box-shadow:none!important;cursor:crosshair;
+}
+.shader-port[data-type=scalar]{--socket:#a1a1a1}.shader-port[data-type=surface]{--socket:#63c763}.shader-port[data-type=vector]{--socket:#6363c7}
+.shader-port::after{content:'';box-sizing:border-box;width:9px;height:9px;border:1.5px solid var(--socket);border-radius:50%;background:#303030;box-shadow:0 0 0 1px #1d1d1d}
+.shader-port[data-linked]::after{background:var(--socket)}
+.shader-port:hover::after,.shader-port:focus-visible::after{box-shadow:none;border-color:#ddd}
+.shader-port:focus-visible::after{outline:1px solid var(--paint-focus,#8a8a8a);outline-offset:1px}
+.shader-port:focus-visible{outline:none}
+.shader-stage[data-connecting] .shader-port{opacity:.35}
+.shader-stage[data-connecting] .shader-port[data-compatible]{opacity:1}
+.shader-stage[data-connecting] .shader-port[data-compatible]::after{box-shadow:none;border-color:#ccc}
+.shader-port[data-direction=in]{left:-21px}.shader-port[data-direction=out]{right:-21px}
+.shader-outputs .shader-port[data-direction=out]{right:-11px}
+.shader-params :is(input,.custom-select){box-sizing:border-box;width:100%;min-width:0;min-height:28px;height:28px;font-size:13px}
+.shader-params .custom-select{--select-height:28px}
+.shader-params .custom-select-button{min-height:28px;padding:3px 7px;font-size:12px;background-color:#373737}
+.shader-params .workspace-range-field{--paint-control-height:28px}
+.shader-params input[type=color]{height:27px;min-height:27px;padding:0;border:0;border-radius:3px;cursor:pointer}
+.shader-params input[type=color]::-webkit-color-swatch-wrapper{padding:0}.shader-params input[type=color]::-webkit-color-swatch{border:0;border-radius:2px}.shader-params input[type=color]::-moz-color-swatch{border:0;border-radius:2px}
+.shader-summary{flex:1;min-width:0}
+.shader-zoom{display:flex;align-items:center;gap:1px}
+.shader-zoom button{min-width:24px;padding-inline:5px}
+.shader-zoom button:nth-child(2){min-width:46px}
+.shader-status:has(.shader-error:not(:empty)) :is(.shader-summary,.shader-hint){display:none}
+.shader-error{flex:1;min-width:0;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;color:#bbb}
+.shader-error[data-tone=error]{color:#edbc98}
+.shader-error:empty{display:none}
+.shader-splitter{position:absolute;z-index:9;left:0;right:0;top:-4px;height:8px;cursor:ns-resize}
+.shader-splitter:hover::after{content:'';position:absolute;inset:3px 0;background:#a8a8a8}
+.shader-collapsed .shader-splitter,:is(#shader-editor,.shader-editor)[data-maximized] .shader-splitter{display:none}
+.shader-marquee{position:absolute;pointer-events:none;border:1px solid #c0c0c0;background:#ffffff0d;z-index:5}.shader-marquee[hidden]{display:none}
+.shader-image-preview{display:grid;grid-template-columns:1fr auto;gap:3px 6px;margin:5px 0 2px;padding:5px!important;background:#292929!important;border:1px solid transparent;text-align:left;min-width:0;border-radius:3px}
+.shader-image-preview img{grid-column:1/-1;width:100%;height:88px;object-fit:contain;background:#383838;background-image:conic-gradient(#454545 25%,transparent 0 50%,#454545 0 75%,transparent 0);background-size:12px 12px}
+.shader-image-preview span{min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;font-size:12px}.shader-image-preview small{color:#999;font-size:12px}
+.shader-image-open{width:100%;min-height:28px!important;text-align:center;padding:3px 6px!important;font-size:12px;background:#3a3a3a;border:1px solid transparent;border-radius:3px}
+.shader-welcome{display:flex;flex:1;flex-direction:column;align-items:center;justify-content:center;gap:8px;color:#888;font-size:13px}.shader-welcome strong{font-size:14px;font-weight:400;color:#ccc}
+.shader-welcome[hidden],.shader-stage[hidden],.shader-status[hidden]{display:none}
+@container(max-width:700px){.shader-toolbar .shader-editor-title{display:none}.shader-material{max-width:230px}.shader-toolbar{gap:4px}.shader-hint{display:none}}
+@container(max-width:470px){.shader-material{font-size:12px;margin-right:2px}.shader-toolbar{padding-inline:5px}.shader-toolbar .custom-select{min-width:58px}.shader-toolbar .custom-select:has(select[aria-label="添加材质节点"]){min-width:66px}}
+@media(prefers-reduced-motion:no-preference){.shader-node{transition:border-color 100ms,box-shadow 100ms}.shader-icon-button{transition:background 100ms,color 100ms}}
+@media(forced-colors:active){.shader-node{border-color:CanvasText}.shader-node.selected{outline:2px solid Highlight}.shader-port::after{border-color:CanvasText}.shader-port[data-linked]::after{background:CanvasText}}
+.shader-wires path.inserting{stroke:#fff;stroke-width:3;opacity:1}
+.shader-node.shader-reroute{width:20px;height:20px;min-height:0;border:0;border-radius:50%;background:none;box-shadow:none;cursor:move}
+.shader-reroute::before{content:"";position:absolute;inset:4px;border:1px solid #aaa;border-radius:50%;background:#515151;pointer-events:none}
+.shader-reroute.selected::before{border-color:#eee;background:#777}
+.shader-reroute .shader-port{position:absolute;top:4px;left:-4px;width:10px;height:12px;min-width:10px!important;min-height:12px!important;transform:none}
+.shader-reroute .shader-port[data-direction=out]{left:auto;right:-4px}
+.shader-reroute .shader-port::after{display:none}
+.shader-reroute:has(.shader-port:is(:hover,:focus-visible,[data-link-target]))::before{border-color:#eee}
+.shader-ramp-editor{display:grid;gap:5px;min-width:0}
+.shader-ramp-bar{height:14px;border:1px solid transparent;border-radius:2px}
+.shader-ramp-stops{display:grid;gap:3px;max-height:150px;overflow-y:auto}
+.shader-ramp-stops>div{display:flex;align-items:center;gap:4px;min-width:0}
+.shader-ramp-stops span{color:#c6c6c6}
+.shader-params .shader-ramp-stops input[type=color]{flex:0 0 32px;width:32px;height:22px;min-height:22px}
+.shader-params .shader-ramp-stops input[type=number]{flex:1;min-width:0;width:40px}
+.shader-ramp-editor button{min-height:22px;padding:1px 6px;border-radius:3px}
+.custom-select-menu.shader-slot-menu{--select-menu-width:208px}
+.custom-select-menu.shader-target-menu{--select-menu-width:234px}
+.custom-select-menu.shader-type-menu{--select-menu-width:136px}
+.shader-type-menu .custom-select-group{display:grid;gap:2px}
+.shader-type-menu .custom-select-group-title{padding:4px 8px;color:var(--ui-muted,#aaa);font-size:11px}

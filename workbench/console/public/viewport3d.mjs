@@ -1,0 +1,1358 @@
+import {decalChart} from './chromove-decal-chart.mjs';
+import {projectionOutline} from './chromove-decal-outline.mjs';
+import {materialPager} from './texture-pager.mjs';
+import {textureLayout} from './texture-layout.mjs';
+import {reduceMaterial} from './uv-selection-geometry.mjs';
+import {materialImageSources} from './image-documents.mjs';
+import {prepareMoveKernel} from './image-move-kernel.mjs';
+import {createLiveView} from './paint-live-view.mjs';
+import {channelSpecs,activePaintChannels} from './paint-channels.mjs';
+import {renderChannel} from './paint-live-raster.mjs';
+import {applyModelState} from './paint-model-state.mjs';
+import {createMeshShading} from './mesh-shading.mjs';
+import {createViewportBounds,updateModelWorldBounds} from './model-edit-steps.mjs';
+import {createUVLookup} from './chromove-linked-paint.mjs';
+import {fitModelBoundsGeometry} from './uv-selection-geometry.mjs';
+import {configureNavigation,attachOrbitInput,useOrbitPivot,alignedCamera,projectionCamera,movedCamera} from './viewport-navigation.mjs';
+import {compositeSurfaceMark,sameSurfaceMarkPixels,inspectSourceChannel,applySourceFactors,scalarInspectionComponent,installScalarInspection,createUnlitMaterial,updateLivePaintTextures,fillLivePaintTextures} from './viewport-materials.mjs';
+import {layerIsVisible} from './paint-layer-tree.mjs';
+import {surfaceIssues} from './chromove-surface-checks.mjs';
+import {touchingPaintBounds,installPaintContactFilter} from './viewport-uv-contact.mjs';
+import {createViewportEnvironment} from './viewport-environment.mjs';
+import {createViewportSceneHelpers} from './viewport-scene-helpers.mjs';
+import {createElementGizmo} from './viewport-element-gizmo.mjs';
+import {sceneOptions} from './scene-options.mjs';
+import {createObjectOutline} from './viewport-selection.mjs';
+import {createViewportWireframe} from './viewport-wireframe.mjs';
+import {createSceneCursor} from './viewport-cursor.mjs';
+import {createAxisGizmo} from './viewport-gizmo.mjs';
+import {createViewportPathTracer} from './viewport-path-tracer.mjs';
+import {watchViewportColor} from './viewport-display-color.mjs';
+import {watchViewportScale} from './viewport-display-scale.mjs';
+import * as THREE from 'three';
+import {OrbitControls} from 'three/addons/controls/OrbitControls.js';
+import {createViewportModelLoader} from './viewport-model-loader.mjs';
+
+// This module displays registered UV color only; it never pretends the 2D board is already baked.
+export function createViewport({host,axisRoot,onAxisAlign,onStatus=()=>{},onMaterials=()=>{},onSelect=()=>{},onRenderPreviewStatus=()=>{},onModelingPick,selectionCenter,animateAxes=false,localUI=false,clipRange=null,orbitLocked=false}){
+  let manualClip=clipRange?.near>0&&Number.isFinite(clipRange.far)&&clipRange.far>clipRange.near?{near:clipRange.near,far:clipRange.far}:null;
+  let perspectiveFov=38;
+  function readViewSettings(){
+    const aspect=host.clientWidth/Math.max(1,host.clientHeight);
+    const fov=camera?.isPerspectiveCamera?camera.getEffectiveFOV():perspectiveFov;
+    // Blender's free perspective view uses a 36 mm sensor, auto fit, and 2x view zoom.
+    const lens=36/(Math.max(1,aspect)*Math.tan(THREE.MathUtils.degToRad(fov)/2));
+    return {lens,near:manualClip?.near??camera?.near,far:manualClip?.far??camera?.far,manualClip,orbitLocked};
+  }
+  function setViewSetting(key,value){
+    if(!camera)return;
+    if(key==='orbitLock'){orbitLocked=value===true;controls.enableRotate=!orbitLocked;return;}
+    if(key==='autoClip')manualClip=null;
+    else if(key==='lens'){
+      if(!Number.isFinite(value)||value<1||value>2500)throw Error('焦距范围为 1 至 2500 mm');
+      if(!camera.isPerspectiveCamera)return;
+      camera.zoom=1;camera.fov=perspectiveFov=THREE.MathUtils.radToDeg(2*Math.atan(36/(value*Math.max(1,camera.aspect))));
+      camera.updateProjectionMatrix();
+    }else{
+      const range={near:camera.near,far:camera.far,...manualClip,[key]:value};
+      if(!Number.isFinite(value)||range.near<=0||range.far<=range.near)throw Error('裁剪起始须大于零，并小于结束距离');
+      manualClip=range;
+    }
+    updateDepthRange();request();
+  }
+  const modelKernel = prepareMoveKernel();
+  let colorWatcher,displayColorPreference='auto';
+  let resizeObserver,stopWatchingScale,pixelRatio=1;let disposed=false,sceneCursor=null,cursorMark=null;
+  let renderer,scene,camera,controls,model,previewModel,manifest,doc,sequence=0,active=false,frame=null,sceneChanged=true;
+  let meshNamesByNode=[];
+  const meshName=id=>meshNamesByNode[id];
+  const viewportSize=new THREE.Vector2();
+  let viewWidth=0,viewHeight=0,bufferResize=null;
+  let scalarTextures={},texture,maskPreview=null,textureOverride=null,textureSequence=0,wireframe=false,unlit=false,orthographic=false,solo=false,selected=null,pickedObject=null;
+  let livePaint=null,paintFrame=null,axisMotion=null,liveUsageKey='';
+  let inspectionMap=null,inspectionChannel='';
+  let radius=1,center=new THREE.Vector3(),topUp=new THREE.Vector3(0,0,-1),frameCount=0;
+ const modelBounds=new THREE.Box3(),depthForward=new THREE.Vector3();
+ let worldBounds=null,boundsRoot=null;
+ let objectOutline=null,showOverlays=true,outlineCount=0,displayMode=null,xray=false;
+ const solidMaterial=new THREE.MeshStandardMaterial({color:0x9a9a9a,roughness:.74});
+ const solidFlatMaterial=new THREE.MeshStandardMaterial({color:0x9a9a9a,roughness:.74,flatShading:true});
+ let faceOrientation=false;
+ // Diagnostic only: gl_FrontFacing follows winding, even on meshes without
+ // normals. Never replace a material in the saved scene or exported GLB.
+ const faceMaterial=new THREE.ShaderMaterial({
+   side:THREE.DoubleSide,toneMapped:false,uniforms:{alpha:{value:1}},
+   vertexShader:`varying vec3 vPosition;
+     void main(){vec4 p=modelViewMatrix*vec4(position,1.);vPosition=p.xyz;gl_Position=projectionMatrix*p;}`,
+   fragmentShader:`varying vec3 vPosition;
+     uniform float alpha;
+     void main(){
+       vec3 n=normalize(cross(dFdx(vPosition),dFdy(vPosition)));
+       float light=0.45+0.55*max(0.,dot(n,normalize(vec3(-0.35,0.6,1.))));
+       vec3 faceColor=gl_FrontFacing?vec3(0.055,0.18,0.95):vec3(0.95,0.055,0.085);
+       gl_FragColor=vec4(faceColor*light,alpha);
+       #include <colorspace_fragment>
+     }`
+ });
+ const wireDisplay=createViewportWireframe();
+ let wireCreases=false,wireTopology=null;
+ const displayArrays=new WeakMap(),flatDisplayArrays=new WeakMap();
+ function setOutlineStatus(){
+   const count=showOverlays?outlineCount:0;
+   host.dataset.objectSelectionStyle=count?'silhouette':'none';host.dataset.outlinedObjects=String(count);
+ }
+ function syncEnvironment(){environment?.set({...displaySettings,grid:showOverlays&&displaySettings.grid});}
+ function setOverlays(value){
+   if(showOverlays===value)return;
+   showOverlays=value;sceneHelpers?.setVisible(showOverlays);refreshSceneHelpers();setOutlineStatus();syncEnvironment();request();
+ }
+ function renderScene(){
+   if(!unlit&&(displayMode==='wire'||(!displayMode&&wireframe))){
+     wireDisplay.render(previewModel||model,{xray,creases:wireCreases,overlays:showOverlays,topology:wireTopology},
+       ()=>environment.drawWireframe(xray,()=>renderer.render(scene,camera)));
+     return;
+   }
+   const solid=!unlit&&displayMode==='solid';
+   const orient=showOverlays&&faceOrientation&&!unlit&&!!previewModel&&(solid||displayMode==='material');
+   if(!solid&&!orient){renderer.render(scene,camera);return;}
+   const saved=[];
+   (previewModel||model)?.traverseVisible(object=>{
+     if(!object.isMesh||object.userData.meshPaintPreview)return;
+     const original=object.material;
+     const noNormals=!object.geometry?.attributes?.normal;
+     saved.push([object,original]);
+     if(orient){object.material=faceMaterial;return;}
+     if(Array.isArray(original)){
+       const cache=noNormals?flatDisplayArrays:displayArrays;
+       let slots=cache.get(original);
+       if(!slots){slots=original.map(m=>noNormals||m?.flatShading?solidFlatMaterial:solidMaterial);cache.set(original,slots);}
+       object.material=slots;
+     }else object.material=noNormals||original?.flatShading?solidFlatMaterial:solidMaterial;
+   });
+   try{renderer.render(scene,camera);}finally{for(const [object,original] of saved)object.material=original;}
+ }
+ function drawOutline(){if(showOverlays)objectOutline?.render(camera);}
+
+ let environment=null,sceneHelpers=null,elementGizmo=null,sceneHelperArgs=null,displaySettings=sceneOptions(),cameraSignature='',pathTracer=null;
+ function notifyCamera(){const data=camera.matrixWorld.elements.concat(camera.projectionMatrix.elements).map(n=>n.toPrecision(12)).join(',');if(data!==cameraSignature){cameraSignature=data;host.dataset.projection=camera.isOrthographicCamera?'orthographic':'perspective';host.dispatchEvent(new CustomEvent('viewport-camera'));}}
+
+  const materialState=new WeakMap(), contactMaterials=new WeakSet(),sourceChannels=new Set();
+  const markedMaps=new Map();
+  let sourcePreview=null;
+  const materials=new Map(),materialUsers=new Map(),loader=createViewportModelLoader(),gizmoState={instance:null};
+  const state=(text,kind='info')=>onStatus(text,kind);
+  function drawAxis(){
+    const root=axisRoot??host.querySelector('.vp-axis');
+    if(!root||!camera)return;
+    gizmoState.instance??=createAxisGizmo({
+      root,getCamera:()=>camera,frameAxis,isMoving:()=>!!axisMotion,
+      beginOrbit(){
+        if(orbitLocked)return;
+        if(axisMotion)applyCamera(cameraState());
+        useOrbitPivot(controls,selectionCenter);
+        controls.update();
+        controls.dispatchEvent({type:'start'});
+      },
+      orbit(dx,dy){
+        if(orbitLocked)return;
+        const pose=movedCamera(cameraState(),'orbitDrag',[dx,dy],host.clientHeight);
+        camera.position.fromArray(pose.eye);
+        controls.update();
+      },
+      endOrbit(){controls.dispatchEvent({type:'end'});}
+    });
+    gizmoState.instance.draw();
+  }
+  function updateViewLabel(){
+    if(!camera||!controls)return;
+    let label=host.querySelector('.studio-view-label');
+    if(!label){
+      label=document.createElement('div');
+      label.className='studio-view-label';host.append(label);
+    }
+    let view='user',text='用户';
+    if(sceneHelperArgs?.inCameraView){view='camera';text='相机视图';}
+    else if(!axisMotion){
+      const direction=camera.position.clone().sub(controls.target).normalize();
+      if(direction.y>.9999){view='top';text='顶视';}
+      else if(direction.y<-.9999){view='bottom';text='底视';}
+      else if(direction.dot(topUp)>.9999){view='front';text='前视';}
+      else if(direction.dot(topUp)<-.9999){view='back';text='后视';}
+      else if(direction.x>.9999){view='side';text='右视';}
+      else if(direction.x<-.9999){view='left';text='左视';}
+    }
+    host.dataset.cameraView=view;
+    host.dataset.projection=camera.isOrthographicCamera?'orthographic':'perspective';
+    label.textContent=text+' '+(camera.isOrthographicCamera?'正交':'透视')+(selected?'　'+selected:'');
+    (localUI?host:document).querySelectorAll('[data-camera]').forEach(button=>
+      button.setAttribute('aria-pressed',String(button.dataset.camera===view)));
+  }
+  function clearRenderedPaint(){
+    delete host.dataset.renderedPaintRevision;
+    delete host.dataset.renderedPaintResolution;
+    delete host.dataset.renderedPaintDraft;
+  }
+  function drawTracedGrid(){
+    if(!showOverlays||!displaySettings.grid)return;
+    const colorWrite=new Map();
+    const background=scene.background,autoClear=renderer.autoClear;
+    (previewModel||model)?.traverseVisible(object=>{
+      if(!object.isMesh)return;
+      for(const material of [object.material].flat())if(!colorWrite.has(material)){
+        colorWrite.set(material,material.colorWrite);material.colorWrite=false;
+      }
+    });
+    scene.background=null;renderer.autoClear=false;
+    try{
+      renderer.clearDepth();
+      environment.drawRenderOverlays(()=>renderer.render(scene,camera));
+    }finally{
+      for(const [material,enabled] of colorWrite)material.colorWrite=enabled;
+      scene.background=background;renderer.autoClear=autoClear;
+    }
+  }
+  function includedInRender(node,overrides=doc?.paint?.renderVisibility){
+    const source=node.userData.original||node,name=source.userData.modelingLabel||source.name;
+    return (Object.hasOwn(overrides||{},name)?overrides[name]:manifest?.metadata?.render_visibility?.[name])!==false;
+  }
+  function pickVisible(node,root,checkRender=pathTracer?.enabled(),overrides=doc?.paint?.renderVisibility){
+    for(;node;node=node.parent){
+      if(!node.visible||checkRender&&!includedInRender(node,overrides))return false;
+      if(node===root)break;
+    }
+    return true;
+  }
+  const shading=createMeshShading();
+  let savedPaint=null;
+  function renderObserved(scanScene=true){
+    if(!pathTracer?.enabled()&&(displayMode==='wire'||(!displayMode&&wireframe)))return renderShadedScene(scanScene);
+    return shading.draw(previewModel||model,doc?.paint?.objectShading,()=>renderShadedScene(scanScene));
+  }
+  function renderShadedScene(scanScene){
+    if(!pathTracer?.enabled()){renderScene();drawOutline();return;}
+    const root=previewModel||model,hidden=[];
+    if(doc?.paint?.renderVisibility||manifest?.metadata?.render_visibility)root?.traverseVisible(object=>{
+      if(!includedInRender(object)){object.visible=false;hidden.push(object);}
+    });
+    try{
+      const traced=pathTracer.render(root,camera,modelBounds,displaySettings,scene.children.filter(object=>object.isDirectionalLight),scanScene,!!axisMotion,!manualClip);
+      if(!traced)renderScene();
+      else if(pathTracer.state().phase==='paused')return;
+      else drawTracedGrid();
+      drawOutline();
+    }finally{for(const object of hidden)object.visible=true;}
+  }
+  let excludedObjects=new Set();
+  let slotView=null,slotRoot=null;
+  const slotMasks=new WeakMap();
+  function setTextureView(next){
+    const root=previewModel||model;
+    if(slotView===next&&slotRoot===root)return;
+    slotView=next;slotRoot=root;
+    root?.traverse(mesh=>{
+      if(!mesh.isMesh)return;
+      const source=mesh.userData.original??mesh;
+      const slots=source.userData.viewportOriginalMaterials??[source.material].flat();
+      // The GLB loader creates a mesh for each material primitive. Filtering
+      // its camera layers preserves differently textured descendants.
+      const hide=next&&slots.length&&slots.every(material=>{
+        const name=material.userData.sourceMaterial||material.name;
+        return next.hidden.has(name);
+      });
+      if(hide&&!slotMasks.has(mesh)){slotMasks.set(mesh,mesh.layers.mask);mesh.layers.disableAll();}
+      else if(!hide&&slotMasks.has(mesh)){mesh.layers.mask=slotMasks.get(mesh);slotMasks.delete(mesh);}
+    });
+    request();
+  }
+  function applyExcludedObjects(){
+    if(!model)return;
+    model.traverse(node=>{
+      if(!node.isMesh)return;
+      let excluded=false;
+      for(let cursor=node;cursor&&cursor!==model;cursor=cursor.parent){
+        const label=cursor.userData?.modelingLabel||cursor.name;
+        if(label&&excludedObjects.has(label)){excluded=true;break;}
+      }
+      if(node.userData.baseVisible===undefined)node.userData.baseVisible=node.visible;
+      node.visible=excluded?false:node.userData.baseVisible;
+    });
+    request();
+  }
+  function setExcludedObjects(names=[]){
+    const next=new Set(names);
+    if(next.size===excludedObjects.size&&[...next].every(v=>excludedObjects.has(v)))return;
+    excludedObjects=next;
+    applyExcludedObjects();
+  }
+  function setRenderPreview(options,retry){
+    if(options.enabled&&renderer&&!pathTracer)
+      pathTracer=createViewportPathTracer({renderer,host,request,accumulate:()=>scheduleFrame(false),onStatus:onRenderPreviewStatus});
+    pathTracer?.setOptions(options,retry);
+    if(options.enabled)restoreTextureDetail();
+  }
+  function request(){scheduleFrame(true);}
+  function scheduleFrame(scanScene){
+    sceneChanged||=scanScene;
+    if(!renderer||frame!==null||!active)return;
+    frame=requestAnimationFrame(renderFrame);
+  }
+  let observedMaterial=null;
+  function reportMaterialFrame(text){
+    const observation=observedMaterial;observedMaterial=null;observation?.update(text);
+  }
+  function observeMaterialFrame(receipt,update){
+    observedMaterial={...receipt,update};request();
+  }
+  function renderFrame(now,settleBuffer=false){
+    frame=null;
+    if(!active)return;
+    const width=host.clientWidth,height=host.clientHeight;
+    if(width<2||height<2)return;
+    resizeViewport(width,height,settleBuffer);
+    if(axisMotion)advanceAxisMotion(now);else controls.update();
+    updateDepthRange();notifyCamera();updateTextureDemand(height);
+    sceneHelpers?.prepareFrame(camera,width,height);
+    const rescan=sceneChanged;sceneChanged=false;
+    renderObserved(rescan);
+    if(observedMaterial){
+      const {project,slot,revision}=observedMaterial;
+      const entry=slotTextures.get(slot),primary=slot===doc?.source.material;
+      if(doc?.id!==project||doc.revision>revision||!model||['solid','wire'].includes(displayMode)||unlit||inspectionChannel||maskPreview||host.dataset.materialInspection||pathTracer?.enabled()){
+        reportMaterialFrame('');
+      }else if(primary?paintFrame?.revision===revision&&!paintFrame.draft:entry?.revision===revision){
+        reportMaterialFrame('材质视口已更新');
+      }
+    }
+    if(livePaint&&paintFrame){
+      host.dataset.renderedPaintRevision=String(paintFrame.revision??'');
+      host.dataset.renderedPaintResolution=String(paintFrame.size);
+      host.dataset.renderedPaintDraft=String(paintFrame.draft);
+    }else clearRenderedPaint();
+    drawAxis();updateSceneCursor();updateViewLabel();
+    renderer.domElement.dataset.frames=String(++frameCount);
+    if(axisMotion)scheduleFrame(false);
+  }
+  function bufferNeedsResize(width,height){
+    const current=renderer.getSize(viewportSize);
+    return current.x!==width||current.y!==height||renderer.getPixelRatio()!==pixelRatio;
+  }
+  function syncProjection(width=host.clientWidth,height=host.clientHeight){
+    if(width<2||height<2)return;
+    const aspect=width/height;
+    if(camera.isPerspectiveCamera)camera.aspect=aspect;
+    else{const half=camera.userData.half||radius;camera.left=-half*aspect;camera.right=half*aspect;camera.top=half;camera.bottom=-half;}
+    camera.updateProjectionMatrix();
+  }
+  function syncDrawingBuffer(width,height){
+    if(!bufferNeedsResize(width,height))return;
+    renderer.setDrawingBufferSize(width,height,pixelRatio);
+    host.dataset.pixelRatio=String(pixelRatio);
+    syncProjection(width,height);
+  }
+  function resizeViewport(width,height,settleBuffer){
+    const initial=viewWidth===0;
+    const changed=width!==viewWidth||height!==viewHeight;
+    if(changed){
+      viewWidth=width;viewHeight=height;
+      syncProjection(width,height);
+      clearTimeout(bufferResize);bufferResize=null;
+    }
+    if(initial||renderer.getPixelRatio()!==pixelRatio||settleBuffer&&!changed){
+      syncDrawingBuffer(width,height);
+    }else if(bufferResize===null&&bufferNeedsResize(width,height)){
+      // Reproject at the current panel aspect using the existing framebuffer.
+      // Reallocate once the dimensions settle, then draw before presenting it.
+      bufferResize=setTimeout(()=>{
+        bufferResize=null;
+        drawResizedFrame(true);
+      },90);
+    }
+  }
+  function drawResizedFrame(settleBuffer=false){
+    if(frame!==null)cancelAnimationFrame(frame);
+    renderFrame(performance.now(),settleBuffer);
+  }
+  function onResize(){
+    if(!active)return;
+    const width=host.clientWidth,height=host.clientHeight;
+    if(width<2||height<2||(width===viewWidth&&height===viewHeight))return;
+    // ResizeObserver can run after the animation callback. Update the projection
+    // before the browser presents the canvas at the new CSS size.
+    drawResizedFrame();
+  }
+  function bindControls(target=center){controls?.dispose();controls=new OrbitControls(camera,renderer.domElement);configureNavigation(controls);controls.enableRotate=!orbitLocked;controls.dampingFactor=.08;controls.target.copy(target);controls.minDistance=radius*.05;controls.maxDistance=radius*40;controls.addEventListener('change',()=>scheduleFrame(false));controls.addEventListener('start',()=>host.dispatchEvent(new CustomEvent('viewport-interaction',{detail:{active:true}})));controls.addEventListener('end',()=>host.dispatchEvent(new CustomEvent('viewport-interaction',{detail:{active:false}})));controls.update();}
+  function init(){if(renderer)return;renderer=new THREE.WebGLRenderer({antialias:true,alpha:true});colorWatcher=watchViewportColor(renderer,displayColorPreference,space=>{
+      host.dataset.displayColorSpace=space;
+      host.dispatchEvent(new Event('viewport-display-color'));
+      scheduleFrame(false);
+    });renderer.toneMapping=THREE.ACESFilmicToneMapping;renderer.toneMappingExposure=1;renderer.domElement.tabIndex=0;renderer.domElement.setAttribute('aria-label','三维模型视口，中键旋转，Shift中键平移，滚轮缩放，F 聚焦选择');host.append(renderer.domElement);scene=new THREE.Scene();objectOutline=createObjectOutline({renderer,scene});scene.add(new THREE.HemisphereLight(0xffffff,0x444444,2));for(const [pos,power] of [[[4,6,3],2.8],[[-3,2,-4],1.2]]){const light=new THREE.DirectionalLight(0xffffff,power);light.position.set(...pos);scene.add(light);}environment=createViewportEnvironment({renderer,scene,host,bounds:modelBounds,request,getTarget:()=>controls?.target});sceneHelpers=createViewportSceneHelpers(scene);sceneHelpers.setVisible(showOverlays);elementGizmo=createElementGizmo({scene,domElement:renderer.domElement,getCamera:()=>camera,setNavigation:enabled=>{if(controls)controls.enabled=enabled;},request,onLivePreview:(spec,draft)=>{
+  if(!sceneHelperArgs)return;
+  if(spec.kind==='light'&&sceneHelperArgs.lighting?.preset==='custom'){
+    const lighting={...sceneHelperArgs.lighting,lights:sceneHelperArgs.lighting.lights.map(l=>l.id===spec.id?{...l,position:draft.position}:l)};
+    environment?.setCustomLighting(lighting);
+    sceneHelpers?.update({...sceneHelperArgs,lighting,currentCamera:cameraState(),bounds:modelBounds,aspect:sceneHelperArgs.aspect||(host.clientWidth/Math.max(host.clientHeight,1))});
+  }else if(spec.kind==='camera'&&draft.camera){
+    const renderCamera=spec.id==='main'?draft.camera:sceneHelperArgs.renderCamera;
+    const bookmarks=(sceneHelperArgs.bookmarks||[]).map(b=>b.id===spec.id?{...b,camera:draft.camera}:b);
+    sceneHelpers?.update({...sceneHelperArgs,renderCamera,bookmarks,currentCamera:cameraState(),bounds:modelBounds,aspect:sceneHelperArgs.aspect||(host.clientWidth/Math.max(host.clientHeight,1))});
+  }
+},onCommit:(spec,data)=>{sceneHelperArgs?.onCommitElementTransform?.(spec,data);}});syncEnvironment();camera=new THREE.PerspectiveCamera(38,1,.001,100000);camera.position.set(2,1.5,2);bindControls();resizeObserver=new ResizeObserver(onResize);resizeObserver.observe(host);stopWatchingScale=watchViewportScale(window,next=>{pixelRatio=next;scheduleFrame(false);});attachOrbitInput(renderer.domElement,()=>controls,selectionCenter);let down;renderer.domElement.addEventListener('pointerdown',e=>{down=[e.clientX,e.clientY,e.altKey?-1:e.button];});renderer.domElement.addEventListener('pointerup',e=>{if(!model||!down||down[2]!==0||Math.hypot(e.clientX-down[0],e.clientY-down[1])>4)return;if(!onModelingPick?.(e))selectMaterialAt(e);});renderer.domElement.addEventListener('webglcontextlost',e=>{e.preventDefault();state('三维上下文丢失，请刷新视口','error');});syncProjection();request();}
+  function selectMaterialAt(event) {
+    if(!manifest||host.dataset.state!=='ready')return;
+    const hit = pickModel(event, model);
+    const node=modelingOwner(hit?.object);
+    const material = hit && (Array.isArray(hit.object.material)
+      ? hit.object.material[hit.face.materialIndex] : hit.object.material);
+    select(material ? material.userData.sourceMaterial || material.name : null,node?.userData.modelingLabel||hit?.object.name,node?.userData.modelingObject);
+    onSelect(selected);
+  }
+  function modelingOwner(node){
+    while(node&&node.userData.modelingObject===undefined)node=node.parent;
+    return node;
+  }
+  function pickSceneHelper(event){
+    if(!showOverlays||!sceneHelpers||!renderer||!camera)return null;
+    const rect=renderer.domElement.getBoundingClientRect();
+    return sceneHelpers.pickAtScreen(event.clientX,event.clientY,rect,camera);
+  }
+  function hoverSceneHelper(event){
+    const hit=event?pickSceneHelper(event):null;
+    if(sceneHelpers?.setHovered(hit))request();
+    renderer?.domElement.toggleAttribute('data-scene-helper-hover',!!hit);
+    return hit;
+  }
+  function refreshSceneHelpers(){
+    if(!sceneHelpers||!sceneHelperArgs||!camera)return;
+    const aspect=sceneHelperArgs.aspect||(host.clientWidth/Math.max(host.clientHeight,1));
+    const changed=sceneHelpers.update({
+      lighting:sceneHelperArgs.lighting,
+      renderCamera:sceneHelperArgs.renderCamera,
+      bookmarks:sceneHelperArgs.bookmarks,
+      activeElement:sceneHelperArgs.activeElement,
+      inCameraView:sceneHelperArgs.inCameraView,
+      currentCamera:cameraState(),
+      bounds:modelBounds,
+      aspect
+    });
+    elementGizmo?.sync({
+      visible:showOverlays&&sceneHelperArgs.showGizmo!==false,
+      mode:sceneHelperArgs.gizmoMode||'translate',
+      activeElement:sceneHelperArgs.activeElement,
+      lighting:sceneHelperArgs.lighting,
+      renderCamera:sceneHelperArgs.renderCamera,
+      bookmarks:sceneHelperArgs.bookmarks,
+      bounds:modelBounds,
+      inCameraView:sceneHelperArgs.inCameraView
+    });
+    if(changed)request();
+  }
+  function syncSceneHelpers(args){
+    const frameChanged=!!args?.inCameraView!==!!sceneHelperArgs?.inCameraView;
+    sceneHelperArgs=args||null;
+    if(frameChanged)updateViewLabel();
+    if(!args)return;
+    environment?.setCustomLighting(args.lighting);
+    refreshSceneHelpers();
+  }
+  function pickModel(event, root) {
+    const rect = renderer.domElement.getBoundingClientRect();
+    const pointer = new THREE.Vector2(
+      (event.clientX - rect.left) / rect.width * 2 - 1,
+      1 - (event.clientY - rect.top) / rect.height * 2
+    );
+    const ray = new THREE.Raycaster();
+    ray.setFromCamera(pointer, camera);
+    return ray.intersectObject(root, true).find(hit=>pickVisible(hit.object,root));
+  }
+  function measureModelBounds(root,changed){
+    if(root!==boundsRoot){
+      const next=createViewportBounds(root,modelBounds);
+      worldBounds?.dispose();
+      worldBounds=next;
+      boundsRoot=root;
+      changed=undefined;
+    }
+    worldBounds.update(changed);
+  }
+  function updateModelBounds(changed) {
+    if (!model) return;
+    measureModelBounds(previewModel || model,changed);
+    request();
+  }
+  function showModelingPreview(preview,topology=null) {
+    wireDisplay.clear();wireTopology=topology;
+    previewModel?.removeFromParent();
+    previewModel = preview;
+    model.visible = !preview;
+    if (preview) scene.add(preview);
+    else applyModelState(model,doc.modeling);
+    updateModelBounds();
+  }
+  function inspectMaterial(material){
+    const name=material.userData.sourceMaterial||material.name,base=materialState.get(material);
+    if(!manifest||!base)return null;
+    if(name===doc.source.material)return {name,painted:true};
+    if(!material.isMeshStandardMaterial||doc.source.format!=='glb')return null;
+    const textureName=texture=>texture&&(texture.name||'内嵌贴图');
+    return {name,users:materialUsers.get(name),color:'#'+base.color.getHexString(),metallic:base.metalness,roughness:base.roughness,transmission:base.transmission,
+      maps:{color:textureName(base.map),metallic:textureName(base.metalnessMap),roughness:textureName(base.roughnessMap),
+        normal:textureName(base.normalMap),height:textureName(base.bumpMap),emission:textureName(base.emissiveMap),
+        alpha:textureName(base.alphaMap),ao:textureName(base.aoMap),transmission:textureName(material.transmissionMap)}};
+  }
+  function modelingContext() {
+    if (host.dataset.state !== 'ready') return null;
+    applyModelState(model,null);
+    return {
+      modelSha256:manifest.modelSha256,model, scene, canvas: renderer.domElement, binding: manifest.key, pickVisible,
+      setObjectOutline:(objects,helpers,activeObject)=>{objectOutline.setObjects(objects,helpers,activeObject);wireDisplay.setSelection(objects,activeObject);outlineCount=objects.length;setOutlineStatus();request();},
+      getCamera: () => camera, request, updateModelBounds, showModelingPreview, inspectMaterial,
+      frameBounds: bounds => fit(camera.position.clone().sub(controls.target),bounds,camera.up.clone()),
+      readCamera: () => ({camera:cameraState(),frameMode:host.dataset.frameMode}),
+      restoreCamera: state => {
+        applyCamera(state.camera);
+        if (state.frameMode) host.dataset.frameMode = state.frameMode;
+        else delete host.dataset.frameMode;
+      },
+      setNavigation: enabled => { controls.enabled = enabled; }
+    };
+  }
+  function updateDepthRange(){
+    if(!model||modelBounds.isEmpty())return;
+    camera.updateMatrixWorld();
+    camera.getWorldDirection(depthForward);
+    const p=camera.projectionMatrix.elements;
+    const cornerCosine=camera.isPerspectiveCamera?1/Math.hypot(1,1/p[0],1/p[5]):0;
+    const range=manualClip??worldBounds.depth(camera.position,depthForward,camera.isOrthographicCamera,cornerCosine);
+    if(range){
+      let {near,far}=range;
+      const expanded=!manualClip&&sceneHelpers?.expandDepthRange(camera,depthForward,near,far);
+      if(expanded){near=expanded.near;far=expanded.far;}
+      if(camera.near!==near||camera.far!==far){
+        camera.near=near;camera.far=far;camera.updateProjectionMatrix();
+      }
+    }
+  }
+  function disposeModel() {
+    clearTimeout(pageOutTimer);pagedOut=false;clearTimeout(proxyTimer);proxyKey='';pager.clear();savedPaint=null;
+    shading.clear();
+    if (!model) return;
+    wireDisplay.clear();wireDisplay.setSelection([]);wireTopology=null;
+    objectOutline?.clear();outlineCount=0;setOutlineStatus();
+    releaseLivePaint();
+    for(const name of slotTextures.keys())removeSlotTextures(name);
+    clearChannelPreview();
+    previewModel?.removeFromParent();
+    previewModel = null;
+    scene.remove(model);
+    const allMaterials = new Set(), textures = new Set();
+    model.traverse(object => {
+      object.geometry?.dispose();
+      for (const material of [...(object.userData.viewportOriginalMaterials || []), ...(object.userData.viewportUnlitMaterials || [])]) {
+        allMaterials.add(material);
+        for (const value of Object.values(material)) if (value?.isTexture) textures.add(value);
+        for(const image of Object.values(materialState.get(material)||{}))if(image?.isTexture)textures.add(image);
+      }
+    });
+    for (const material of allMaterials) material.dispose();
+    if (texture) textures.add(texture);
+    for (const mark of markedMaps.values()) textures.add(mark.map);
+    clearSourcePreview();
+    markedMaps.clear();
+    for (const image of textures) image.dispose();
+    uvLookup=null;slotLookups.clear();
+    model = null;
+    worldBounds?.dispose();
+    worldBounds=boundsRoot=null;
+    modelBounds.makeEmpty();
+    materials.clear();materialUsers.clear();sourceChannels.clear();
+    texture = null;for(const value of Object.values(scalarTextures))value.dispose();scalarTextures={};
+  }
+  function hasProjectedFill(){
+    const layers=doc?.paint?.layers||[];
+    return layers.some(layer=>layer.fillProjection&&layer.fillProjection.mode!=='uv'&&layer.opacity>0&&layerIsVisible(layers,layer));
+  }
+  function clearSourcePreview(){
+    sourcePreview?.map?.dispose();
+    sourcePreview=null;
+  }
+  function beginSourcePreview(name){
+    const origin=doc,preview={name,patch:null};
+    return patch=>{
+      if(disposed||!manifest||doc!==origin)return;
+      if(patch){
+        if(sourcePreview!==preview)clearSourcePreview();
+        preview.patch=patch;sourcePreview=preview;
+      }
+      else if(sourcePreview===preview)clearSourcePreview();
+      else return;
+      paintMaterials(name);
+    };
+  }
+  const slotTextures=new Map();
+  const requestedSize=side=>Math.min(side,textureLayout(doc,doc.source.material).size);
+  const pager=materialPager(host,request,(x,y)=>pickTargetUV(x,y,true));
+  let proxyTimer,pageOutTimer,pagedOut=false,projected=1024,proxyKey='';
+  function pageInactiveSlots(){
+    clearTimeout(pageOutTimer);
+    if(!active){
+      pageOutTimer=setTimeout(()=>{
+        if(active||disposed||!model)return;
+        pagedOut=true;
+        for(const name of slotTextures.keys())removeSlotTextures(name);
+        pager.clear();paintMaterials();
+      },3000);
+    }else if(pagedOut&&model&&doc){
+      pagedOut=false;syncSlotTextures();paintMaterials();
+    }
+  }
+  function updateTextureDemand(height){
+    if(!model||!doc||playingTexture()||!controls)return;
+    const depth=camera.isOrthographicCamera?1:Math.max(1e-6,camera.position.distanceTo(controls.target));
+    projected=radius*height*Math.abs(camera.projectionMatrix.elements[5])/depth;
+    pager.camera(cameraSignature+height,projected);
+    if(!savedPaint||savedPaint[1]<=512||!livePaint)return;
+    const desired=requestedSize(savedPaint[1]);
+    if(desired===livePaint.color.image.width){clearTimeout(proxyTimer);proxyKey='';return;}
+    if(proxyKey===desired)return;
+    clearTimeout(proxyTimer);proxyKey=desired;
+    proxyTimer=setTimeout(()=>{
+      proxyKey='';
+      if(savedPaint&&model&&active&&!disposed&&!playingTexture())applyLivePaint(...savedPaint);
+    },180);
+  }
+  function restoreTextureDetail(){
+    if(savedPaint&&livePaint&&livePaint.color.image.width<savedPaint[1]){
+      clearTimeout(proxyTimer);proxyKey='';
+      applyLivePaint(...savedPaint);
+    }
+  }
+  function playingTexture(){return !!pathTracer?.enabled()||!!inspectionChannel||!!maskPreview;}
+  function removeSlotTextures(name){
+    const entry=slotTextures.get(name);
+    entry?.view.dispose();
+    for(const map of Object.values(entry?.maps??{}))map.dispose();
+    slotTextures.delete(name);pager.source(name,null,null);
+  }
+  function syncSlotTextures(){
+    if(pagedOut&&!active)return;
+    pager.sync(doc);
+    const sets=doc.paint.textureSets??{};
+    for(const name of slotTextures.keys())if(!Object.hasOwn(sets,name)){removeSlotTextures(name);paintMaterials(name);}
+    for(const [name,set] of Object.entries(sets)){
+      let entry=slotTextures.get(name);
+      if(!entry){
+        entry={};
+        entry.view=createLiveView({canvas:document.createElement('canvas'),guide:document.createElement('canvas'),
+          renderCanvas:false,viewport:{showLivePaint(){}},context:()=>entry.context,
+          onStatus:(message,failed)=>{
+            if(!failed)return;
+            state(name+'　'+message,'error');
+            if(observedMaterial?.slot===name&&observedMaterial.revision===entry.context?.revision)
+              reportMaterialFrame('视口预览失败');
+          },
+          onFrame:({pixels,request})=>{
+            entry.revision=request.operation?null:request.revision;
+            if(entry.pixels===pixels){scheduleFrame(false);return;}
+            const stack=doc.paint.textureSets?.[name];if(!stack||slotTextures.get(name)!==entry)return;
+            const paint=request.operation?.op==='shader'?{...stack,materialGraph:request.operation.graph}:stack;
+            const {maps}=updateLivePaintTextures(entry.maps,request.size,activePaintChannels(paint),space=>createLiveTexture(space,request.size));
+            fillLivePaintTextures(pixels,request.size,maps);
+            for(const map of Object.values(maps))map.needsUpdate=true;
+            entry.maps=maps;entry.pixels=pixels;pager.source(name,maps,pixels,request.size);entry.enabled=new Set(activePaintChannels(paint));paintMaterials(name);
+          }});
+        slotTextures.set(name,entry);
+      }
+      if(entry.doc!==doc){
+        entry.sources=materialImageSources(doc.paint.imageDocuments,set.layers);
+        const key=JSON.stringify([set,doc.modeling,entry.sources]);
+        entry.context={id:doc.id,revision:doc.revision,textureSet:name,key:JSON.stringify([doc.id,doc.revision,name]),
+          reuseKey:entry.key===key?entry.context?.key:undefined,textureLimit:textureLayout(doc,name).size,nativeMaterial:true};
+        entry.doc=doc;entry.key=key;entry.draft=null;
+      }
+      entry.view.setVisible(active);
+      if(active)entry.view.refresh();
+    }
+  }
+  function previewSlotEdit(operation){
+    const edit=Array.isArray(operation)?operation[0]:operation;
+    for(const [name,entry] of slotTextures){
+      const marks=Array.isArray(operation)&&operation.length&&operation.every(o=>o?.op==='textureSet'&&o.name===name&&o.edit?.stroke?.marking);
+      const next=marks?operation.map(o=>o.edit):edit?.op==='textureSet'&&edit.name===name?edit.edit:edit&&Object.hasOwn(entry.sources,edit.documentId)?operation:null;
+      if(entry.draft===next)continue;
+      entry.draft=next;entry.view.update(next);
+    }
+  }
+
+  function paintMaterials(onlyName) {
+    const projected=hasProjectedFill();
+    const enabled=new Set(livePaint?activePaintChannels(doc.paint):manifest?.activeChannels||activePaintChannels(doc?.paint));
+    const mapKey=key=>key==='ao'?'scalar':key==='height'||key==='alpha'?'detail':key;
+    const liveMap=key=>livePaint?.[mapKey(key)];
+    const preview=doc.source.material===manifest?.targetMaterial;
+    const baseMap=preview?texture:null;
+    for (const [name, list] of materials) {
+      if(onlyName&&onlyName!==name)continue;
+      const slotMaps=slotTextures.get(name)?.maps;
+      const saved=doc.paint?.sourceMaterials?.[name];
+      const factors=sourcePreview?.name===name?{...saved,...sourcePreview.patch}:saved;
+      const coverage=markedMaps.get(name);
+      let mark=coverage?.map;
+      if(coverage&&sourcePreview?.name===name&&sourcePreview.patch.color){
+        const draft=sourcePreview,color=draft.patch.color;
+        if(draft.color!==color||draft.coverage!==coverage){
+          draft.map=compositeSurfaceMark(coverage.image,color,draft.map);
+          draft.map.anisotropy=mark.anisotropy;draft.color=color;draft.coverage=coverage;
+        }
+        mark=draft.map;
+      }
+      for (const material of list) {
+        const original = materialState.get(material);
+        const isTarget = name === doc.source.material;
+        const dimmed = Boolean(solo && selected && name !== selected);
+        material.wireframe = wireframe;
+        const sourcePbr=!isTarget&&original.sourcePbr;
+        const inspecting=!!inspectionChannel&&(isTarget||sourcePbr);
+        material.map = isTarget ? maskPreview||inspectionMap||livePaint?.color||baseMap||mark||original.map : slotMaps?.color||mark||original.map;
+        material.color.copy(slotMaps || isTarget && (maskPreview||livePaint||baseMap) ? new THREE.Color(0xffffff) : original.color);
+        const extra=k=>isTarget?(enabled.has(k)?liveMap(k)||(preview?scalarTextures[k]:null):null):
+          slotTextures.get(name)?.enabled?.has(k)?slotMaps?.[mapKey(k)]:null;
+        const alpha=extra('alpha');
+        if('metalness' in material){
+          const metallic=isTarget?(livePaint?.scalar||(preview?scalarTextures.metallic:null)):slotMaps?.scalar;
+          const roughness=isTarget?(livePaint?.scalar||(preview?scalarTextures.roughness:null)):slotMaps?.scalar;
+          material.metalnessMap=metallic||original.metalnessMap;
+          material.roughnessMap=roughness||original.roughnessMap;
+          material.metalness=metallic?1:original.metalness;
+          material.roughness=roughness?1:original.roughness;
+          const normal=extra('normal'),height=extra('height'),emission=extra('emission'),ao=extra('ao');
+          material.normalMap=normal||original.normalMap;material.bumpMap=height||original.bumpMap;material.bumpScale=height?.05:original.bumpScale;
+          if(normal)material.normalScale.set(1,1);
+          else material.normalScale.copy(original.normalScale);
+          material.emissiveMap=emission||original.emissiveMap;material.emissive.copy(emission?new THREE.Color(1,1,1):original.emissive);material.emissiveIntensity=emission?1:original.emissiveIntensity;
+          material.aoMap=ao||original.aoMap;material.aoMapIntensity=ao?1:original.aoMapIntensity;
+        }
+        if(!isTarget){
+          if(original.transmission!==undefined&&factors?.transmission===undefined)material.transmission=original.transmission;
+          applySourceFactors(material,slotMaps?{transmission:factors?.transmission}:factors,!!mark);
+        }
+        if(contactMaterials.has(material)){
+          material.defines??={};
+          if(projected&&material.map&&(material.map===livePaint?.color||material.map===texture||(inspectionChannel==='normal'&&material.map===inspectionMap)))material.defines.PAINT_CONTACT_COLOR=1;
+          else delete material.defines.PAINT_CONTACT_COLOR;
+          if(projected&&material.normalMap&&(material.normalMap===livePaint?.normal||material.normalMap===scalarTextures.normal))material.defines.PAINT_CONTACT_NORMAL=1;
+          else delete material.defines.PAINT_CONTACT_NORMAL;
+        }
+        material.alphaMap = inspecting?null:alpha||original.alphaMap;
+        material.opacity = (inspecting||alpha?1:original.opacity) * (dimmed ? .12 : 1);
+        const tileAlpha=!inspecting&&textureLayout(doc,name).tiles.some(t=>t.maps?.alpha);
+        const paintedBlend=Boolean((alpha||tileAlpha)&&!material.alphaTest);
+        material.transparent = dimmed||!inspecting&&(original.transparent||paintedBlend);
+        material.depthWrite = !dimmed&&(inspecting||!paintedBlend&&original.depthWrite);
+        if(isTarget&&material.isMeshBasicMaterial){
+          material.defines??={};
+          if(material.map===inspectionMap&&inspectionMap?.userData.scalarVersion!==undefined)
+            material.defines.PAINT_INSPECT_COMPONENT=scalarInspectionComponent[inspectionChannel];
+          else delete material.defines.PAINT_INSPECT_COMPONENT;
+        }
+        if(sourcePbr)inspectSourceChannel(material,slotMaps?{...sourcePbr,metalnessMap:slotMaps.scalar,roughnessMap:slotMaps.scalar,roughness:1,metalness:1}:sourcePbr,slotMaps?null:factors,inspectionChannel);
+        pager.bind(material,name,!maskPreview&&(!inspectionChannel||inspecting),inspectionChannel);
+        material.needsUpdate = true;
+      }
+    }
+    request();
+  }
+  function textureStatus(){if(!manifest)return;if(['image_generation','pbr_paint'].includes(doc?.workflowType)){host.dataset.textureKind=manifest.textureRevision===null?'original':'baked';host.dataset.textureRevision=String(manifest.textureRevision);state(manifest.textureLabel,'ready');return;}host.dataset.textureKind=manifest.textureRevision===null?'original':'baked';host.dataset.textureRevision=String(manifest.textureRevision);const current=manifest.textureRevision===doc?.revision;state(manifest.textureLabel+(current?'　与当前版本一致':'　画板修改尚未烘焙到此贴图'),current?'ready':'notice');}
+  function resolvedTexture(next){return textureOverride?{...next,...textureOverride}:next;}
+  async function applyTexture(next,token,textureToken=++textureSequence){
+    const slots=[...(next.textureUrl?[['color',next.textureUrl]]:[]),...Object.entries(next.materialUrls||{})];
+    const results=await Promise.allSettled(slots.map(async([name,url])=>[name,await new THREE.TextureLoader().loadAsync(url)]));
+    const loaded=Object.fromEntries(results.filter(r=>r.status==='fulfilled').map(r=>r.value));
+    if(results.some(r=>r.status==='rejected')||token!==sequence||textureToken!==textureSequence){for(const v of Object.values(loaded))v.dispose();const failed=results.find(r=>r.status==='rejected');if(failed)throw failed.reason;return;}
+    for(const [name,v] of Object.entries(loaded)){v.flipY=false;v.colorSpace=channelSpecs[name]?.srgb?THREE.SRGBColorSpace:THREE.NoColorSpace;v.anisotropy=Math.min(8,renderer.capabilities.getMaxAnisotropy());}
+    texture?.dispose();for(const v of Object.values(scalarTextures))v.dispose();texture=loaded.color;delete loaded.color;scalarTextures=loaded;manifest=next;paintMaterials();textureStatus();
+  }
+  async function loadProject(nextDoc){
+    clearSourcePreview();
+    const changed=doc?.id!==nextDoc.id;
+    if(changed||doc?.source.reviewSource!==nextDoc.source.reviewSource){selected=null;pickedObject=null;}
+    const previousCamera=!changed&&model&&camera?(axisMotion?.end||cameraState()):null;axisMotion=null;doc=nextDoc;manifest=null;if(changed)textureOverride=null;textureSequence++;delete host.dataset.meshes;delete host.dataset.uvUnchanged;meshNamesByNode=[];const token=++sequence;host.dataset.projectId=nextDoc.id;host.dataset.state='loading';state('正在准备真模型型…');
+    try{init();disposeModel();onMaterials([]);let r=await fetch(`/api/projects/${doc.id}/viewport`,{method:'POST',headers:{'Content-Type':'application/json'},body:'{}'});let next=await r.json();if(!r.ok)throw Error(next.error||'模型请求失败');
+      while(next.status==='running'){await new Promise(resolve=>setTimeout(resolve,650));if(token!==sequence)return;const r=await fetch(`/api/projects/${nextDoc.id}/viewport`);next=await r.json();if(!r.ok)throw Error(next.error||'模型准备状态读取失败');}
+      if(token!==sequence)return;if(next.status!=='ready')throw Error(next.error||'模型尚未准备好');
+      state('正在载入模型与原 UV 贴图…');const gltf=await loader.loadAsync(next.modelUrl);if(token!==sequence){gltf.scene.traverse(o=>o.geometry?.dispose());return;}manifest=next;model=gltf.scene;scene.add(model);
+      const {nodes=[],meshes=[]}=gltf.parser.json;
+      meshNamesByNode=nodes.map(node=>node.mesh==null?undefined:meshes[node.mesh].name||('网格 '+(node.mesh+1)));
+      const contactBounds=touchingPaintBounds(model,next.targetMaterial);
+      const transmissionMaterials=new Set((gltf.parser.json.materials||[]).filter(m=>m.extensions?.KHR_materials_transmission).map(m=>m.name));
+      model.traverse(object => {
+        const mapping=gltf.parser.associations.get(object);
+        const node=gltf.parser.json.nodes?.[mapping?.nodes];
+        if(doc.source.format==='glb'&&node?.mesh!==undefined){
+          // Count scene objects, including instances, once per material even
+          // when several primitives of the same mesh use it.
+          const slots=new Set(gltf.parser.json.meshes[node.mesh].primitives.map(p=>p.material));
+          for(const index of slots){
+            const name=gltf.parser.json.materials?.[index]?.name;
+            if(!name)continue;
+            if(!materialUsers.has(name))materialUsers.set(name,[]);
+            materialUsers.get(name).push(node.name||object.name);
+          }
+        }
+        if (onModelingPick && object.isMesh && mapping?.meshes !== undefined) {
+          object.userData.modelingPrimitive = mapping.meshes+':'+(mapping.primitives??0);
+        }
+        if (mapping?.nodes !== undefined && mapping.meshes !== undefined) {
+          object.userData.modelingObject = mapping.nodes;
+          object.userData.modelingLabel = node?.name;
+        }
+        if (!object.isMesh) return;
+        const guard=contactBounds.get(object);
+        if(guard)object.material=object.material.clone();
+        const original = Array.isArray(object.material) ? object.material : [object.material];
+        object.userData.viewportOriginalMaterials = original;
+        object.userData.viewportUnlitMaterials = original.map(createUnlitMaterial);
+        for (const material of [...original, ...object.userData.viewportUnlitMaterials]) {
+          if(guard){installPaintContactFilter(material,guard);contactMaterials.add(material);}
+          const name = material.userData.sourceMaterial || material.name;
+          material.userData.sourceMaterial = name;
+          if (!materials.has(name)) materials.set(name, new Set());
+          materials.get(name).add(material);
+          materialState.set(material, {normalMap:material.normalMap,normalScale:material.normalScale?.clone(),bumpMap:material.bumpMap,bumpScale:material.bumpScale,emissiveMap:material.emissiveMap,emissive:material.emissive?.clone(),emissiveIntensity:material.emissiveIntensity,alphaMap:material.alphaMap,aoMap:material.aoMap,aoMapIntensity:material.aoMapIntensity,metalnessMap:material.metalnessMap,roughnessMap:material.roughnessMap,metalness:material.metalness,roughness:material.roughness,map: material.map, color: material.color.clone(), opacity: material.opacity, transparent: material.transparent, depthWrite: material.depthWrite,vertexColors:material.vertexColors});
+          if(material.isMeshPhysicalMaterial&&transmissionMaterials.has(name))materialState.get(material).transmission=material.transmission;
+          for (const image of Object.values(material)) if (image?.isTexture) image.anisotropy = Math.min(8, renderer.capabilities.getMaxAnisotropy());
+        }
+        object.userData.viewportUnlitMaterials.forEach((display,index)=>{
+          const source=original[index];
+          materialState.get(display).sourcePbr=materialState.get(source);
+          installScalarInspection(display);if(source.userData.sourceMaterial===next.targetMaterial)return;
+          if(source.normalMap)sourceChannels.add('normal');
+          if(source.bumpMap)sourceChannels.add('height');
+          if(source.emissiveMap||source.emissive?.getHex())sourceChannels.add('emission');
+          if(source.transparent||source.alphaTest||source.alphaHash)sourceChannels.add('alpha');
+          if(source.aoMap)sourceChannels.add('ao');
+        });
+      });
+      await Promise.all([updateSurfaceMarks({},doc.paint.sourceMaterials),modelKernel]);
+      if(token!==sequence)return;
+      if(doc.modeling?.steps?.length&&doc.modeling.modelSha256!==next.modelSha256)throw Error('工程建模绑定与当前模型不一致，无法重放');
+      applyModelState(model,doc.modeling);
+      measureModelBounds(model);const box=modelBounds;box.getCenter(center);radius=Math.max(box.getSize(new THREE.Vector3()).length()*.5,.001);topUp.fromArray(next.topUp);host.dataset.meshes=String(next.metadata.mesh_count);host.dataset.uvUnchanged=String(next.metadata.uv_unchanged);environment.setCustomLighting(doc.paint?.renderLighting);environment.sync();refreshSceneHelpers();model.traverse(o=>{if(o.isMesh){o.castShadow=true;o.receiveShadow=true;}});
+      onMaterials(next.metadata.materials);if(unlit)shade(true);await applyTexture(resolvedTexture(next),token);if(token!==sequence)return;if(excludedObjects.size)applyExcludedObjects();if(previousCamera)applyCamera(previousCamera);else fit();host.dataset.state='ready';syncSlotTextures();if(doc.paint.textureLayout)paintMaterials();
+    }catch(e){if(token!==sequence)return;host.dataset.state='error';state('3D 视图：'+e.message,'error');}
+  }
+  // Only the changed material's original-UV image depends on its pigment and
+  // base color. Keep the GLB, camera, live paint and inspected channel in place.
+  async function updateSurfaceMarks(before={},after={}){
+    const changed=[...new Set([...Object.keys(before),...Object.keys(after)])]
+      .filter(name=>materials.has(name)&&!sameSurfaceMarkPixels(before[name],after[name]));
+    if(!changed.length)return;
+    const token=sequence;
+    await Promise.all(changed.map(async name=>{
+      const record=after[name],previous=markedMaps.get(name);
+      if(!record?.mark){markedMaps.delete(name);previous?.map.dispose();return;}
+      const defaults=materialState.get(materials.get(name).values().next().value);
+      if(defaults.map)throw Error('附属材质标记当前支持纯色底材：'+name);
+      const current=()=>token===sequence&&sameSurfaceMarkPixels(record,doc.paint.sourceMaterials?.[name]);
+      const color=record.color||'#'+defaults.color.getHexString();
+      if(previous?.key===record.mark.coverage){
+        compositeSurfaceMark(previous.image,color,previous.map);return;
+      }
+      let image;
+      try{image=await new THREE.ImageLoader().loadAsync('/api/projects/'+doc.id+'/paint/assets/'+record.mark.coverage);}
+      catch(error){if(current())throw Error('无法载入投影标记：'+name,{cause:error});return;}
+      if(!current())return;
+      const map=compositeSurfaceMark(image,color);
+      map.anisotropy=Math.min(8,renderer.capabilities.getMaxAnisotropy());
+      markedMaps.get(name)?.map.dispose();
+      markedMaps.set(name,{key:record.mark.coverage,image,map});
+    }));
+    if(token===sequence&&manifest)paintMaterials();
+  }
+  function syncDocument(next){
+    if(doc?.id!==next.id||doc.source.reviewSource!==next.source.reviewSource)return loadProject(next);
+    const previous=doc,previewName=sourcePreview?.name;doc=next;clearSourcePreview();
+    if(previous.source.material!==doc.source.material){
+      releaseLivePaint();clearChannelPreview();maskPreview?.dispose();maskPreview=null;
+      if(model&&manifest)paintMaterials();
+    }
+    if(model&&manifest&&JSON.stringify(previous.paint?.sourceMaterials)!==JSON.stringify(next.paint?.sourceMaterials)){
+      void updateSurfaceMarks(previous.paint.sourceMaterials,next.paint.sourceMaterials)
+        .catch(error=>state(error.message,'error'));
+      paintMaterials();
+    }else if(model&&manifest&&previewName)paintMaterials(previewName);
+    if(JSON.stringify(previous.paint?.renderVisibility)!==JSON.stringify(next.paint?.renderVisibility))request();
+    if(originalView&&(previous.source.material!==next.source.material||
+      Object.keys(previous.paint?.textureSets||{}).join('\0')!==Object.keys(next.paint?.textureSets||{}).join('\0')))shade(true);
+    if(JSON.stringify(previous.paint?.objectShading)!==JSON.stringify(next.paint?.objectShading))request();
+    if(JSON.stringify(previous.paint?.renderLighting)!==JSON.stringify(next.paint?.renderLighting))environment?.setCustomLighting(next.paint?.renderLighting);
+    if(model&&!previewModel&&JSON.stringify(previous.modeling)!==JSON.stringify(next.modeling)){
+      applyModelState(model,doc.modeling);updateModelBounds();request();
+    }
+    if(model&&host.dataset.state==='ready'){
+      syncSlotTextures();
+      if(JSON.stringify(previous.paint?.textureLayout)!==JSON.stringify(next.paint?.textureLayout)){
+        if(savedPaint&&previous.source.material===doc.source.material)applyLivePaint(...savedPaint);
+        paintMaterials();
+      }
+    }
+    textureStatus();
+  }
+  function fit(direction=new THREE.Vector3(1,.75,1),bounds=null,upVector=new THREE.Vector3(0,1,0)){
+    if(!camera||!model)return;
+    const box=bounds||new THREE.Box3();
+    if(!bounds){
+      const root=previewModel||model,parts=[];
+      root.updateWorldMatrix(true,true);
+      root.traverse(object=>{if(object.geometry)parts.push(object);});
+      if(!parts.length)box.set(new THREE.Vector3(-1,-1,-1),new THREE.Vector3(1,1,1));
+      else updateModelWorldBounds(parts,box);
+    }
+    const cameraFrame=fitModelBoundsGeometry(box,direction,upVector,host.clientWidth,host.clientHeight,camera.fov||38);
+    if(!cameraFrame)return;
+    axisMotion=null;
+    camera.up.copy(upVector);
+    center.fromArray(cameraFrame);
+    host.dataset.frameMode=bounds?'selection':'all';
+    camera.position.fromArray(cameraFrame,3);
+    camera.zoom=1;
+    camera.userData.half=cameraFrame[6];
+    bindControls();
+    // Picking may follow the focus command before the next render updates the camera.
+    camera.updateMatrixWorld();
+    syncProjection();
+    request();
+  }
+  function frameDecal(projector){
+    if(!projector||!camera||!model||!(projector.size>0))return;
+    const origin=toView(projector.center);
+    const direction=toView(projector.normal).normalize();
+    const up=toView(projector.up).projectOnPlane(direction).normalize();
+    if(!direction.lengthSq()||!up.lengthSq())return;
+    const bounds=new THREE.Box3().setFromCenterAndSize(origin,new THREE.Vector3().setScalar(projector.size*Math.max(1,...(projector.stretch||[]).map(Math.abs))));
+    fit(direction,bounds,up);
+  }
+  function frameAll(){if(camera&&model)fit(camera.position.clone().sub(controls.target),null,camera.up.clone());}
+  function focusSelected(){
+    if(!model||!selected)return frameAll();
+    const bounds=new THREE.Box3(),meshes=[];
+    model.updateWorldMatrix(true,true);
+    model.traverseVisible(object=>{
+      if(!object.isMesh||!pickVisible(object,model))return;
+      if(pickedObject?.id!=null&&modelingOwner(object)?.userData.modelingObject!==pickedObject.id)return;
+      const materials=Array.isArray(object.material)?object.material:[object.material];
+      if(materials.some(material=>(material.userData.sourceMaterial||material.name)===selected))
+        meshes.push(object);
+    });
+    updateModelWorldBounds(meshes,bounds);
+    if(bounds.isEmpty())return frameAll();
+    fit(camera.position.clone().sub(controls.target),bounds,camera.up.clone());
+  }
+  function direction(view){
+    if(!model)return;
+    const up=topUp.toArray(),opposite=topUp.clone().negate().toArray(),vertical=[0,1,0];
+    const map={top:[[0,1,0],up],bottom:[[0,-1,0],opposite],front:[up,vertical],back:[opposite,vertical],
+      side:[[1,0,0],vertical],right:[[1,0,0],vertical],left:[[-1,0,0],vertical],oblique:[[1,.75,1],vertical]};
+    const [vector,basis]=map[view]||map.oblique;
+    alignViewport(vector,basis,view!=='oblique');
+  }
+  function frameAxis(axis,sign){
+    if(!model)return;
+    onAxisAlign?.();
+    alignViewport(new THREE.Vector3().setComponent(axis,sign).toArray(),
+      axis===1?topUp.clone().multiplyScalar(sign).toArray():[0,1,0],true);
+  }
+  function alignViewport(direction,up,ortho){
+    const end=alignedCamera(cameraState(),direction,up,ortho);
+    if(!animateAxes||!active||document.documentElement.dataset.motion==='reduced'||
+       document.documentElement.dataset.motion!=='full'&&window.matchMedia('(prefers-reduced-motion: reduce)').matches){
+      applyCamera(end);return;
+    }
+    const pivot=new THREE.Vector3().fromArray(end.target),eye=new THREE.Vector3().fromArray(end.eye);
+    const from=camera.quaternion.clone();
+    const to=new THREE.Quaternion().setFromRotationMatrix(new THREE.Matrix4().lookAt(
+      eye,pivot,new THREE.Vector3().fromArray(end.up)));
+    if(from.angleTo(to)<.00001){applyCamera(end);return;}
+    axisMotion={end,pivot,from,to,distance:camera.position.distanceTo(pivot),start:performance.now()};
+    scheduleFrame(false);
+  }
+  function advanceAxisMotion(now){
+    const {end,pivot,from,to,distance,start}=axisMotion;
+    const t=Math.max(0,(now-start)/180);
+    if(t>=1){applyCamera(end);return;}
+    camera.quaternion.copy(from).slerp(to,t*t*(3-2*t));
+    camera.position.set(0,0,distance).applyQuaternion(camera.quaternion).add(pivot);
+    camera.up.set(0,1,0).applyQuaternion(camera.quaternion);
+    camera.updateMatrixWorld();
+  }
+  if(animateAxes){
+    const interrupt=event=>{
+      if(axisMotion&&event.target===renderer?.domElement)applyCamera(cameraState());
+    };
+    host.addEventListener('pointerdown',interrupt,true);
+    host.addEventListener('wheel',interrupt,{capture:true,passive:true});
+  }
+  function projection(value){if(!renderer||orthographic===value)return;applyCamera(projectionCamera(cameraState(),value));}
+  function navigate(command,amount=1){
+    if(!model||orbitLocked&&(command.startsWith('orbit')||command==='opposite'))return;
+    if(axisMotion)applyCamera(cameraState());
+    const next=movedCamera(cameraState(),command,amount,host.clientHeight);
+    if(command!=='pan'&&command!=='zoom'){applyCamera(next);return;}
+    camera.position.fromArray(next.eye);
+    controls.target.fromArray(next.target);
+    if(command==='zoom'&&camera.isOrthographicCamera){
+      camera.userData.half=next.orthoHeight/2;
+      camera.zoom=1;
+      syncProjection();
+    }
+    controls.update();
+    scheduleFrame(false);
+  }
+
+  function select(name,label=null,id=null){
+    const changed=selected!==name;selected=name;pickedObject=label!=null?{label,id}:null;
+    if(solo&&changed&&manifest)paintMaterials();
+    else scheduleFrame(false);
+  }
+  function pickedSurface(){
+    if(!selected||!pickedObject||!doc)return null;
+    return {projectId:doc.id,binding:doc.source.files?.[doc.source.reviewSource],name:selected,
+      objectId:pickedObject.id,meshName:meshName(pickedObject.id),sourceLabel:pickedObject.label,objectName:doc.paint?.objectNames?.[pickedObject.label]||pickedObject.label,painted:selected===doc.source.material};
+  }
+  function sourceMaterial(target){
+    if(!manifest||target.projectId!==doc.id||target.binding!==manifest.modelSha256)return null;
+    for(const material of materials.get(target.name)||[]){
+      const base=inspectMaterial(material);
+      if(base&&!base.painted)return {...base,projectId:doc.id,binding:target.binding};
+    }
+    return null;
+  }
+  let uvLookup=null;
+  const slotLookups=new Map();
+  function projectorOutline(projector,axes,aspect,mask){
+    if(!model||!manifest||host.dataset.state!=='ready')return null;
+    return projectionOutline(model,manifest.targetMaterial,mesh=>pickVisible(mesh,model),projector,axes,aspect,mask);
+  }
+  function projectorUV(projector){
+    if(!model||!manifest||host.dataset.state!=='ready')return null;
+    const center=toView(projector.center),n=toView(projector.normal).normalize();
+    const ray=new THREE.Raycaster(center.clone().addScaledVector(n,projector.depth),n.clone().negate(),0,2*projector.depth);
+    const hits=ray.intersectObject(model,true).sort((a,b)=>Math.abs(a.distance-projector.depth)-Math.abs(b.distance-projector.depth));
+    for(const {object,face} of hits){
+      if(!face||!pickVisible(object,model))continue;
+      const material=Array.isArray(object.material)?object.material[face.materialIndex]:object.material;
+      if((material.userData.sourceMaterial||material.name)!==manifest.targetMaterial)continue;
+      if(face.normal.clone().applyNormalMatrix(new THREE.Matrix3().getNormalMatrix(object.matrixWorld)).dot(n)<=.1)continue;
+      const {uv,position}=object.geometry.attributes;
+      if(!uv)continue;
+      const indices=[face.a,face.b,face.c];
+      return decalChart(indices.map(i=>fromView(new THREE.Vector3().fromBufferAttribute(position,i).applyMatrix4(object.matrixWorld))),
+        indices.map(i=>[uv.getX(i),uv.getY(i)]),projector);
+    }
+    return null;
+  }
+  function routeUVPath(path,width,filled){
+    if(!model||!manifest||host.dataset.state!=='ready')throw Error('请等待主材质载入');
+    if(!uvLookup)uvLookup=createUVLookup(model,manifest.targetMaterial);
+    return uvLookup.routePath(path,width,filled);
+  }
+  function traceUV(u,v,geometryOnly=false,slot){
+    if(!model||!manifest||host.dataset.state!=='ready')return [];
+    if(!uvLookup)uvLookup=createUVLookup(model,manifest.targetMaterial);
+    const bounds=renderer.domElement.getBoundingClientRect();
+    if(slot&&slot!==manifest.targetMaterial&&!slotLookups.has(slot)){
+      if(slotLookups.size>=4)slotLookups.delete(slotLookups.keys().next().value);
+      slotLookups.set(slot,createUVLookup(model,slot));
+    }
+    const lookup=slotLookups.get(slot)??uvLookup;
+    return lookup(u,v,mesh=>pickVisible(mesh,model),(xyz,n,scale,objectId)=>{
+      const point=fromView(xyz),normal=fromView(n);
+      if(geometryOnly)return {point,normal,scale,objectId};
+      const pixel=screenPoint(point);
+      const surface=pixel&&pickTargetUV(bounds.left+pixel[0]*bounds.width/host.clientWidth,
+        bounds.top+pixel[1]*bounds.height/host.clientHeight,!!slot);
+      const visible=surface&&(!slot||(surface.sourceMaterial||manifest.targetMaterial)===slot)&&Math.hypot(...surface.point.map((x,i)=>x-point[i]))<Math.max(.0001,radius*.0001);
+      return {point,normal,u,v,pixel:visible?pixel:null};
+    });
+  }
+  const uvRay=new THREE.Raycaster(),uvPointer=new THREE.Vector2();
+  function materialToolContext(slot){
+    if(!model||!camera||host.dataset.state!=='ready')return null;
+    const objects=new Map(),bounds=new THREE.Box3().setFromObject(model,true);
+    model.traverse(mesh=>{
+      if(!mesh.isMesh)return;
+      const materials=mesh.userData.viewportOriginalMaterials??[mesh.material].flat();
+      if(!materials.some(m=>(m.userData.sourceMaterial||m.name)===slot))return;
+      const owner=modelingOwner(mesh),id=owner?.userData.modelingObject;
+      if(!Number.isInteger(id))return;
+      const name=owner.userData.modelingLabel||owner.name;
+      objects.set(id,doc.paint.objectNames?.[name]||name||'物体 '+id);
+    });
+    return {host,canvas:renderer.domElement,getCamera:()=>camera,objects,bounds,scene,request,
+      pick(x,y){
+        const hit=pickTargetUV(x,y,true);
+        return hit&&(hit.sourceMaterial||doc.source.material)===slot?hit:null;
+      }};
+  }
+  function pickTargetUV(clientX,clientY,includeSource=false){
+    if(!model||!manifest||host.dataset.state!=='ready')return null;
+    const rect=renderer.domElement.getBoundingClientRect();
+    if(!rect.width||!rect.height)return null;
+    uvPointer.set((clientX-rect.left)/rect.width*2-1,1-(clientY-rect.top)/rect.height*2);
+    uvRay.setFromCamera(uvPointer,camera);
+    const root=includeSource?(previewModel||model):model;
+    const hit=uvRay.intersectObject(root,true).find(hit=>pickVisible(hit.object,root));
+    if(!hit?.uv||!hit.face)return null;
+    const material=Array.isArray(hit.object.material)?hit.object.material[hit.face.materialIndex]:hit.object.material;
+    const name=material.userData.sourceMaterial||material.name;
+    if(name!==doc.source.material&&(!includeSource||doc.source.format!=='glb'))return null;
+    const uv=hit.object.geometry.getAttribute('uv');
+    if(!uv)return null;
+    const normal=hit.face.normal.clone().applyNormalMatrix(new THREE.Matrix3().getNormalMatrix(hit.object.matrixWorld));
+    const extent=includeSource&&name!==doc.source.material?new THREE.Box3().setFromObject(hit.object).getSize(new THREE.Vector3()).length():null;
+    return {objectId:modelingOwner(hit.object)?.userData.modelingObject,sourceMaterial:name!==doc.source.material?name:null,extent,u:hit.uv.x,v:hit.uv.y,triangle:[hit.face.a,hit.face.b,hit.face.c].map(i=>[uv.getX(i),uv.getY(i)]),
+      point:fromView(hit.point),normal:fromView(normal)};
+  }
+  function focusDistanceAt(clientX,clientY,renderVisibility={}){
+    if(!model||!renderer||!camera||host.dataset.state!=='ready')return null;
+    const rect=renderer.domElement.getBoundingClientRect(),root=previewModel||model;
+    if(!rect.width||!rect.height)return null;
+    uvPointer.set((clientX-rect.left)/rect.width*2-1,1-(clientY-rect.top)/rect.height*2);
+    camera.updateMatrixWorld();root.updateMatrixWorld(true);uvRay.setFromCamera(uvPointer,camera);
+    for(const hit of uvRay.intersectObject(root,true)){
+      if(!pickVisible(hit.object,root,true,renderVisibility))continue;
+      const depth=-camera.worldToLocal(hit.point.clone()).z;
+      if(depth>0)return depth;
+    }
+    return null;
+  }
+  // Blender world coordinates are authoritative for the registered UV cache.
+  const fromView=({x,y,z})=>[x,-z,y];
+  const toView=([x,y,z])=>new THREE.Vector3(x,z,-y);
+  function viewFrame(){
+    const right=new THREE.Vector3().setFromMatrixColumn(camera.matrixWorld,0);
+    const up=new THREE.Vector3().setFromMatrixColumn(camera.matrixWorld,1);
+    const normal=new THREE.Vector3().setFromMatrixColumn(camera.matrixWorld,2);
+    return {right:fromView(right),up:fromView(up),normal:fromView(normal),radius};
+  }
+  function projectorPoint(clientX,clientY,projector){
+    if(!camera||!model)return null;
+    const rect=renderer.domElement.getBoundingClientRect();
+    if(!rect.width||!rect.height)return null;
+    uvPointer.set(2*(clientX-rect.left)/rect.width-1,1-2*(clientY-rect.top)/rect.height);
+    camera.updateMatrixWorld();
+    uvRay.setFromCamera(uvPointer,camera);
+    const normal=toView(projector.normal).normalize();
+    if(Math.abs(uvRay.ray.direction.dot(normal))<.035)return null;
+    const plane=new THREE.Plane().setFromNormalAndCoplanarPoint(normal,toView(projector.center));
+    const point=uvRay.ray.intersectPlane(plane,new THREE.Vector3());
+    return point?fromView(point):null;
+  }
+  function screenPoint([x,y,z],clip=true,guide=false){
+    if(!camera||!model)return null;
+    const point=new THREE.Vector3(x,z,-y);
+    // A projector guide can extend outside the model's tight near/far range.
+    // Reject corners behind the eye and leave viewport-edge clipping to SVG.
+    if(guide){
+      point.applyMatrix4(camera.matrixWorldInverse);
+      if(point.z>=-1e-6)return null;
+      point.applyMatrix4(camera.projectionMatrix);
+    }else point.project(camera);
+    if(!guide&&Math.abs(point.z)>1||clip&&(Math.abs(point.x)>1||Math.abs(point.y)>1))return null;
+    return [(point.x+1)*host.clientWidth/2,(1-point.y)*host.clientHeight/2];
+  }
+  function setSceneCursor(position){
+    if(JSON.stringify(sceneCursor)===JSON.stringify(position))return;
+    sceneCursor=position;
+    if(position&&!cursorMark)cursorMark=createSceneCursor(host);
+    updateSceneCursor();request();
+  }
+  function updateSceneCursor(){
+    cursorMark?.update(camera,showOverlays&&model?sceneCursor:null,viewWidth,viewHeight,cameraSignature);
+  }
+  function cursorPointAt(clientX,clientY){
+    if(!model||host.dataset.state!=='ready')return null;
+    const rect=renderer.domElement.getBoundingClientRect(),root=previewModel||model;
+    if(!rect.width||!rect.height)return null;
+    uvPointer.set((clientX-rect.left)/rect.width*2-1,1-(clientY-rect.top)/rect.height*2);
+    root.updateMatrixWorld(true);camera.updateMatrixWorld();
+    uvRay.setFromCamera(uvPointer,camera);
+    for(const hit of uvRay.intersectObject(root,true)){
+      let object=hit.object;
+      while(object&&object!==root&&object.visible)object=object.parent;
+      if(object===root&&root.visible)return fromView(hit.point);
+    }
+    const plane=new THREE.Plane().setFromNormalAndCoplanarPoint(camera.getWorldDirection(new THREE.Vector3()),controls.target);
+    const point=uvRay.ray.intersectPlane(plane,new THREE.Vector3());
+    return point?fromView(point):null;
+  }
+  function releaseLivePaint(){
+    if(!livePaint)return false;
+    for(const map of new Set(Object.values(livePaint)))map.dispose();
+    livePaint=null;paintFrame=null;liveUsageKey='';pager.source(doc?.source?.material,null,null);
+    clearRenderedPaint();
+    return true;
+  }
+  function showLivePaint(pixels,size,solo,metadata={}){
+    savedPaint=pixels?[pixels,size,solo,{...metadata,samePixels:false}]:null;
+    return applyLivePaint(pixels,size,solo,metadata);
+  }
+  function applyLivePaint(pixels,size,solo,metadata={}){
+    if(!pixels){
+      if(releaseLivePaint()&&model)paintMaterials();
+      return;
+    }
+    if(!model)return;
+    if(metadata.samePixels&&livePaint&&paintFrame?.size===size){
+      paintFrame={revision:metadata.revision,size,draft:metadata.draft===true};
+      request();return;
+    }
+    const original=size;
+    if(size>512&&!solo&&!playingTexture()){
+      size=requestedSize(size);
+      if(size!==original)pixels=reduceMaterial(pixels,original,size);
+    }
+    const create=colorSpace=>createLiveTexture(colorSpace,size);
+    const channels=activePaintChannels(doc.paint);
+    const {maps,changed}=updateLivePaintTextures(livePaint,size,channels,create);
+    livePaint=maps;
+    fillLivePaintTextures(pixels,size,livePaint,solo);
+    pager.source(doc.source.material,maps,pixels,size);
+    host.dataset.textureProxy=String(size);
+    paintFrame={revision:metadata.revision,size,draft:metadata.draft===true};
+    for(const map of Object.values(livePaint))map.needsUpdate=true;
+    const usage=JSON.stringify([channels,hasProjectedFill(),size!==original]);
+    if(changed||usage!==liveUsageKey){liveUsageKey=usage;paintMaterials();}else request();
+  }
+  function createLiveTexture(colorSpace,size){
+    const map=new THREE.DataTexture(new Uint8Array(size*size*4),size,size,THREE.RGBAFormat);
+    map.colorSpace=colorSpace;
+    map.magFilter=THREE.LinearFilter;
+    map.minFilter=THREE.LinearMipmapLinearFilter;
+    map.generateMipmaps=true;
+    map.anisotropy=Math.min(8,renderer.capabilities.getMaxAnisotropy());
+    return map;
+  }
+  function showMaskCanvas(canvas){
+    if(!canvas){maskPreview?.dispose();maskPreview=null;if(model)paintMaterials();return;}
+    if(!maskPreview||maskPreview.image!==canvas){
+      maskPreview?.dispose();maskPreview=new THREE.CanvasTexture(canvas);
+      maskPreview.flipY=false;maskPreview.colorSpace=THREE.SRGBColorSpace;
+      if(model)paintMaterials();
+    }
+    maskPreview.needsUpdate=true;request();
+  }
+  function inspectionChannels(paint){
+    const painted=activePaintChannels(paint);
+    return Object.keys(channelSpecs).filter(key=>painted.includes(key)||sourceChannels.has(key)||textureLayout(doc,doc.source.material).tiles.some(t=>t.maps?.[key]));
+  }
+  function clearChannelPreview(){
+    inspectionMap?.dispose();inspectionMap=null;inspectionChannel='';
+  }
+  function showChannelPreview(frame,channel){
+    if(!model)return false;
+    if(!frame||!Object.hasOwn(channelSpecs,channel)){
+      if(inspectionChannel){clearChannelPreview();paintMaterials();}
+      return false;
+    }
+    const {pixels,request:{size}}=frame;
+    if(channel==='color')clearChannelPreview();
+    else{
+      const scalar=scalarInspectionComponent[channel]&&livePaint?.scalar.image.width===size&&livePaint.scalar;
+      const packed=inspectionMap?.userData.scalarVersion!==undefined;
+      if(inspectionMap?.image.width!==size||(scalar?inspectionMap.image.data!==scalar.image.data:packed)){
+        inspectionMap?.dispose();
+        const data=scalar?scalar.image.data:new Uint8Array(size*size*4);
+        inspectionMap=new THREE.DataTexture(data,size,size,THREE.RGBAFormat);
+        inspectionMap.colorSpace=THREE.SRGBColorSpace;
+        inspectionMap.magFilter=THREE.LinearFilter;inspectionMap.minFilter=THREE.LinearFilter;
+      }
+      if(scalar){
+        if(inspectionMap.userData.scalarVersion!==scalar.version){
+          inspectionMap.userData.scalarVersion=scalar.version;
+          inspectionMap.needsUpdate=true;
+        }
+      }else{
+        renderChannel(pixels,size,channel,inspectionMap.image.data);
+        inspectionMap.needsUpdate=true;
+      }
+    }
+    inspectionChannel=channel;
+    paintMaterials();return true;
+  }
+  let originalView=false;
+  function shade(flat) {
+    unlit = flat;
+    if (!model) return;
+    model.traverse(object => {
+      if (!object.isMesh) return;
+      const sources=object.userData.viewportOriginalMaterials;
+      // Only painted sets switch to raw color. Glass and other reference
+      // surfaces retain their source materials, including transmission.
+      const list = !flat ? sources : !originalView ? object.userData.viewportUnlitMaterials :
+        object.userData.viewportUnlitMaterials.map((basic,i)=>{
+          const slot=sources[i].userData.sourceMaterial||sources[i].name;
+          return slot===doc?.source.material||Object.hasOwn(doc?.paint?.textureSets||{},slot)?basic:sources[i];
+        });
+      object.material = list.length === 1 ? list[0] : list;
+    });
+    previewModel?.traverse(object=>{if(object.isMesh&&object.userData.original?.isMesh)object.material=object.userData.original.material;});
+    paintMaterials();
+  }
+  function setDisplay(mode,nextXray,inspectMask,creases=false,orientation=false){
+    wireCreases=creases;
+    faceOrientation=orientation;
+    if(displayMode!==mode||xray!==nextXray){
+      displayMode=mode;xray=nextXray;host.toggleAttribute('data-xray',xray);
+      for(const m of [solidMaterial,solidFlatMaterial]){
+        m.opacity=xray ? .22 : 1;m.transparent=xray;m.depthWrite=!xray;m.needsUpdate=true;
+      }
+      faceMaterial.uniforms.alpha.value=xray ? .35 : 1;
+      faceMaterial.transparent=xray;faceMaterial.depthWrite=!xray;faceMaterial.needsUpdate=true;
+    }
+    const raw=mode==='original'&&!inspectMask;
+    if(originalView!==raw||unlit!==(raw||inspectMask)){
+      originalView=raw;shade(raw||inspectMask);
+    }
+    request();
+  }
+  function cameraState() {
+    return {projection:camera.isOrthographicCamera?'orthographic':'perspective',eye:camera.position.toArray(),target:controls.target.toArray(),up:camera.up.toArray(),fov:camera.isPerspectiveCamera?camera.getEffectiveFOV():perspectiveFov,orthoHeight:camera.isOrthographicCamera?(camera.top-camera.bottom)/camera.zoom:camera.position.distanceTo(controls.target)*2*Math.tan(THREE.MathUtils.degToRad(camera.getEffectiveFOV()/2))};
+  }
+  function applyCamera(data) {
+    if (!renderer || !data) return;
+    const values = [...data.eye, ...data.target, ...data.up, data.fov, data.orthoHeight];
+    if (!values.every(Number.isFinite)) throw Error('Invalid viewport camera');
+    axisMotion=null;
+    orthographic = data.projection === 'orthographic';
+    perspectiveFov=data.fov;
+    camera = orthographic ? new THREE.OrthographicCamera(-1, 1, 1, -1, .001, radius * 200) : new THREE.PerspectiveCamera(data.fov, 1, .001, radius * 200);
+    camera.position.fromArray(data.eye);
+    camera.up.fromArray(data.up);
+    camera.userData.half = data.orthoHeight / 2;
+    bindControls(new THREE.Vector3(...data.target));
+    elementGizmo?.setCamera(camera);
+    (localUI?host.querySelector('[data-vp-ortho]'):document.getElementById('vp-ortho'))?.setAttribute('aria-pressed', String(orthographic));
+    syncProjection();
+    scheduleFrame(false);
+  }
+  function setFov(nextFov){
+    if(!camera||!camera.isPerspectiveCamera||!Number.isFinite(nextFov))return;
+    const clamped=Math.max(5,Math.min(120,nextFov));
+    if(Math.abs(camera.fov-clamped)<1e-4)return;
+    camera.fov=clamped;
+    camera.updateProjectionMatrix();
+    scheduleFrame(false);
+  }
+  return {
+    viewMoving:()=>!!axisMotion,
+    slotPreviewPending:()=>[...slotTextures.values()].some(entry=>entry.view.pendingFrame()),
+    udimSurface(){
+      if(!model||!camera||host.dataset.state!=='ready')throw Error('请等待模型载入');
+      if(pathTracer?.enabled())throw Error('请先切换至实时材质预览');
+      const root=previewModel||model;
+      return {root,camera,visible:node=>pickVisible(node,root)};
+    },
+    readViewSettings,setViewSetting,setTextureView,meshName,materialUsers:()=>materialUsers,observeMaterialFrame,setDisplayColorPreference(value){displayColorPreference=value;colorWatcher?.setPreference(value);},showChannelPreview,beginSourcePreview,inspectionChannels,pickedSurface,sourceMaterial,pickSceneHelper,hoverSceneHelper,syncSceneHelpers,isElementGizmoBusy:()=>!!(elementGizmo?.isDragging()||elementGizmo?.isHovered()),setFov,readCamera:()=>camera&&cameraState(),dispose(){if(disposed)return;pager.dispose();reportMaterialFrame('');disposed=true;sequence++;textureSequence++;active=false;if(frame!==null)cancelAnimationFrame(frame);clearTimeout(bufferResize);resizeObserver?.disconnect();stopWatchingScale?.();colorWatcher?.dispose();controls?.dispose();pathTracer?.dispose();disposeModel();objectOutline?.dispose();elementGizmo?.dispose();sceneHelpers?.dispose();environment?.dispose();solidMaterial.dispose();solidFlatMaterial.dispose();faceMaterial.dispose();wireDisplay.dispose();renderer?.dispose();renderer?.domElement.remove();cursorMark?.remove();},modelingContext,materialToolContext,applyCamera,navigate,pickTargetUV,traceUV,checkSurface:(name,layers,bytes,add)=>surfaceIssues(model,name,mesh=>pickVisible(mesh,model),layers,bytes,add),routeUVPath,projectorPoint,projectorUV,projectorOutline,focusDistanceAt,viewFrame,screenPoint,setSceneCursor,cursorPointAt,showLivePaint,previewSlotEdit,showMaskCanvas,setExcludedObjects,setRenderPreview,renderPreviewState:()=>pathTracer?.state(),setDisplay,setOverlays,setEnvironment(raw){displaySettings=sceneOptions(raw);syncEnvironment();},capture(){if(!renderer||!camera||host.dataset.state!=='ready')throw Error('请等待模型载入');const w=host.clientWidth,h=host.clientHeight;if(w>=2&&h>=2)syncDrawingBuffer(w,h);updateDepthRange();sceneHelpers?.setSuppressed(true);elementGizmo?.sync({visible:false});try{renderObserved();notifyCamera();return renderer.domElement.toDataURL('image/png');}finally{sceneHelpers?.setSuppressed(false);refreshSceneHelpers();request();}},getRenderSettings(samples=64){if(!manifest||host.dataset.state!=='ready'||!camera)throw Error('请等待三维模型与贴图载入');const aspect=host.clientWidth/Math.max(host.clientHeight,1),width=Math.round(Math.min(1200,1200*aspect)),height=Math.round(width/aspect);const match=manifest.textureUrl?.match(/\/jobs\/([^/]+)\/files\//);return {samples,width:Math.max(128,width),height:Math.max(128,Math.min(2048,height)),textureJobId:match?.[1]||null,camera:cameraState()};},loadProject,focusSelected,frameDecal,setActive(value){active=value;pageInactiveSlots();if(!value)reportMaterialFrame('');
+    for(const entry of slotTextures.values()){entry.view.setVisible(value);if(value)entry.view.refresh();}
+    if(!active&&axisMotion)applyCamera(axisMotion.end);else request();},fit:frameAll,direction,projection,select,setWireframe(value){wireframe=value;paintMaterials();},setUnlit:shade,setSolo(value){solo=value;paintMaterials();},syncDocument,async setTextureSource(source){textureOverride=source;await this.refreshTexture();},async reload(){if(doc)return loadProject(doc);},async refreshTexture(){if(!doc||!manifest||host.dataset.state==='error')return;const token=sequence,textureToken=++textureSequence;try{const r=await fetch(`/api/projects/${doc.id}/viewport`);if(!r.ok)throw Error('贴图来源请求失败');const next=resolvedTexture(await r.json());if(token!==sequence||textureToken!==textureSequence)return;if(next.status==='ready'&&(next.textureUrl!==manifest.textureUrl||JSON.stringify(next.materialUrls)!==JSON.stringify(manifest.materialUrls)))await applyTexture(next,token,textureToken);else{manifest=next;textureStatus();}}catch(e){state('贴图更新失败：'+e.message,'error');}},getState(){return {projectId:doc?.id,modelRadius:radius,meshCount:host.dataset.meshes,frames:frameCount,clipping:camera?{near:camera.near,far:camera.far}:null,selected,wireframe,unlit,orthographic,position:camera?.position.toArray(),materialUrls:manifest?.materialUrls,textureUrl:manifest?.textureUrl,textureRevision:manifest?.textureRevision};}};
+}

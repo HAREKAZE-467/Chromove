@@ -1,0 +1,87 @@
+// Reproducible public alpha bundle. Only explicitly selected code, runtimes and bound inputs.
+import fs from 'node:fs/promises';
+import {createReadStream} from 'node:fs';
+import path from 'node:path';
+import crypto from 'node:crypto';
+import {execFileSync} from 'node:child_process';
+import {stageReleaseDemo} from './release-demo.mjs';
+import {paintToolsName} from '../paint-tools.mjs';
+import {APP_VERSION,PACKAGE_VERSION,RELEASE_TAG} from '../public/app-version.mjs';
+import {workspaceRoot} from '../workspace-paths.mjs';
+
+if(process.platform!=='darwin'||process.arch!=='arm64')throw Error('This builder requires Apple Silicon macOS');
+const root=path.resolve(import.meta.dirname,'..'),releaseRoot=path.resolve(process.env.ARACHNE_PACKAGE_OUTPUT_DIR||path.join(root,'release')),versionDir=path.join(releaseRoot,APP_VERSION);
+const run=(file,args,options={})=>execFileSync(file,args,{cwd:root,encoding:'utf8',...options});
+const readJSON=async file=>JSON.parse(await fs.readFile(file,'utf8'));
+async function writeJSON(file,value){await fs.mkdir(path.dirname(file),{recursive:true});await fs.writeFile(file,JSON.stringify(value,null,2)+'\n');}
+async function hash(file){const h=crypto.createHash('sha256');for await(const data of createReadStream(file))h.update(data);return h.digest('hex');}
+async function copy(from,to){await fs.mkdir(path.dirname(to),{recursive:true});await fs.copyFile(from,to);}
+async function tree(from,to,filter=()=>true){await fs.cp(from,to,{recursive:true,dereference:true,filter:p=>filter(p)&&!['__pycache__','.DS_Store'].includes(path.basename(p))&&!p.endsWith('.pyc')});}
+
+const pkg=await readJSON(path.join(root,'package.json')),lock=await readJSON(path.join(root,'package-lock.json'));
+if(pkg.version!==PACKAGE_VERSION||lock.version!==PACKAGE_VERSION||lock.packages[''].version!==PACKAGE_VERSION)throw Error('Version metadata disagrees');
+await fs.mkdir(path.dirname(versionDir),{recursive:true});
+try{await fs.access(versionDir);throw Error('Release already exists: '+versionDir);}catch(e){if(e.code!=='ENOENT')throw e;}
+const staging=await fs.mkdtemp(path.join(releaseRoot,'.build-'+APP_VERSION+'-'));
+const app=path.join(staging,'Chromove.app'),contents=path.join(app,'Contents'),resources=path.join(contents,'Resources'),workspace=path.join(resources,'workspace'),consoleOut=path.join(workspace,'workbench/console');
+const licenses=path.join(resources,'licenses');await fs.mkdir(licenses,{recursive:true});
+try{
+  console.log('Copying Web workbench and production dependencies');
+  await fs.mkdir(consoleOut,{recursive:true});
+  for(const entry of await fs.readdir(root))if(entry.endsWith('.mjs')||['package.json','package-lock.json'].includes(entry))await copy(path.join(root,entry),path.join(consoleOut,entry));
+  run('cargo',['run','--locked','--quiet','--manifest-path','native-paint/build-tools/Cargo.toml','--','native',consoleOut],{stdio:'inherit'});
+  // The linker records the local Cargo output path as the dylib ID by default.
+  const kernel=path.join(consoleOut,'libarachne_paint.dylib');
+  run('/usr/bin/install_name_tool',['-id','@rpath/libarachne_paint.dylib',kernel]);
+  run('/usr/bin/codesign',['--force','--sign','-',kernel]);
+  for(const name of ['Rust-LICENSE-APACHE.txt','Rust-LICENSE-MIT.txt','Rust-PNG-LICENSES.txt','Rust-ICC-LICENSES.txt','Rust-TIFF-LICENSES.txt','Rust-FONT-LICENSES.txt','Rust-SELECTION-LICENSES.txt','Rust-MCP-LICENSES.txt','Rust-UPLOAD-LICENSES.txt','Rust-CLI-LICENSES.txt'])
+    await copy(path.join(root,'release-support/licenses',name),path.join(licenses,name));
+  await tree(path.join(root,'public'),path.join(consoleOut,'public'));
+  if(await fs.stat(path.join(root,'oidn/lib/libOpenImageDenoise.dylib')).catch(()=>null)){
+    // Materialize the versioned dylib aliases so the release manifest can hash each file.
+    await tree(path.join(root,'oidn'),path.join(consoleOut,'oidn'));
+  }
+  for(const name of Object.keys(pkg.dependencies)){
+    const folder=path.join(root,'node_modules',name),dep=await readJSON(path.join(folder,'package.json'));
+    if(dep.version!==pkg.dependencies[name])throw Error('Dependency version differs: '+name);
+    await tree(folder,path.join(consoleOut,'node_modules',name));
+  }
+  const tools=path.join(consoleOut,paintToolsName());
+  const aliases=await readJSON(path.join(workspaceRoot,'workspace-paths.json'));await writeJSON(path.join(workspace,'workspace-paths.json'),aliases);
+  console.log('Copying and verifying the generated demo');
+  const inputs=await stageReleaseDemo(workspace,tools);
+
+  console.log('Bundling Node and the local render browser');
+  await copy(await fs.realpath(process.execPath),path.join(resources,'runtime/node/bin/node'));
+  const browsers=process.env.PLAYWRIGHT_BROWSERS_PATH;
+  let browser=process.env.ARACHNE_PACKAGE_BROWSER;
+  if(!browser&&browsers){const names=(await fs.readdir(browsers)).filter(n=>n.startsWith('chromium_headless_shell-')).sort();browser=path.join(browsers,names.at(-1)||'', 'chrome-headless-shell-mac-arm64');}
+  if(!browser)throw Error('Set ARACHNE_PACKAGE_BROWSER to the headless-shell directory');
+  await tree(browser,path.join(resources,'runtime/browser'));
+  await copy(path.join(root,'release-support/licenses/Node-LICENSE.txt'),path.join(licenses,'Node-LICENSE.txt'));
+  await fs.writeFile(path.join(licenses,'README.txt'),'Bundled component notices remain beside their components:\nNode: Node-LICENSE.txt\nChromium: runtime/browser/LICENSE.headless_shell\nJavaScript dependencies: workspace/workbench/console/node_modules/*/LICENSE*\nInterface fonts: workspace/workbench/console/public/fonts/\n');
+
+  console.log('Building the native Mac launcher and application icon');
+  await fs.mkdir(path.join(contents,'MacOS'),{recursive:true});
+  run('/usr/bin/swiftc',['-swift-version','5','-O','-target','arm64-apple-macos14.0','-module-cache-path',path.join(staging,'.swift-cache'),'-framework','AppKit','-framework','WebKit',path.join(root,'release-support/Launcher.swift'),path.join(root,'release-support/NativeWorkbench.swift'),'-o',path.join(contents,'MacOS/Arachne')]);
+  const appIcon=path.join(resources,'Arachne.icns');
+  await copy(path.join(root,'release-support/Arachne.icns'),appIcon);
+  await fs.writeFile(path.join(contents,'Info.plist'),`<?xml version="1.0" encoding="UTF-8"?>\n<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">\n<plist version="1.0"><dict><key>CFBundleName</key><string>Chromove</string><key>CFBundleDisplayName</key><string>Chromove</string><key>CFBundleIdentifier</key><string>com.arachne.workbench.public</string><key>CFBundleExecutable</key><string>Arachne</string><key>CFBundlePackageType</key><string>APPL</string><key>CFBundleIconFile</key><string>Arachne</string><key>CFBundleShortVersionString</key><string>${PACKAGE_VERSION}</string><key>CFBundleVersion</key><string>6</string><key>ArachneReleaseVersion</key><string>${APP_VERSION}</string><key>LSMinimumSystemVersion</key><string>14.0</string><key>NSHighResolutionCapable</key><true/><key>LSMultipleInstancesProhibited</key><true/><key>NSAppTransportSecurity</key><dict><key>NSAllowsLocalNetworking</key><true/></dict></dict></plist>\n`);
+  // Only the public workbench guide is distributable. Do not traverse user skill roots.
+  await copy(path.join(workspaceRoot,'skills/chromove-workbench/SKILL.md'),path.join(workspace,'skills/chromove-workbench/SKILL.md'));
+  for(const name of ['LICENSE','THIRD_PARTY.md'])await copy(path.join(workspaceRoot,name),path.join(workspace,name));
+  await copy(path.join(root,'release-support/使用说明.md'),path.join(staging,'使用说明.md'));
+  await copy(path.join(root,'release-support/install-cli.sh'),path.join(staging,'install-cli.sh'));
+  const info={version:APP_VERSION,packageVersion:PACKAGE_VERSION,tag:RELEASE_TAG,buildId:crypto.randomUUID(),sourceCommit:run('git',['rev-parse','HEAD']).trim(),platform:'macos-arm64',minimumMacOS:'14.0',node:process.version,browser:run(path.join(resources,'runtime/browser/chrome-headless-shell'),['--version']).trim(),created:new Date().toISOString(),macIcon:{source:'bundled',sha256:await hash(appIcon)},inputs};
+  await writeJSON(path.join(resources,'build-info.json'),info);
+  run('/usr/bin/codesign',['--force','--sign','-',app]);run('/usr/bin/codesign',['--verify','--deep','--strict',app]);
+  const files={};async function manifest(dir){for(const entry of await fs.readdir(dir,{withFileTypes:true})){const file=path.join(dir,entry.name);if(entry.isDirectory())await manifest(file);else if(entry.isFile())files[path.relative(staging,file)]=await hash(file);else throw Error('Unexpected symlink in release: '+file);}}
+  // Build scratch is never included in the archive.
+  await fs.rm(path.join(staging,'.swift-cache'),{recursive:true,force:true});
+  await manifest(staging);await writeJSON(path.join(staging,'release-manifest.json'),{...info,files});
+  await fs.rename(staging,versionDir);
+  const zip=path.join(path.dirname(versionDir),`Chromove-${APP_VERSION}-macos-arm64.zip`);
+  console.log('Compressing verified Mac application');run('/usr/bin/ditto',['-c','-k','--norsrc','--noextattr','--noacl','--keepParent',versionDir,zip],{timeout:600000});
+  await fs.writeFile(zip+'.sha256',await hash(zip)+'  '+path.basename(zip)+'\n');
+  console.log(JSON.stringify({app:path.join(versionDir,'Chromove.app'),zip,bytes:(await fs.stat(zip)).size,sourceCommit:info.sourceCommit}));
+}catch(error){console.error('Build retained for inspection: '+staging);throw error;}

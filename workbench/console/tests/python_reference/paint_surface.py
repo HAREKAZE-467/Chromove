@@ -1,0 +1,719 @@
+"""Surface operations on the registered mesh and original UV samples."""
+import math
+from collections import OrderedDict
+from functools import lru_cache
+
+import numpy as np
+from tests.python_reference.paint_kernel import (brush_coverage_kernel, expand_sparse_paint_kernel, mask_replay_kernel, material_mesh_kernel, paint_clear_kernel, paint_face_components_kernel,
+                          paint_face_pick_kernel, paint_replay_kernel, paint_transform_kernel, pixel_lower_bounds_kernel, pixel_union_kernel, spatial_projector_kernel,
+                          projector_visibility_kernel, read_registration_cache, spatial_coverage_kernel, spatial_stamp_bounds_kernel,
+                          spatial_stamp_falloff_kernels, spatial_stamp_index_kernel, stroke_block_kernel, uv_brush_samples_kernel,
+                          uv_selection_coverage_kernels, uv_selection_tile_kernels)
+
+
+def paint_pixel_indices(affected, ids):
+    if (affected.dtype==ids.dtype==np.int32 and
+            all(a.flags.c_contiguous and a.flags.aligned for a in (affected,ids)) and
+            (native := pixel_lower_bounds_kernel()) is not None):
+        return native(affected,ids)
+    return np.searchsorted(affected,ids)
+
+
+def unique_paint_pixels(parts, pixels):
+    # Those arrays come from this atlas. A dense bitmap is worthwhile for
+    # large batches, while short brush strokes avoid scanning the full atlas.
+    if (sum(map(len,parts))*32>=pixels and
+            all(part.dtype==np.int32 and part.flags.c_contiguous and part.flags.aligned for part in parts) and
+            (native := pixel_union_kernel()) is not None):
+        return native(parts,pixels)
+    return np.unique(np.concatenate(parts))
+
+
+def iter_strokes(strokes):
+    """Decode one lossless block at a time and retain authored stroke order."""
+    for item in strokes:
+        if 'strokeBlock' in item:
+            yield from stroke_block_kernel()(item)
+        else:
+            yield item
+
+
+def drawing_brush_stamps(stroke):
+    points = stroke['stamps']
+    sections = [0, *stroke.get('breaks', ()), len(points)]
+    paths = [points[a:b] for a, b in zip(sections, sections[1:])]
+    length = sum(math.hypot(b[0]-a[0], b[1]-a[1]) for path in paths for a, b in zip(path, path[1:]))
+    diameter = 2 * stroke['radius']
+    # Use document-space spacing at every preview size. Bound raster work for
+    # very long strokes with large tips while keeping spacing uniform.
+    stamp_budget = max(256, min(16000, 128_000_000 / (diameter * 4096)**2))
+    spacing = diameter * stroke['spacing']
+    min_spacing = max(1 / 4096, length / stamp_budget)
+    sized = stroke.get('pressureMode') in ('size','both')
+
+    def step(pressure):
+        return max(min_spacing, spacing * max(.05, pressure) if sized else spacing)
+
+    for path in paths:
+        yield path[0]
+        remaining = step(path[0][2] if len(path[0]) == 3 else 1)
+        for a, b in zip(path, path[1:]):
+            dx, dy = b[0]-a[0], b[1]-a[1]
+            distance = math.hypot(dx, dy)
+            pressure_a = a[2] if len(a) == 3 else 1
+            pressure_b = b[2] if len(b) == 3 else 1
+            while remaining <= distance:
+                t = remaining / distance
+                pressure = pressure_a+(pressure_b-pressure_a)*t
+                yield (a[0]+dx*t, a[1]+dy*t, pressure)
+                remaining += step(pressure)
+            remaining -= distance
+
+
+def brush_offsets(seed, index, scatter, radius):
+    value = (seed + 0x9e3779b9 * (index+1)) & 0xffffffff
+    value = ((value ^ (value >> 16)) * 0x7feb352d) & 0xffffffff
+    value = ((value ^ (value >> 15)) * 0x846ca68b) & 0xffffffff
+    value ^= value >> 16
+    angle = (value & 0xffff) * (2*math.pi/65536)
+    distance = scatter*radius*math.sqrt((value >> 16)/65535)
+    return math.cos(angle)*distance, math.sin(angle)*distance
+
+
+def uv_dabs(stroke, stamps):
+    radius,tip = stroke['radius'],stroke.get('tip')
+    mode = stroke.get('pressureMode')
+    for index,stamp in enumerate(stamps):
+        u,y = stamp[:2]
+        pressure = stamp[2] if len(stamp)==3 else 1
+        if pressure==0:
+            continue
+        stamp_radius = radius*max(.05,pressure) if mode in ('size','both') else radius
+        strength = 1 if mode=='size' else pressure
+        if tip and tip['scatter']:
+            dx,dy = brush_offsets(tip['seed'],index,tip['scatter'],stamp_radius)
+            u += dx
+            y += dy
+        yield u,1-y,stamp_radius,strength
+
+
+def grain_coverage(x, y, size, depth):
+    # Use the same document-space grain in drafts and final output.
+    a = np.floor((x+.5)*(1024/size)).astype(np.uint32)
+    b = np.floor((y+.5)*(1024/size)).astype(np.uint32)
+    h = a * np.uint32(2246822519) ^ (b[:,None] * np.uint32(3266489917))
+    h = (h ^ (h >> 15)) * np.uint32(668265263)
+    return 1-depth*((h ^ (h >> 13)) & 255).astype(np.float32)/255
+
+
+def sample_brush_tip(pixels, x, y):
+    height,width = pixels.shape
+    u,v = (x*max(width,height)+width-1)*.5, (y*max(width,height)+height-1)*.5
+    left,top = np.floor(u).astype(np.int32),np.floor(v).astype(np.int32)
+    fx,fy = u-left,v-top
+    coverage = np.zeros(left.shape,dtype=np.float32)
+    for col,wx in ((left,1-fx),(left+1,fx)):
+        for row,wy in ((top,1-fy),(top+1,fy)):
+            valid = (col>=0)&(col<width)&(row>=0)&(row<height)
+            coverage[valid] += pixels[row[valid],col[valid]]*wx[valid]*wy[valid]
+    return coverage
+
+
+@lru_cache(maxsize=2)
+def registered_surface(bundle, faces_path, binding):
+    load = material_mesh_kernel()
+    if load is None:
+        raise RuntimeError('读取材质三角面缓存需要新版 Rust 内核，请重新构建工作台')
+    return load(bundle,faces_path)
+
+
+@lru_cache(maxsize=4)
+def face_components(edges_path, count, island):
+    fields = ('faces','seam') if island else ('faces',)
+    archive = read_registration_cache(edges_path,*fields)
+    edges, seams = archive['faces'], archive.get('seam')
+    native = paint_face_components_kernel()
+    if native is not None:
+        labels = native(edges,seams,count)
+        if labels is not None:
+            return labels
+    if seams is not None:
+        edges = edges[seams==0]
+    parents = list(range(count))
+
+    def root(face):
+        while parents[face]!=face:
+            parents[face] = parents[parents[face]]
+            face = parents[face]
+        return face
+
+    for a,b in edges.tolist():
+        parents[root(a)] = root(b)
+    return np.fromiter((root(i) for i in range(count)),dtype=np.int32,count=count)
+
+
+def face_bin_index(low, high, bins):
+    spans = np.maximum(high-low+1,0)
+    counts = spans.prod(axis=1)
+    nonempty = np.flatnonzero(counts)
+    if not len(nonempty):
+        return np.empty(0,dtype=np.intp),np.zeros(bins*bins+1,dtype=np.intp)
+    faces = np.repeat(nonempty,counts[nonempty])
+    offsets = np.r_[0,np.cumsum(counts[nonempty][:-1])]
+    local = np.arange(len(faces))-np.repeat(offsets,counts[nonempty])
+    face_x = local % spans[faces,0]+low[faces,0]
+    face_y = local // spans[faces,0]+low[faces,1]
+    face_bins = face_y*bins+face_x
+    face_order = np.argsort(face_bins,kind='stable')
+    return faces[face_order],np.searchsorted(face_bins[face_order],np.arange(bins*bins+1))
+
+
+def projector_visibility(triangles, coords):
+    """Find occluders at original UV sample positions."""
+    native = projector_visibility_kernel()
+    if native is None:
+        raise ValueError('投影遮挡计算需要新版 Rust 内核，请重新构建原生库或更新桌面版')
+    return native(triangles, coords)
+
+
+class Surface:
+    paint_batch_size = 8
+    paint_batch_pixels = 0
+
+    def __init__(self, mesh, xyz, owner, allowed, ids, live=False, *, edges_path, uv_shape):
+        self.mesh = mesh
+        self.positions = mesh.positions
+        self.low, self.high = mesh.bounds
+        self.target_triangles = mesh.target
+        self.normals = mesh.normals
+        self.objects = mesh.objects
+        self.polygons = mesh.polygons
+        self.protected = mesh.protected
+        self.edges_path = edges_path
+        self.xyz = xyz
+        self.owner = owner
+        self.allowed = allowed
+        self.uv_shape = uv_shape
+        self.ids = ids
+        self.live = live
+        self.order = None
+        self.bounds = None
+        self.hit_index = None
+        self.projections = OrderedDict()
+        self.strokes = OrderedDict()
+        self.brush_prefix = None
+        self.uv_selection_cache = None
+
+    def project(self, projector, image_shape):
+        if not self.live:
+            return self._project(projector,image_shape)
+        key = (tuple(projector['center']),tuple(projector['normal']),tuple(projector['up']),
+               projector['size'],projector['depth'],projector['rotation'],tuple(image_shape[:2]))
+        if key not in self.projections:
+            self.projections[key] = self._project(projector,image_shape)
+            if len(self.projections)>12:
+                self.projections.popitem(last=False)
+        else:
+            self.projections.move_to_end(key)
+        return self.projections[key]
+
+    def _project(self, projector, image_shape):
+        project = spatial_projector_kernel()
+        if project is None:
+            raise RuntimeError('三维贴花需要新版 Rust 内核，请重新构建工作台')
+        return project(self,projector,image_shape)
+
+    def stroke(self, stroke):
+        if 'rect' in stroke:
+            return self._rect_stroke(stroke)
+        if stroke.get('uv'):
+            tip = stroke.get('tip')
+            key = ('uv', stroke['radius'], stroke['hardness'], stroke['opacity'],
+                   tuple(stroke.get('clip', ())), self._selection_cache_key(stroke),
+                   stroke.get('feather', 0),
+                   stroke.get('flow'), stroke.get('spacing'), stroke.get('pressureMode'), tuple(stroke.get('breaks', ())),
+                   tuple(tip.get(key) for key in ('angle','roundness','scatter','grain','seed','tipAsset','textureAsset')) if tip else None,
+                   tuple(map(tuple, stroke['stamps'])))
+            return self._uv_stroke(stroke, key)
+        if not self.live:
+            return self._region(stroke) if 'region' in stroke else self._stroke(stroke)
+        key = (stroke['region'],tuple(stroke['hit']),stroke['opacity']) if 'region' in stroke else (
+            stroke['radius'],stroke['hardness'],stroke['opacity'],stroke.get('mirrorX',False),tuple(map(tuple,stroke['stamps'])))
+        if key not in self.strokes:
+            self.strokes[key] = self._region(stroke) if 'region' in stroke else self._stroke(stroke,key)
+            if len(self.strokes)>128:
+                self.strokes.popitem(last=False)
+        else:
+            self.strokes.move_to_end(key)
+        return self.strokes[key]
+
+    def _selection_frame(self):
+        height,width = self.uv_shape
+        if hasattr(self,'uv_window'):
+            raster,x,y = self.uv_window
+            return width,height,raster,raster,x,y
+        return width,height,width,height,0,0
+
+    def _uv_pixel_rect(self, rect):
+        return self._selection_bounds(rect, {})
+
+    @staticmethod
+    def _selection_key(shape):
+        regions = shape.get('regions')
+        if regions is None:
+            polygon = shape.get('polygon')
+            regions = [[polygon]] if polygon is not None else []
+        return tuple(tuple(tuple(map(tuple, ring)) for ring in region) for region in regions)
+
+    def _selection_bounds(self, rect, shape):
+        bounds,_ = uv_selection_tile_kernels()
+        return tuple(bounds(self._selection_frame(),rect,shape.get('feather',0))[1])
+
+    def _selection_cache_key(self, shape):
+        return (shape['coverage'],) if 'coverage' in shape else self._selection_key(shape)
+
+    def _prepared_selection(self, rect, shape, weighted, feather=0):
+        key = tuple(rect),self._selection_cache_key(shape),weighted,feather
+        slot = 'uv_feather_cache' if feather else 'uv_selection_cache'
+        cached = getattr(self,slot,None)
+        if cached is not None and cached[0]==key:
+            return cached[1]
+        bounds,prepare = uv_selection_tile_kernels()
+        frame = self._selection_frame()
+        source = self._selection_source(shape['coverage']) if 'coverage' in shape else None
+        regions = () if source is not None else key[1]
+        tile = prepare(frame,bounds(frame,rect,feather),regions,source,weighted,feather)
+        setattr(self,slot,(key,tile))
+        return tile
+
+    def _selection_tile(self, rect, shape):
+        return self._prepared_selection(rect,shape,False)
+
+    def _selection_bytes(self, rect, shape):
+        return self._prepared_selection(rect,shape,True)
+
+    def _feathered_selection(self, rect, shape):
+        return self._prepared_selection(rect,shape,True,shape['feather'])
+
+    def _selection_mask(self, rect, shape, ids=None):
+        if shape.get('feather'):
+            row0,row1,col0,col1 = self._selection_bounds(rect,shape)
+            width = self.uv_shape[1]
+            if ids is not None and (not len(ids) or ids.max()<row0*width or ids.min()>=row1*width):
+                return np.empty((0,0),dtype=np.uint8),(0,0,0,0),True
+            mask = self._feathered_selection(rect,shape)
+            return mask,(col0,col1,row0,row1),True
+        row0,row1,col0,col1 = self._uv_pixel_rect(rect)
+        window = col0,col1,row0,row1
+        if 'coverage' in shape:
+            return self._selection_bytes(rect,shape),window,True
+        if 'polygon' in shape or 'regions' in shape:
+            return self._selection_tile(rect,shape),window,False
+        return None,window,False
+
+    def _selection_weights(self, ids, rect, shape):
+        lookup,_ = uv_selection_coverage_kernels()
+        return lookup(ids,rect,self._selection_frame(),self._selection_mask(rect,shape,ids))
+
+    def _rect_stroke(self, stroke):
+        height,width = self.uv_shape
+        _,fill = uv_selection_coverage_kernels()
+        return fill(width,height,self.allowed,self._selection_mask(stroke['rect'],stroke),stroke['opacity'])
+
+    def _uv_stroke(self, stroke, key):
+        if self.live and key in self.strokes:
+            self.strokes.move_to_end(key)
+            return self.strokes[key]
+        height, width = self.uv_shape
+        raster, col_offset, row_offset = getattr(self,'uv_window',(width,0,0))
+        radius = stroke['radius']
+        weights = None
+        stamps = stroke['stamps']
+        flow = stroke.get('flow')
+        opacity = stroke['opacity']
+        tip = stroke.get('tip')
+        footprint = math.sqrt(2) if tip and tip.get('tipAsset') else 1
+        extent = radius * (footprint + tip['scatter']) if tip else radius
+        custom_tip = self.brush_image(tip['tipAsset'],True) if tip and 'tipAsset' in tip else None
+        texture = self.brush_image(tip['textureAsset'],False) if tip and 'textureAsset' in tip and tip['grain'] else None
+        if flow is None and self.live and self.brush_prefix is not None:
+            previous, known = self.brush_prefix
+            count = len(previous[-1])
+            if key[:-1] == previous[:-1] and key[-1][:count] == previous[-1]:
+                stamps, weights = stamps[count:], known.copy()
+        min_row,max_row,min_col,max_col = self._selection_bounds(stroke.get('clip', (0,0,1,1)), stroke)
+        row_origin,col_origin = 0,0
+        if not self.live:
+            # A 4K brush normally touches a small part of the atlas. Only
+            # allocate that tile; live previews retain a reusable full buffer.
+            points = np.array([stamp[:2] for stamp in stamps])
+            low_x,low_y = points.min(axis=0)
+            high_x,high_y = points.max(axis=0)
+            min_col = max(min_col,math.floor((low_x-extent)*raster)-col_offset)
+            max_col = min(max_col,math.ceil((high_x+extent)*raster)-col_offset)
+            min_row = max(min_row,math.floor((1-high_y-extent)*raster)-row_offset)
+            max_row = min(max_row,math.ceil((1-low_y+extent)*raster)-row_offset)
+            if min_col>=max_col or min_row>=max_row:
+                return np.empty(0,dtype=np.int32),np.empty(0,dtype=np.float32)
+            row_origin,col_origin = min_row,min_col
+            weights = np.zeros((max_row-min_row,max_col-min_col),dtype=np.float32)
+        elif weights is None:
+            weights = np.zeros((height,width),dtype=np.float32)
+        native = brush_coverage_kernel()
+        if native is not None:
+            clip = min_col+col_offset, min_row+row_offset, max_col+col_offset, max_row+row_offset
+            native(weights,stamps,raster,col_origin+col_offset,row_origin+row_offset,clip,
+                   footprint,stroke,custom_tip,texture)
+        else:
+            if tip:
+                radians = math.radians(tip['angle'])
+                c,s = math.cos(radians),math.sin(radians)
+            dabs = uv_dabs(stroke, drawing_brush_stamps(stroke) if flow is not None else stamps)
+            for u,v,stamp_radius,strength in dabs:
+                pad = stamp_radius*footprint
+                left, right = max(min_col, math.floor((u-pad)*raster)-col_offset), min(max_col, math.ceil((u+pad)*raster)-col_offset)
+                bottom, top = max(min_row, math.floor((v-pad)*raster)-row_offset), min(max_row, math.ceil((v+pad)*raster)-row_offset)
+                if left>=right or bottom>=top:
+                    continue
+                xs = (np.arange(left,right,dtype=np.float32)+col_offset+.5)/raster-u
+                ys = (np.arange(bottom,top,dtype=np.float32)+row_offset+.5)/raster-v
+                if custom_tip is not None:
+                    a,b = (c*xs-s*ys[:,None])/stamp_radius, -(s*xs+c*ys[:,None])/(tip['roundness']*stamp_radius)
+                    falloff = sample_brush_tip(custom_tip,a,b)
+                elif tip and tip['roundness'] < 1:
+                    distance = np.hypot(c*xs-s*ys[:,None],(s*xs+c*ys[:,None])/tip['roundness'])/stamp_radius
+                else:
+                    distance = np.hypot(xs,ys[:,None])/stamp_radius
+                tile = weights[bottom-row_origin:top-row_origin,left-col_origin:right-col_origin]
+                if custom_tip is None:
+                    falloff = np.clip((1-distance)/max(.001,1-stroke['hardness']),0,1)
+                if tip and tip['grain']:
+                    x,y = np.arange(left,right)+col_offset,np.arange(bottom,top)+row_offset
+                    if texture is None:
+                        falloff *= grain_coverage(x,y,raster,tip['grain'])
+                    else:
+                        tx = np.floor((x+.5)*4096/raster).astype(int)%texture.shape[1]
+                        ty = np.floor((raster-y-.5)*4096/raster).astype(int)%texture.shape[0]
+                        falloff *= 1-tip['grain']*(1-texture[ty[:,None],tx])
+                if flow is None:
+                    np.maximum(tile, falloff*(opacity*strength), out=tile)
+                else:
+                    tile += (1-tile)*falloff*(flow*strength)
+        result = self._uv_brush_samples(weights, (col_origin,row_origin), stroke, 1 if flow is None else opacity)
+        if self.live:
+            self.brush_prefix = key, weights
+            self.strokes[key] = result
+            if len(self.strokes)>128:
+                self.strokes.popitem(last=False)
+        return result
+
+    def _uv_brush_samples(self, weights, origin, stroke, opacity):
+        shaped = 'polygon' in stroke or 'regions' in stroke or 'coverage' in stroke or stroke.get('feather')
+        emit = uv_brush_samples_kernel()
+        if emit is not None:
+            selection = self._selection_mask(stroke['clip'],stroke) if shaped else None
+            samples = emit(weights,self.uv_shape,origin,self.allowed,selection,opacity)
+            if samples is not None:
+                return samples
+
+        flat = weights.ravel()
+        if self.live:
+            ids = np.flatnonzero((flat>0) & self.allowed).astype(np.int32)
+            coverage = 1
+            if shaped:
+                coverage = self._selection_weights(ids,stroke['clip'],stroke)
+                keep = coverage>0
+                ids, coverage = ids[keep], coverage[keep]
+            return ids,flat[ids]*coverage*opacity
+        local = np.flatnonzero(flat>0)
+        rows,cols = np.divmod(local,weights.shape[1])
+        col_origin,row_origin = origin
+        ids = (rows+row_origin)*self.uv_shape[1]+cols+col_origin
+        eligible = self.allowed[ids]
+        coverage = 1
+        if shaped:
+            coverage = self._selection_weights(ids,stroke['clip'],stroke)
+            eligible &= coverage>0
+            coverage = coverage[eligible]
+        alpha = flat[local[eligible]]*coverage*opacity
+        return ids[eligible].astype(np.int32),alpha
+
+    def _prepare_hit_bounds(self):
+        triangles = self.target_triangles
+        low,high = self.bounds = triangles.min(axis=1),triangles.max(axis=1)
+        if len(triangles)<1024:
+            return
+        origin = low.min(axis=0)
+        span = high.max(axis=0)-origin
+        axes = np.argsort(span)[-2:]
+        origin,span = origin[axes],span[axes]
+        for bins in (64,32,16,8):
+            factor = bins/np.maximum(span,1e-8)
+            lo = np.clip(np.floor((low[:,axes]-origin)*factor).astype(int),0,bins-1)
+            hi = np.clip(np.floor((high[:,axes]-origin)*factor).astype(int),0,bins-1)
+            if (hi-lo+1).prod(axis=1).sum()<=8*len(triangles):
+                faces,offsets = face_bin_index(lo,hi,bins)
+                self.hit_index = axes,origin,factor,bins,faces,offsets
+                break
+
+    def _hit_candidates(self, low, high):
+        axes,origin,factor,bins,faces,offsets = self.hit_index
+        x0,y0 = np.clip(np.floor((low[axes]-origin)*factor).astype(int),0,bins-1)
+        x1,y1 = np.clip(np.floor((high[axes]-origin)*factor).astype(int),0,bins-1)
+        cells = [faces[offsets[row*bins+x0]:offsets[row*bins+x1+1]] for row in range(y0,y1+1)]
+        # Stable face order preserves the original tie-break at coincident faces.
+        return cells[0] if x0==x1 and y0==y1 else np.unique(np.concatenate(cells))
+
+    def hit_face(self, point, normal, tolerance=.0005):
+        triangles = self.target_triangles
+        if self.bounds is None:
+            self._prepare_hit_bounds()
+        lo,hi = self.bounds
+        low,high = point-tolerance,point+tolerance
+        if self.hit_index is None:
+            ids = np.flatnonzero(((lo<=high)&(hi>=low)).all(axis=1))
+        else:
+            ids = self._hit_candidates(low,high)
+            ids = ids[((lo[ids]<=high)&(hi[ids]>=low)).all(axis=1)]
+        if not len(ids):
+            return None
+        facing = self.normals[ids] @ normal
+        native = paint_face_pick_kernel()
+        if native is not None:
+            hit = native(triangles,ids,facing,point,tolerance)
+            if hit is not None:
+                return hit if hit >= 0 else None
+        a,b,c = triangles[ids].transpose(1,0,2)
+        x,y,p = b-a,c-a,point-a
+        cross = np.cross(x,y)
+        squared = np.einsum('ij,ij->i',cross,cross)
+        valid = squared>1e-20
+        denominator = np.where(valid,squared,1)
+        u = np.einsum('ij,ij->i',np.cross(p,y),cross)/denominator
+        v = np.einsum('ij,ij->i',np.cross(x,p),cross)/denominator
+        distance = np.abs(np.einsum('ij,ij->i',p,cross))/np.sqrt(denominator)
+        valid &= (u>=-.01)&(v>=-.01)&(u+v<=1.01)&(distance<tolerance)&(facing>.6)
+        if not valid.any():
+            return None
+        return ids[valid][np.argmin(distance[valid]+(1-facing[valid])*.0005)]
+
+    def _region_faces(self, stroke):
+        point,normal = np.asarray(stroke['hit'],dtype=np.float32).reshape(2,3)
+        face = self.hit_face(point,normal/np.linalg.norm(normal))
+        if face is None or self.protected[face]:
+            return None
+        region = stroke['region']
+        if region=='triangle':
+            return face,None,None
+        if region=='polygon':
+            return face,self.polygons,self.objects
+        return face,face_components(self.edges_path,len(self.objects),region=='island'),None
+
+    def _region(self, stroke):
+        selection = self._region_faces(stroke)
+        if selection is None:
+            return np.empty(0,dtype=np.int32),np.empty(0,dtype=np.float32)
+        face,groups,objects = selection
+        owners = self.owner[self.ids]
+        match = owners==face if groups is None else groups[owners]==groups[face]
+        if objects is not None:
+            match &= objects[owners]==objects[face]
+        ids = self.ids[match].astype(np.int32)
+        return ids,np.full(len(ids),stroke['opacity'],dtype=np.float32)
+
+    def _brush_hits(self, stroke, stamps):
+        reflection = np.array([-1,1,1],dtype=np.float32)
+        tolerance = min(.02,stroke['radius']*.15)
+        for stamp in stamps:
+            pressure = stamp[6] if len(stamp)==7 else 1
+            if pressure==0:
+                continue
+            point = np.asarray(stamp[:3],dtype=np.float32)
+            normal = np.asarray(stamp[3:6],dtype=np.float32)
+            normal /= np.linalg.norm(normal)
+            hit = self.hit_face(point,normal)
+            if hit is None:
+                continue
+            yield point,normal,hit,pressure
+            if not stroke.get('mirrorX') or (abs(point[0])<.0005 and abs(normal[0])<.001):
+                continue
+            point,normal = point*reflection,normal*reflection
+            hit = self.hit_face(point,normal,tolerance)
+            if hit is None or (self.protected is not None and self.protected[hit]):
+                continue
+            a,b,c = self.target_triangles[hit]
+            plane = np.cross(b-a,c-a)
+            plane /= np.linalg.norm(plane)
+            yield point-np.dot(point-a,plane)*plane,normal,hit,pressure
+
+    def _stroke(self, stroke, key=None):
+        supported = (self.ids.dtype==np.int32 and self.ids.flags.carray and self.xyz.dtype==np.float32
+                     and self.xyz.shape==(len(self.allowed),3) and self.xyz.flags.carray)
+        index = spatial_stamp_index_kernel() if supported else None
+        if self.order is None:
+            if index is None:
+                self.order = self.ids[np.argsort(self.xyz[self.ids,0])]
+                self.x = self.xyz[self.order,0]
+            else:
+                self.order = index[0](self.xyz,self.ids)
+        stamps, weights = stroke['stamps'], {}
+        bound = spatial_stamp_bounds_kernel() if supported and index is None else None
+        integers = (np.int32,np.int64)
+        falloff = spatial_stamp_falloff_kernels() if (
+            supported and self.owner.dtype in integers and self.objects.dtype in integers
+            and self.objects.flags.carray and self.normals.dtype==np.float32) else None
+        record = spatial_coverage_kernel() if key is None and supported else None
+        slots = order = maxima = None
+        written = 0
+        if key is not None and self.brush_prefix is not None:
+            previous, known_weights = self.brush_prefix
+            count = len(previous[-1])
+            if key[:-1]==previous[:-1] and key[-1][:count]==previous[-1]:
+                stamps, weights = stamps[count:], known_weights.copy()
+        radius = stroke['radius']
+        softness = max(.001,1-stroke['hardness'])
+        for point,normal,hit,pressure in self._brush_hits(stroke,stamps):
+            hit_object = self.objects[hit]
+            if index is not None:
+                ids, offsets = index[1](self.xyz,self.order,point,radius)
+            else:
+                lo,hi = np.searchsorted(self.x,[point[0]-radius,point[0]+radius])
+                ids = self.order[lo:hi]
+                if bound is None:
+                    offsets = self.xyz[ids]-point
+                    in_box = (np.abs(offsets[:,1:])<radius).all(axis=1)
+                    ids, offsets = ids[in_box], offsets[in_box]
+                else:
+                    ids, offsets = bound(self.xyz,ids,point,radius)
+            # Keep the existing dot-product batches for rounding at cutoff faces.
+            depths = offsets @ normal
+            if falloff is None:
+                distance = np.linalg.norm(offsets,axis=1)/radius
+                keep = (distance<1)&(np.abs(depths)<radius*.43)
+                ids, distance = ids[keep], distance[keep]
+            else:
+                ids, distance = falloff[0](ids,offsets,depths,radius)
+            face = self.owner[ids]
+            facing = self.normals[face] @ normal
+            strength = stroke['opacity']*pressure
+            if falloff is None:
+                keep = (facing>.25)&(self.objects[face]==hit_object)
+                selected, alpha = ids[keep], np.clip((1-distance[keep])/softness,0,1)*strength
+            else:
+                selected, alpha = falloff[1](ids,face,self.objects,hit_object,distance,facing,softness,strength)
+            if record is not None and len(selected):
+                if slots is None:
+                    slots = np.zeros(len(self.allowed),dtype=np.uint32)
+                    order = np.empty(len(self.allowed),dtype=np.int32)
+                    maxima = np.empty(len(self.allowed),dtype=np.float32)
+                written = record(slots,len(slots),order,maxima,written,selected,alpha,len(selected))
+            else:
+                for i,a in zip(selected,alpha):
+                    weights[i] = max(weights.get(i,0),a)
+        if slots is not None:
+            return order[:written].copy(), maxima[:written].copy()
+        if key is not None:
+            self.brush_prefix = key,weights
+        return np.fromiter(weights.keys(),dtype=np.int32), np.fromiter(weights.values(),dtype=np.float32)
+
+    def paint(self, strokes, channels, color, sampler=None, raster_edit=None, convert=None, initial=None):
+        affected, paint = initial if initial is not None else (np.empty(0,dtype=np.int32), {})
+        sample = sampler or self.stroke
+        batch = []
+        batch_pixels = 0
+        for source in iter_strokes(strokes):
+            stroke = convert(source) if convert else source
+            transform = stroke.get('transformUV')
+            clear = stroke.get('clearUV')
+            raster = raster_edit is not None and ('flood' in stroke or 'clone' in stroke)
+            if transform is None and clear is None and not raster:
+                ids, opacity = sample(stroke)
+                batch.append((stroke, ids, opacity))
+                batch_pixels += len(ids)
+                if len(batch) == self.paint_batch_size or self.paint_batch_pixels and batch_pixels >= self.paint_batch_pixels:
+                    affected, paint = self._paint_strokes(batch, channels, color, affected, paint)
+                    batch = []
+                    batch_pixels = 0
+                continue
+            affected, paint = self._paint_strokes(batch, channels, color, affected, paint)
+            if clear is not None:
+                affected, paint = self._clear_paint(affected,paint,stroke)
+            elif transform is not None:
+                affected, paint = self._transform_paint(affected, paint, transform)
+            else:
+                affected, paint = raster_edit(affected, paint, stroke)
+            batch = []
+            batch_pixels = 0
+        return self._paint_strokes(batch, channels, color, affected, paint)
+
+    def _expand_paint(self, affected, paint, extra):
+        if not len(affected):
+            return extra, {}
+        expand = expand_sparse_paint_kernel()
+        if expand is None:
+            raise RuntimeError('涂装通道扩展需要新版 Rust 内核，请重新构建工作台')
+        return expand(affected,paint,extra)
+
+    def _paint_strokes(self, samples, channels, color, affected, paint):
+        if not samples:
+            return affected,paint
+        replay = paint_replay_kernel()
+        if replay is None:
+            raise RuntimeError('笔触重放需要新版 Rust 内核，请重新构建工作台')
+        return replay(samples,channels,color,affected,paint,len(self.allowed))
+
+    def _texel_uv(self, ids):
+        height,width = self.uv_shape
+        return (ids%width+.5)/width, 1-(ids//width+.5)/height
+
+    def _clear_paint(self, affected, paint, stroke):
+        if not len(affected):
+            return affected,paint
+        clear = paint_clear_kernel()
+        if clear is None:
+            raise RuntimeError('清除选区需要新版 Rust 内核，请重新构建工作台')
+        rect = stroke['clearUV']
+        selection = self._selection_mask(rect,stroke,affected)
+        return clear(self._selection_frame(),affected,paint,rect,selection)
+
+    def _transform_paint(self, affected, paint, transform):
+        if not len(affected) or not paint:
+            return affected,paint
+        replay = paint_transform_kernel()
+        if replay is None:
+            raise RuntimeError('选区变换需要新版 Rust 内核，请重新构建工作台')
+        selection = self._selection_mask(transform['rect'],transform,affected)
+        return replay(self._selection_frame(),affected,paint,transform,self.allowed,selection)
+
+    def mask(self, strokes, *, reference=None):
+        if not strokes:
+            return None
+        kernel = mask_replay_kernel()
+        if kernel is None:
+            raise RuntimeError('蒙版笔触重放需要新版 Rust 内核，请重新构建工作台')
+        replay,history = kernel
+
+        def source_for(stroke):
+            return self if reference is None else reference(stroke)
+
+        def sample(stroke, source):
+            ids, opacity = source.stroke(stroke)
+            if source is not self:
+                keep = self.allowed[ids]
+                ids,opacity = ids[keep],opacity[keep]
+            return ids,opacity,stroke['value']
+
+        atlas = len(self.allowed)
+        if not any('region' in stroke or 'strokeBlock' in stroke for stroke in strokes):
+            return replay(atlas,(sample(stroke,source_for(stroke)) for stroke in strokes))
+        with history(atlas) as mask:
+            for stroke in iter_strokes(strokes):
+                source = source_for(stroke)
+                if 'region' in stroke:
+                    selection = source._region_faces(stroke)
+                    if selection is not None:
+                        mask.region(source,self.allowed if source is not self else None,
+                                    selection,stroke['opacity'],stroke['value'])
+                else:
+                    mask.append(*sample(stroke,source))
+            return mask.pixels()

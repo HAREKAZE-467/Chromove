@@ -1,0 +1,101 @@
+/* Keep the workspace switch sized to its actual tab count, including a
+   modeling workspace already open when the presentation changes. */
+.paint-menubar .area-switch{grid-template-columns:none;grid-auto-flow:column;grid-auto-columns:1fr}
+.paint-menubar .area-switch::before{display:none}
+.paint-menubar .area-switch button[aria-pressed=true]{background:var(--studio-selection);color:var(--studio-light)}
+#interface-mode,#welcome-mode{
+  flex:none;white-space:nowrap;background:#302c29;color:#e5b698;
+  border:1px solid #564539;border-radius:4px;padding:2px 8px;cursor:pointer;font-size:12px
+}
+#interface-mode::after,#welcome-mode::after{content:"⇄";margin-left:6px}
+#interface-mode:hover,#welcome-mode:hover{background:#49382f;color:#fff}
+#welcome-card h2:has(#welcome-mode){display:flex;align-items:center;justify-content:space-between}
+:root[data-interface=simple] #welcome-templates [data-template]:not([data-template=texture],[data-template=drawing]),
+:root[data-interface=simple] .area-switch [data-area-mode=modeling]:not([aria-pressed=true]),
+:root[data-interface=simple] body:has(#workspace:not([data-workspace=modeling])) #studio-docks :is([data-dock=scene],[data-dock=textureSets]):not([aria-pressed=true]),
+:root[data-interface=simple] #agent-follow span,
+#studio-tools button span{display:none}
+:root[data-interface=simple] #workspace.modular-workspace[data-workspace=material]:not([data-focus]){padding-inline-start:58px}
+:root[data-interface=simple] #studio-tools{width:54px;gap:4px}
+:root[data-interface=simple] #studio-tools button{
+  width:46px;height:50px;display:flex;flex-direction:column;align-items:center;
+  justify-content:center;gap:3px;padding:4px;flex:none
+}
+:root[data-interface=simple] #studio-tools button span{display:block;font-size:12px;line-height:16px}
+:root[data-interface=simple] #studio-tools button:is([data-tool=select],[data-tool=pen],[data-tool=mask],[data-tool=new]):not([aria-pressed=true]){display:none}
+:root[data-interface=simple] #studio-tools button[data-tool=paint]{margin-top:8px}
+#delivery-dialog #export-types button[hidden]{display:none}
+#delivery-dialog #export-types #export-more{color:#d9ab8c;background:#302b27;margin-top:5px;font-size:13px}
+@media(max-width:1370px){
+  .paint-menubar #agent-follow span{display:none}
+  .paint-menubar .area-switch button,#studio-views button{padding-inline:7px}
+}
+@media(max-width:1140px){
+  .paint-menubar #interface-mode{padding-inline:5px}
+  .paint-menubar #interface-mode::after{display:none}
+  .paint-menubar .area-switch button,#studio-views button{padding-inline:4px}
+}
+
+#welcome-card #welcome-mode{width:auto;gap:4px;min-height:24px;padding:1px 6px;color:#e4b28f;font-size:12px;background:#362d27}
+#welcome-card #welcome-mode::after{display:none}
+:root[data-interface=simple] .workbench-status :is([data-stat=triangles],[data-stat=resources]){display:none}
+
+:root[data-interface=simple] #agent-follow{min-width:28px}
+@media(max-width:1370px){.paint-menubar #agent-follow{min-width:28px}}
+
+/* The full controls stay bound to the same selection in either mode. */
+#workspace #shelf-more,#workspace .channel-more{display:none}
+:root[data-interface=simple] #workspace #shelf-more,
+:root[data-interface=simple] #workspace .channel-more{
+  display:inline-flex;align-items:center;justify-content:center;
+  background:#38332f;color:#ecc5a8;border:0;border-radius:4px;font-size:12px
+}
+:root[data-interface=simple] #workspace .channel-more{order:1;min-height:25px;white-space:nowrap;padding:1px 4px}
+:root[data-interface=simple] #workspace .property-channel-switches:has(.channel-more[aria-expanded=false]){
+  grid-template-columns:repeat(auto-fit,minmax(66px,1fr))
+}
+:root[data-interface=simple] #workspace .property-channel-switches:has(.channel-more[aria-expanded=false])
+  [data-channel-key]:not([data-channel-key=color]):not(:has(input:checked)){display:none}
+:root[data-interface=simple] #workspace [data-editor=library]:has(#shelf-more[aria-expanded=false]) :is(
+  #shelf-catalog,#shelf-edit,#shelf-sort,.custom-select:has(#shelf-sort),#asset-role,.custom-select:has(#asset-role),#apply-asset,#model-compare
+){display:none}
+#workspace #shelf-tools:has(#shelf-more[aria-expanded=true]) #model-asset-actions :is(#model-directed,#asset-draw):enabled,
+:root[data-interface=professional] #workspace #model-asset-actions :is(#model-directed,#asset-draw):enabled{display:inline-flex}
+#workspace #shelf-tools #shelf-more{order:2;margin-left:auto}
+#workspace #shelf-tools #model-asset-actions{min-width:min-content}
+:root[data-interface=simple] #delivery-dialog:is([data-task=maps],[data-task=game]) .delivery-overview{
+  padding:4px 0;background:transparent;align-items:center
+}
+:root[data-interface=simple] #delivery-dialog:is([data-task=maps],[data-task=game]) #delivery-preview{display:none}
+:root[data-interface=simple] #purpose-options output{display:block;position:sticky;bottom:0;background:#252525}
+
+@media(max-width:1460px){
+  html[data-windows-titlebar] .app-menus{flex:none;white-space:nowrap}
+  html[data-windows-titlebar] .app-menus .paint-menu>summary{padding-inline:4px;white-space:nowrap}
+  html[data-windows-titlebar] .paint-menubar .area-switch button{padding-inline:4px}
+}
+@media(max-width:1290px){
+  html[data-windows-titlebar] .paint-menubar .project-save-settings{display:none}
+}
+
+#new-paint-dialog:not(.model-import){width:min(550px,95vw)}
+#new-paint-dialog:not(.model-import) .paint-form-content>label:not([hidden]){grid-template-columns:142px minmax(0,1fr)}
+#new-paint-form #new-paint-model-drop{border:1px dashed #886044;border-radius:6px;background:#302a26;padding:10px}
+#new-paint-form #new-paint-state{font-size:12px;color:#d6b497}
+#new-paint-state:empty,#new-paint-state:has(+ #new-paint-error:not(:empty)){display:none}
+#new-paint-form #obj-repair{padding:10px;background:#382d26;border-radius:5px;color:#f1caad}
+#obj-repair p{margin:0 0 8px}
+#new-paint-form #new-paint-submit{flex:none;white-space:nowrap}
+#new-paint-form #new-paint-error{white-space:normal;overflow-wrap:anywhere}
+#workspace .selection-dismiss{position:absolute;right:12px;bottom:12px;z-index:6;background:#3e322c;color:#ffd3ae;padding:6px 12px;border:1px solid #926347;border-radius:5px}
+
+.model-file-choice{width:min(540px,90vw);max-height:72vh;background:#242424;color:#eee;border:1px solid #555;border-radius:8px}
+.model-file-choice h3{margin:4px 0 12px}
+.model-file-choice button{display:block;width:100%;text-align:left;padding:9px;margin:4px 0;overflow-wrap:anywhere}
+.model-file-choice button:hover{background:var(--studio-selection)}
+#new-paint-form .project-file-drop{display:flex;align-items:center;flex-wrap:wrap;gap:6px}
+#new-paint-form .project-file-drop>div{flex:1 1 150px;min-width:0}
+
+.area-switch:has(#poster-workspace[aria-pressed=true]) [data-area-mode][aria-pressed=true]{background:transparent;color:inherit}
+#purpose-options>.poster-presets{justify-content:flex-start;flex-wrap:wrap}
+#purpose-options>.poster-presets select{flex:0 1 180px}

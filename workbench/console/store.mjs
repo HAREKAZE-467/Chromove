@@ -1,0 +1,355 @@
+import {dataDirectory} from './release-paths.mjs';
+import fs from 'node:fs';
+import path from 'node:path';
+import {fileURLToPath} from 'node:url';
+import {unifyProjectImageColors} from './public/image-color-spaces.mjs';
+import {callProjectStorage,replaceJsonFile} from './project-transaction.mjs';
+import {resolveSource,portableSource,workspacePathLayout} from './workspace-paths.mjs';
+import {listProjectRecords,readProjectRecord,readProjectRecordBytes,readProjectSnapshotRecord,readProjectHead,publishNewProject,recoverProjectTransaction} from './project-transaction.mjs';
+import {prepareProjectFork} from './file-fingerprint.mjs';
+import {commitProjectRevision,listProjectHistory,moveProjectHistory} from './project-history-store.mjs';
+
+export const ROOT=path.dirname(fileURLToPath(import.meta.url));
+export const DATA=dataDirectory(ROOT);
+const projects=path.join(DATA,'projects');
+fs.mkdirSync(projects,{recursive:true});
+export {replaceJsonFile as atomic} from './project-transaction.mjs';
+const projectIdPattern=/^[\w-]{1,100}$/;
+export function projectDir(id){
+  if(!projectIdPattern.test(id))throw Error('工程 ID 无效');
+  return path.join(projects,id);
+}
+const projectFile=id=>path.join(projectDir(id),'project.json');
+const draftFile=id=>path.join(projectDir(id),'project-draft.json');
+const usesRecoveryDraft=doc=>doc.workflowType==='pbr_paint';
+
+export function readProjectCheckpoint(id){
+  const {revision,savedAt}=checkpoint(id,'read-formal',id);
+  return {revision,savedAt:Number.isFinite(Date.parse(savedAt))?savedAt:fs.statSync(projectFile(id)).mtime.toISOString()};
+}
+
+function checkpoint(id,operation,request){
+  const result=callProjectStorage(projectDir(id),operation,request);
+  switch(result.error){
+    case 'missing': throw Object.assign(Error('找不到该工程'),{status:404});
+    case 'document': throw Object.assign(Error('工程文件损坏，无法读取保存记录'),{status:422});
+    case 'workflow': throw Object.assign(Error('制作操作不存在'),{status:404});
+    case 'name': throw Error('请为未命名工程输入有效名称');
+    case 'source': throw Error('登记路径无效或越出工作区');
+  }
+  if(result.conflict!==undefined)
+    throw Object.assign(Error('工程修订已变化'),{status:409,currentRevision:result.conflict});
+  return result;
+}
+
+export function saveProjectCheckpoint(id,expected,name){
+  if(name!==undefined){
+    if(typeof name!=='string'||!name.trim())throw Error('请输入工程名称');
+    name=name.trim();
+  }
+  flushProject(id);
+  const valid=Number.isSafeInteger(expected)&&expected>=0;
+  const args=[id,valid?expected:null,new Date().toISOString(),workspacePathLayout()];
+  if(name!==undefined)args.push(name);
+  const {revision,savedAt,cleanupWarning}=checkpoint(id,'publish-formal',args);
+  if(cleanupWarning)console.warn('工程已保存，无法清理恢复草稿',cleanupWarning);
+  const hot=hotProjects.get(id);
+  if(name!==undefined)hotProjects.delete(id);
+  else if(hot&&!hot.pending.length)hot.diskStamp=projectFileState(id)?.version??null;
+  return name===undefined?{revision,savedAt}:{revision,savedAt,name};
+}
+function projectFileState(id){
+  recoverProjectTransaction(projectDir(id));
+  const options={bigint:true,throwIfNoEntry:false};
+  const draft=fs.statSync(draftFile(id),options);
+  const stat=draft??fs.statSync(projectFile(id),options);
+  return stat?.isFile()?{version:`${draft?'draft':'formal'}:${stat.ino}:${stat.size}:${stat.mtimeNs}:${stat.ctimeNs}`,size:stat.size}:null;
+}
+
+const HOT_PROJECT_LIMIT=4;
+// Use serialized draft sizes as a lower-bound estimate. Oversized documents
+// stay in the native store, where revisions and history are already atomic.
+const HOT_PROJECT_BYTES=48*1024*1024;
+const DEFERRED_BYTES=24*1024*1024;
+// Each revision publishes its own history and recovery files synchronously.
+// Bound the burst on Windows without coalescing or dropping undo steps.
+const DEFERRED_REVISION_LIMIT=process.platform==='win32'?2:16;
+const DEFERRED_FLUSH_DEBOUNCE_MS=350;
+const DEFERRED_FLUSH_MAX_WAIT_MS=1500;
+const hotProjects=new Map();
+
+function trimProjects(){
+  let bytes=0;
+  for(const entry of hotProjects.values())bytes+=entry.bytes;
+  for(const [id,entry] of hotProjects){
+    if(hotProjects.size<=HOT_PROJECT_LIMIT&&bytes<=HOT_PROJECT_BYTES)break;
+    if(entry.pending.length)continue;
+    bytes-=entry.bytes;
+    if(previewProject?.id===id)previewProject=null;
+    hotProjects.delete(id);
+  }
+}
+function rememberHotProject(id,doc,diskStamp,size){
+  const existing=hotProjects.get(id);
+  if(existing){
+    existing.doc=structuredClone(doc);
+    if(diskStamp!==undefined)existing.diskStamp=diskStamp;
+    existing.previewSnapshot=null;
+    if(size!==undefined)existing.bytes=Number(size);
+    hotProjects.delete(id);
+    hotProjects.set(id,existing);
+    if(diskStamp!==undefined)trimProjects();
+    return existing;
+  }
+  const entry={bytes:Number(size??projectFileState(id)?.size??0),doc:structuredClone(doc),diskStamp:diskStamp??null,previewSnapshot:null,pending:[],timer:null,firstQueuedAt:0,flushError:null};
+  hotProjects.set(id,entry);
+  if(diskStamp!==undefined)trimProjects();
+  return entry;
+}
+
+function scheduleDeferredFlush(id,entry){
+  const now=Date.now();
+  if(!entry.firstQueuedAt)entry.firstQueuedAt=now;
+  if(entry.timer){clearTimeout(entry.timer);entry.timer=null;}
+  const remaining=Math.max(0,DEFERRED_FLUSH_MAX_WAIT_MS-(now-entry.firstQueuedAt));
+  const delay=Math.min(DEFERRED_FLUSH_DEBOUNCE_MS,remaining);
+  entry.timer=setTimeout(()=>{
+    entry.timer=null;
+    try{flushProject(id);}
+    catch(error){console.warn('延迟写入工程恢复草稿失败',id,error?.message||error);}
+  },delay);
+  entry.timer.unref?.();
+}
+
+export function hasPendingProjectFlush(id){
+  return Boolean(hotProjects.get(id)?.pending.length);
+}
+
+export function flushProject(id){
+  const entry=hotProjects.get(id);
+  if(!entry)return false;
+  if(entry.timer){clearTimeout(entry.timer);entry.timer=null;}
+  if(!entry.pending.length){
+    if(entry.flushError){
+      const err=entry.flushError;
+      entry.flushError=null;
+      throw err;
+    }
+    return false;
+  }
+  const folder=projectDir(id);
+  const batch=entry.pending.splice(0,entry.pending.length);
+  entry.firstQueuedAt=0;
+  try{
+    for(const item of batch){
+      const saved=commitProjectRevision(folder,item.expected,item.next,item.updated,{summary:item.summary},item.draft,item.limit,item.weldStart);
+      finishRevision(saved);
+    }
+    const state=projectFileState(id);
+    entry.diskStamp=state?.version??null;
+    entry.bytes=Number(state?.size??0);
+    entry.flushError=null;
+    if(entry.bytes>Number(previewDocumentLimit))hotProjects.delete(id);
+    trimProjects();
+    return true;
+  }catch(error){
+    hotProjects.delete(id);
+    throw error;
+  }
+}
+
+export function flushAllProjects(){
+  let flushed=false;
+  for(const id of [...hotProjects.keys()]){
+    if(flushProject(id))flushed=true;
+  }
+  return flushed;
+}
+
+export function projectFileVersion(id){
+  const hot=hotProjects.get(id);
+  if(hot?.pending.length)return `hot:${hot.doc.revision}`;
+  return projectFileState(id)?.version??null;
+}
+export function read(id){
+  const hot=hotProjects.get(id);
+  if(hot){
+    if(hot.pending.length)return structuredClone(hot.doc);
+    const stamp=projectFileState(id)?.version??null;
+    if(stamp&&stamp===hot.diskStamp)return structuredClone(hot.doc);
+    hotProjects.delete(id);
+  }
+  const doc=readProjectRecord(projects,id,workspacePathLayout());
+  const state=projectFileState(id);
+  if(doc?.workflowType==='pbr_paint'&&state&&state.size<=previewDocumentLimit)
+    rememberHotProject(id,doc,state.version,state.size);
+  return doc;
+}
+
+// Share one parsed document across nearby read-only workbench requests.
+const previewDocumentLimit=32n*1024n*1024n;
+let previewProject=null,previewExpires;
+function retainPreviewProject(snapshot){
+  previewProject=snapshot;
+  clearTimeout(previewExpires);
+  previewExpires=setTimeout(()=>{previewProject=null;},5000).unref();
+}
+export function readPreviewProject(id){
+  // Callers treat this document as read-only. Commits and history use a fresh read.
+  const hot=hotProjects.get(id);
+  if(hot?.pending.length){
+    const version=`hot:${hot.doc.revision}`;
+    if(hot.previewSnapshot?.version!==version)hot.previewSnapshot={id,version,document:hot.doc};
+    return hot.previewSnapshot;
+  }
+  const state=projectFileState(id),version=state?.version??null;
+  if(hot&&version&&version===hot.diskStamp){
+    if(hot.previewSnapshot?.version!==version)hot.previewSnapshot={id,version,document:hot.doc};
+    return hot.previewSnapshot;
+  }
+  if(previewProject?.id===id&&previewProject.version===version){
+    retainPreviewProject(previewProject);
+    return previewProject;
+  }
+  previewProject=null;
+  clearTimeout(previewExpires);
+  const snapshot={id,version,document:read(id)};
+  // A second process can replace the draft during the native read.
+  if(snapshot.document.workflowType==='pbr_paint'&&state&&state.size<=previewDocumentLimit&&projectFileVersion(id)===version){
+    retainPreviewProject(snapshot);
+    const updatedHot=hotProjects.get(id);
+    if(updatedHot&&updatedHot.diskStamp===version)updatedHot.previewSnapshot=snapshot;
+  }
+  return snapshot;
+}
+export function readProjectBytes(id){
+  flushProject(id);
+  return readProjectRecordBytes(projects,id,workspacePathLayout());
+}
+export function readProjectSnapshot(id){
+  flushProject(id);
+  return readProjectSnapshotRecord(projects,id,workspacePathLayout());
+}
+export function currentProjectHead(id){
+  const hot=hotProjects.get(id);
+  if(hot&&(hot.pending.length||hot.diskStamp&&projectFileState(id)?.version===hot.diskStamp))
+    return {value:hot.doc.revision,paint:usesRecoveryDraft(hot.doc)};
+  return readProjectHead(projects,id,workspacePathLayout());
+}
+export const currentProjectRevision=id=>currentProjectHead(id).value;
+export function list({includeSource=false}={}){
+  flushAllProjects();
+  return listProjectRecords(projects,includeSource);
+}
+function finishRevision({logWarning,pruneWarning}){
+  if(pruneWarning)console.warn('无法清理已移出撤销历史的快照',pruneWarning);
+  if(logWarning)console.warn('工程已保存，无法写入操作日志',logWarning);
+}
+const settingsFile=path.join(DATA,'workbench-settings.json');
+let retainedHistory=null;
+function historyLimit(){
+  const file=fs.statSync(settingsFile,{bigint:true,throwIfNoEntry:false});
+  if(!file){retainedHistory=null;return 50;}
+  const version=`${file.ino}:${file.size}:${file.mtimeNs}:${file.ctimeNs}`;
+  if(retainedHistory?.version===version)return retainedHistory.limit;
+  const profile=callProjectStorage(DATA,'load-settings',null);
+  // Keep existing history when a damaged preference file cannot supply its limit.
+  const limit=profile.error?1000:profile.settings?.preferences.historyLimit??50;
+  retainedHistory={version,limit};
+  return limit;
+}
+export function commit(id,expected,mutator,summary,weldStart){
+  return commitCurrent(read(id),expected,mutator,summary,weldStart);
+}
+// Use a document read after the caller's last await. Native storage rechecks
+// the expected revision on disk before publishing the edit.
+export function commitCurrent(before,expected,mutator,summary,weldStart,{deferred=false}={}){
+  if(expected!==before.revision){const e=Error('项目已被修改，请读取最新版本再操作');e.status=409;throw e;}
+  const next=mutator(structuredClone(before));
+  const updated=new Date().toISOString();
+  const draft=usesRecoveryDraft(before);
+  if(deferred&&draft){
+    next.revision=expected+1;next.updated=updated;
+    const entry=rememberHotProject(before.id,next);
+    entry.pending.push({expected,next:structuredClone(next),updated,summary,weldStart,draft,limit:historyLimit()});
+    // Spill pending revisions before another large copy can accumulate.
+    if((entry.pending.length+1)*entry.bytes>=DEFERRED_BYTES||entry.pending.length>=DEFERRED_REVISION_LIMIT)flushProject(before.id);
+    else scheduleDeferredFlush(before.id,entry);
+    return next;
+  }
+  flushProject(before.id);
+  const folder=projectDir(before.id);
+  const saved=commitProjectRevision(folder,expected,next,updated,{summary},draft,historyLimit(),weldStart);
+  next.revision=saved.revision;next.updated=updated;
+  finishRevision(saved);
+  if(draft){
+    const state=projectFileState(before.id);
+    if(state&&state.size<=previewDocumentLimit)rememberHotProject(before.id,next,state.version,state.size);
+    else hotProjects.delete(before.id);
+  }else hotProjects.delete(before.id);
+  return next;
+}
+export function upgradeProjectImageColors(id){
+  flushProject(id);
+  const doc=read(id);
+  if(doc.workflowType!=='pbr_paint')throw Error('请选择涂装工程');
+  if(doc.paint.workingColorSpace!==undefined)return doc;
+  unifyProjectImageColors(doc.paint);
+  // This format upgrade preserves the authored revision and both history stacks.
+  replaceJsonFile(draftFile(id),{...doc,source:portableSource(doc.source)});
+  hotProjects.delete(id);
+  return doc;
+}
+export function projectHistory(id,revision=currentProjectRevision(id)){
+  flushProject(id);
+  return listProjectHistory(projectDir(id),{revision},historyLimit(),()=>read(id));
+}
+export async function historySnapshotUsage(id){
+  flushProject(id);
+  const folder=path.join(projectDir(id),'history-snapshots');
+  let files;
+  try{files=await fs.promises.readdir(folder,{withFileTypes:true});}
+  catch(error){if(error.code==='ENOENT')return {bytes:0};throw error;}
+  let bytes=0;
+  for(const file of files){
+    if(!file.isFile()||!/^[a-f0-9]{64}\.json\.gz$/.test(file.name))continue;
+    try{bytes+=(await fs.promises.stat(path.join(folder,file.name))).size;}
+    catch(error){if(error.code!=='ENOENT')throw error;}
+  }
+  return {bytes};
+}
+export function travel(id,expected,direction,steps=1,receipt=false){
+  flushProject(id);
+  const result=moveProjectHistory(projectDir(id),id,expected,direction,steps,new Date().toISOString(),historyLimit(),receipt);
+  finishRevision(result);
+  if(receipt){
+    hotProjects.delete(id);
+    return {previousRevision:result.previousRevision,revision:result.revision};
+  }
+  const state=projectFileState(id);
+  if(result.restored?.workflowType==='pbr_paint'&&state&&state.size<=previewDocumentLimit)
+    rememberHotProject(id,result.restored,state.version,state.size);
+  else hotProjects.delete(id);
+  return result.restored;
+}
+export async function forkProject(sourceId,snapshot,name,{prepareAssets,copyPaintAssets=false,paintAssetsSource,restoredPaintSource,restoreCheck}={}){
+  flushProject(sourceId);
+  const sourceAssets=path.join(projectDir(sourceId),'assets');
+  const source=resolveSource(snapshot.source);
+  const {document,stage}=await prepareProjectFork(projects,{
+    sourceAssets,snapshot:{...snapshot,source:portableSource(source)},name,
+    updated:new Date().toISOString(),copyPaintAssets,paintAssetsSource,restoredPaintSource,restoreCheck,draft:Boolean(prepareAssets)
+  });
+  if(stage){
+    const folder=path.join(projects,stage);
+    try{
+      await prepareAssets(path.join(folder,'assets'));
+      publishNewProject(projects,stage,document);
+    }catch(error){
+      fs.rmSync(folder,{recursive:true,force:true});
+      throw error;
+    }
+  }
+  document.source=source;
+  return document;
+}

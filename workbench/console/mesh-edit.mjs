@@ -1,0 +1,139 @@
+import fs from 'node:fs/promises';
+import path from 'node:path';
+import readline from 'node:readline';
+import {spawn} from 'node:child_process';
+import {DATA} from './store.mjs';
+import {registeredViewportModel} from './viewport.mjs';
+import {writeModelGlb} from './paint.mjs';
+import {registerMeshEdit,updateProjectGlb} from './model-registration.mjs';
+
+const WORKER_SCRIPT=path.join(import.meta.dirname,'mesh-edit-worker.mjs');
+const WORKER_TIMEOUT=120000;
+let worker=null,nextId=1,queue=Promise.resolve();
+
+function startMeshWorker(){
+  if(worker)return worker;
+  const child=spawn(process.execPath,[WORKER_SCRIPT,'--persistent'],{
+    env:{...process.env,ELECTRON_RUN_AS_NODE:'1'},
+    stdio:['pipe','pipe','pipe'],
+    windowsHide:true
+  });
+  let current=null,stderr='';
+  child.stderr.setEncoding('utf8');
+  child.stderr.on('data',chunk=>{stderr=(stderr+chunk).slice(-1200);});
+  const setActiveRef=active=>{
+    const method=active?'ref':'unref';
+    child[method]?.();child.stdin?.[method]?.();child.stdout?.[method]?.();child.stderr?.[method]?.();
+  };
+  setActiveRef(false);
+  const failAll=message=>{
+    if(worker?.child===child)worker=null;
+    setActiveRef(false);
+    if(current){
+      const pending=current;current=null;
+      clearTimeout(pending.timer);
+      pending.reject(Error(message||stderr.trim().slice(0,400)||'网格求值失败或超时'));
+    }
+  };
+  const lines=readline.createInterface({input:child.stdout,crlfDelay:Infinity});
+  lines.on('line',line=>{
+    if(!current)return;
+    let reply;
+    try{reply=JSON.parse(line);}catch{return;}
+    if(reply.id!==current.id)return;
+    const pending=current;current=null;
+    clearTimeout(pending.timer);
+    setActiveRef(false);
+    if(reply.ok)pending.resolve(reply.result);
+    else pending.reject(Error(reply.error||'网格求值失败'));
+  });
+  child.on('error',error=>failAll(error.message));
+  child.on('exit',()=>failAll());
+  worker={
+    child,
+    run(job){
+      return new Promise((resolve,reject)=>{
+        const id=nextId++;
+        const timer=setTimeout(()=>{
+          if(current?.id!==id)return;
+          child.kill();
+          failAll('网格求值失败或超时');
+        },WORKER_TIMEOUT);
+        current={id,resolve,reject,timer};
+        setActiveRef(true);
+        try{child.stdin.write(JSON.stringify({id,...job})+'\n');}
+        catch(error){failAll(error.message);}
+      });
+    },
+    stop(){
+      if(worker?.child===child)worker=null;
+      lines.close();
+      child.kill();
+    }
+  };
+  return worker;
+}
+
+export function stopMeshWorker(){
+  worker?.stop();
+}
+process.once('beforeExit',stopMeshWorker);
+process.once('exit',stopMeshWorker);
+
+function runMeshJob(job){
+  const task=queue.then(()=>startMeshWorker().run(job));
+  queue=task.catch(()=>{});
+  return task;
+}
+
+export async function checkImport(file,scratch,repair){
+  const output=path.join(scratch,'unwrapped.glb');
+  const result=await runMeshJob({file,inspection:repair?'repair':'check',output});
+  return repair?fs.readFile(output):result;
+}
+export async function inspectReplacement(doc,revision,input,scratch,apply){
+  if(doc.revision!==revision)throw Object.assign(Error('工程已改变，请重新预览'),{status:409});
+  if(doc.source?.format!=='glb'||doc.source.preservedSurface)throw Error('该工程不支持替换模型');
+  const {file}=await registeredViewportModel(doc,{signal:AbortSignal.timeout(WORKER_TIMEOUT)});
+  const output=path.join(scratch,'rebound.glb');
+  const review={revision,input,apply,locked:!!doc.paint.gameTemplate,modeling:!!doc.modeling?.steps?.length};
+  const {report,transfers}=await runMeshJob({file,review,output});
+  if(!apply)return report;
+  if(transfers)return registerMeshEdit(doc,revision,output,scratch,undefined,transfers);
+  return updateProjectGlb(doc,revision,input,scratch);
+}
+
+export async function editProjectMesh(doc,request){
+  if(request.revision!==doc.revision)throw Object.assign(Error('工程修订已变化，请重新选择'),{status:409});
+  if(doc.source?.format!=='glb'||doc.source.preservedSurface)throw Error('网格编辑需要原生 GLB 涂装工程');
+  if(doc.paint.gameTemplate&&!request.preview&&!request.history)throw Error('游戏模板已锁定原 UV，不能修改网格');
+  const {weldStart}=request;
+  if(weldStart!=null&&(request.operation?.type!=='weld'||!Number.isSafeInteger(weldStart)||weldStart<0||
+    (request.index==null?weldStart!==doc.revision:weldStart>=doc.revision)))throw Error('焊接会话与当前操作不一致');
+  const needsDir=!request.history&&(!request.preview||!!doc.modeling?.steps?.length);
+  const dir=needsDir?await fs.mkdtemp(path.join(DATA,'.mesh-edit-')):null;
+  try{
+    const signal=AbortSignal.timeout(WORKER_TIMEOUT);
+    const {file}=await registeredViewportModel(doc,{signal});
+    const readUV=request.preview&&typeof request.uvMaterial==='string';
+    const baked=doc.modeling?.steps?.length&&!request.history&&(!readUV||request.uvInspect===true)?await writeModelGlb(doc,{revision:doc.revision},dir,signal):null;
+    const output=dir&&!request.preview&&!request.history?path.join(dir,'edited.glb'):null;
+    const result=await runMeshJob({file,request,output,baked});
+    if(readUV||request.preview&&request.operation?.type==='uvAtlas')return result;
+    if(request.preview){
+      const layers=new Set();
+      for(const {materialName} of result.parts){
+        const stack=materialName===doc.source.material?doc.paint.layers:doc.paint.textureSets?.[materialName]?.layers;
+        for(const layer of stack??[])if(layer.kind==='decal'||layer.strokes?.length||layer.maskStrokes?.length)layers.add(layer.name||layer.id);
+        if(doc.paint.sourceMaterials?.[materialName]?.mark)layers.add(materialName+' · 表面标记');
+      }
+      return {...result,paintLayers:[...layers]};
+    }
+    if(request.history)return result;
+    if(weldStart!=null&&!result.selection)return {revision:doc.revision,mergedCount:0};
+    if(weldStart!=null&&request.index!=null&&result.index!==request.index)throw Error('只能调整最后一次焊接');
+    const saved=await registerMeshEdit(doc,doc.revision,output,dir,weldStart,
+      result.transfer&&{...result.transfer,material:request.operation.material},result.copies,result.materialCopies);
+    return {...saved,meshSelection:result.selection,mergedCount:result.mergedCount,meshStepIndex:result.index};
+  }finally{if(dir)await fs.rm(dir,{recursive:true,force:true});}
+}

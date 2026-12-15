@@ -1,0 +1,23 @@
+[package]
+name = "arachne_project_transaction"
+version = "0.0.0"
+edition = "2021"
+rust-version = "1.89"
+publish = false
+
+[lib]
+crate-type = ["cdylib", "rlib"]
+
+[dependencies]
+encoding_rs.workspace = true
+indexmap.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+sha2.workspace = true
+typed-path = "=0.12.4"
+
+[target.'cfg(not(target_arch = "wasm32"))'.dependencies]
+flate2.workspace = true
+memchr = "=2.8.3"
+ttf-parser = { version = "=0.25.1", default-features = false, features = ["std"] }
+zlib-rs = "=0.6.9"

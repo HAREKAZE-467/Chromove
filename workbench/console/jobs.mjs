@@ -1,0 +1,278 @@
+import {PAINT,runPaintJob,paintPreviewFolder} from './paint.mjs';
+import fs from 'node:fs';
+import {constants as buffers} from 'node:buffer';
+import path from 'node:path';
+import crypto from 'node:crypto';
+import {spawnOwnedWorker,stopOwnedWorker} from './owned-worker.mjs';
+import {ROOT,projectDir,read,list} from './store.mjs';
+import {renderOptionsCatalog} from './public/render-limits.mjs';
+import {processRenderOptions} from './public/uv-selection-geometry.mjs';
+import {callProjectFileKernel,callProjectKernel,callProjectStorage,createJobOutput,projectSnapshot,readFrozenJob,writeJobUpdate} from './project-transaction.mjs';
+
+export const paintExportTypes=['paint-export','paint-texture-export','paint-glb-export'];
+let baseUrl='';
+const active=new Map();
+const empty=Buffer.alloc(0);
+const encode=value=>Buffer.from(JSON.stringify(value));
+const parse=bytes=>JSON.parse(bytes.toString('utf8'));
+function jobKernel(operation,input){
+  const result=callProjectKernel('jobs_call',operation,input,parse);
+  if(result===undefined)throw Error('后台任务状态无效');
+  return result;
+}
+const transition=(event,status=null,reason=null)=>jobKernel(2,encode([event,status,reason]));
+const rememberTerminal=(job,status,error)=>jobKernel(13,
+  encode([job.projectId,job.id,status,typeof error.code==='string'?error.code:null,new Date().toISOString()]));
+export const setBaseUrl=url=>{baseUrl=url;};
+export const hasPendingJobs=()=>jobKernel(4,empty);
+const validJobId=id=>typeof id==='string'&&/^[\w-]{1,100}$/.test(id);
+const safe=id=>{if(!validJobId(id))throw Error('任务ID无效');return id;};
+const jobsRoot=pid=>path.join(projectDir(pid),'jobs');
+const fileKernel=(folder,operation,request)=>callProjectFileKernel(folder,'jobs_call',operation,encode(request),parse);
+export const jobDir=(pid,jid)=>path.join(jobsRoot(pid),safe(jid));
+export function getJob(pid,jid){
+  const result=fileKernel(jobsRoot(pid),0,[pid,safe(jid)]);
+  if(result===undefined)throw Object.assign(Error('找不到后台任务记录'),{code:'ENOENT'});
+  return result;
+}
+function readSnapshot(pid,jid,revision){
+  const doc=readFrozenJob(jobDir(pid,jid),pid,revision);
+  if(doc===undefined)throw snapshotError('missing');
+  if(doc===false)throw snapshotError('invalid');
+  if(doc===null)throw snapshotError('revision');
+  return doc;
+}
+const workflowError=()=>Error('涂装任务需要对应的涂装工程');
+function snapshotError(reason){
+  switch(reason){
+    case 'missing':return Object.assign(Error('找不到任务的冻结快照'),{code:'ENOENT'});
+    case 'invalid':return Object.assign(Error('任务快照损坏，无法读取冻结修订'),{status:422});
+    case 'revision':return Object.assign(Error('任务快照与冻结修订不一致'),{status:409});
+    case 'workflow':return workflowError();
+    default:return Error('无法读取任务的冻结快照');
+  }
+}
+function jobFolders(dir){
+  let entries;
+  try{entries=fs.readdirSync(dir,{withFileTypes:true});}
+  catch(error){if(error.code==='ENOENT')return [];throw error;}
+  return entries.filter(entry=>entry.isDirectory()).map(entry=>entry.name);
+}
+export function snapshotWithJobs(request,document){
+  const folder=jobsRoot(request.id),jobIds=jobFolders(folder);
+  return projectSnapshot({...request,jobIds},folder,document);
+}
+export function listJobs(pid){
+  const dir=jobsRoot(pid);
+  const jobs=fileKernel(dir,10,[pid,jobFolders(dir)]);
+  if(!jobs)throw Error('无法读取后台任务列表');
+  return jobs;
+}
+export function latestViewportBake(pid){
+  const dir=jobsRoot(pid);
+  const result=fileKernel(dir,18,[pid,jobFolders(dir)]);
+  if(result===undefined)throw Error('无法读取视口烘焙记录');
+  return result;
+}
+export function reusableBakeJobIds(pid,revision){
+  const dir=jobsRoot(pid);
+  const result=fileKernel(dir,19,[pid,jobFolders(dir),revision]);
+  if(!result)throw Error('无法读取可复用的烘焙任务');
+  return result;
+}
+function jobsForRequest(pid,requestId,mode){
+  const dir=jobsRoot(pid);
+  const jobs=fileKernel(dir,16,[pid,jobFolders(dir),requestId,mode]);
+  if(jobs===undefined)throw Error('无法查询后台任务请求记录');
+  return jobs;
+}
+export function readJobLog(pid,jid){
+  const tail=callProjectFileKernel(jobDir(pid,jid),'jobs_call',5,Buffer.alloc(0),parse);
+  if(!tail)throw Error('无法读取任务日志');
+  return {jobId:jid,...tail};
+}
+function update(j,patch){
+  const next=writeJobUpdate(jobsRoot(j.projectId),j,patch,new Date().toISOString());
+  if(!next)throw Error('无法保存后台任务状态');
+  Object.assign(j,next);
+}
+const fileUrl=(j,name)=>`/api/projects/${j.projectId}/jobs/${j.id}/files/${name}`;
+function cancelled(j){if(j.cancelRequested){const e=Error('任务已取消');e.cancelled=true;throw e;}}
+function log(j,text){
+  const saved=callProjectFileKernel(jobDir(j.projectId,j.id),'jobs_call',6,Buffer.from(text),()=>true);
+  if(!saved)throw Error('无法写入任务日志');
+}
+function stage(j,message){cancelled(j);update(j,{stage:message});log(j,'\n'+message+'\n');}
+
+export function runProcess(j,exe,args,{onLine}={}){
+  cancelled(j);
+  return new Promise((resolve,reject)=>{
+    const env=process.env;
+    const output=createJobOutput(jobDir(j.projectId,j.id),Boolean(onLine));
+    let child;
+    try{child=spawnOwnedWorker(exe,args,{cwd:ROOT,env});}
+    catch(error){output.dispose();reject(error);return;}
+    const entry=active.get(j.id);
+    if(entry)entry.child=child;
+    let logFailure,progressFailure;
+    const record=(consume,bytes)=>{
+      if(logFailure)return;
+      let lines;
+      try{lines=consume(bytes);}
+      catch(error){logFailure=error;stopOwnedWorker(child);return;}
+      if(!onLine||progressFailure)return;
+      try{for(const line of lines)onLine(line);}
+      catch(error){progressFailure=error;stopOwnedWorker(child);}
+    };
+    child.stdout.on('data',bytes=>record(output.stdout,bytes));
+    child.stderr.on('data',bytes=>record(output.stderr,bytes));
+    child.on('error',reject);
+    child.on('close',code=>{
+      record(output.finish);
+      output.dispose();
+      if(entry?.child===child)delete entry.child;
+      if(j.cancelRequested){const e=Error('任务已取消');e.cancelled=true;reject(e);}
+      else if(logFailure)reject(Error('无法写入任务日志，请检查工作台数据目录的空间和权限',{cause:logFailure}));
+      else if(progressFailure)reject(progressFailure);
+      else if(code!==0)reject(Error('工具执行失败，请查看运行日志'));
+      else resolve();
+    });
+  });
+}
+export function mime(name){return ({'.icc':'application/vnd.iccprofile','.png':'image/png','.jpg':'image/jpeg','.jpeg':'image/jpeg','.webp':'image/webp','.svg':'image/svg+xml','.woff2':'font/woff2','.woff':'font/woff','.ttf':'font/ttf','.otf':'font/otf','.ttc':'font/collection','.json':'application/json','.html':'text/html','.css':'text/css','.mjs':'text/javascript','.js':'text/javascript','.wasm':'application/wasm','.log':'text/plain','.glb':'model/gltf-binary'})[path.extname(name).toLowerCase()]||'application/octet-stream';}
+const planSubmission=request=>processRenderOptions({operation:'jobSubmission',catalog:renderOptionsCatalog,request});
+function submissionRecord(job){
+  if(!job)return null;
+  const {id,type,revision,requestId,retryOf,paintSettings,renderBookmark,texturePreset,paintPreviewId,paintConfirmedAt}=job;
+  return {id,type,revision,requestId,retryOf,paintSettings,renderBookmark,texturePreset,paintPreviewId,paintConfirmedAt,
+    legacyRender:Boolean(job.cycles||job.passesUrl)};
+}
+function enqueue(pid,items,{doc,retryOf,revision}){
+  if(!jobKernel(7,empty))throw Object.assign(Error('工作台正在关闭'),{status:503});
+  const submissions=items.map(item=>({id:crypto.randomUUID(),created:new Date().toISOString(),...item}));
+  const updated=new Date().toISOString();
+  const folder=jobsRoot(pid);
+  const jobs=retryOf
+    ?callProjectStorage(folder,'job-retry-publish',[pid,retryOf,revision,buffers.MAX_STRING_LENGTH,submissions,updated])
+    :callProjectStorage(folder,'job-publish',[doc,submissions,updated]);
+  if(jobs?.snapshotError)throw snapshotError(jobs.snapshotError);
+  if(!jobs)throw Error('无法保存后台任务和冻结修订');
+  jobKernel(3,encode(jobs));
+  drain();
+  return jobs.map(job=>active.get(job.id)?.job??job);
+}
+export function submitRenderBatch(doc,{revision,requestId,bookmarkIds,settings}){
+  if(doc.workflowType!==PAINT)throw Error('请选择涂装工程');
+  if(revision!==doc.revision)throw Object.assign(Error('工程修订已变化'),{status:409,currentRevision:doc.revision});
+  const existing=typeof requestId==='string'
+    ?jobsForRequest(doc.id,requestId+':','prefix'):[];
+  const byId=new Map(existing.map(job=>[job.id,job]));
+  const planned=planSubmission({kind:'batch',revision,requestId:requestId??null,bookmarkIds:bookmarkIds??null,
+    settings:settings??null,bookmarks:doc.paint.renderBookmarks??[],existing:existing.map(submissionRecord)});
+  const drafts=planned.filter(item=>!item.reuse).map(({fields})=>({type:'paint-render',fields}));
+  const jobs=drafts.length?enqueue(doc.id,drafts,{doc}):[];
+  let index=0;
+  return planned.map(({reuse})=>reuse?byId.get(reuse):jobs[index++]);
+}
+export function submit(pid,type,revision,requestId,task=null,retryOf=null,renderOptions=null){
+  return submitJob(pid,type,revision,requestId,task,retryOf?getJob(pid,retryOf):null,renderOptions);
+}
+function submitJob(pid,type,revision,requestId,task,previous,renderOptions){
+  const retryOf=previous?.id??null;
+  const prior=requestId?jobsForRequest(pid,requestId,'exact'):null;
+  const {reuse,fields}=planSubmission({kind:'single',type,revision,retryOf,previous:submissionRecord(previous),
+    prior:submissionRecord(prior),options:renderOptions});
+  if(reuse)return prior;
+  let doc;
+  if(!previous){
+    doc=read(pid);
+    if(revision!==doc.revision)throw Object.assign(Error('项目版本已改变'),{status:409});
+  }else if(fields.paintPreviewId!==undefined){
+    doc=readSnapshot(pid,retryOf,revision);
+  }
+  if(doc&&(doc.workflowType===PAINT)!==type.startsWith('paint-'))throw workflowError();
+  if(fields.paintPreviewId!==undefined){
+    const current=read(pid);
+    if(current.revision!==revision)throw Object.assign(Error('工程修订已变化，请重新确认当前预览'),{status:409,currentRevision:current.revision});
+    paintPreviewFolder(doc,getJob(pid,fields.paintPreviewId));
+    fields.paintConfirmedAt??=new Date().toISOString();
+  }
+  const [job]=enqueue(pid,[{type,requestId:requestId||null,retryOf,task:task||null,fields}],{doc,retryOf,revision});
+  return job;
+}
+export function retryJob(pid,jid,requestId,task=null,requiredType){
+  const old=getJob(pid,jid);
+  if(requiredType&&old.type!==requiredType)throw Error('只能重试出图任务');
+  if(!transition('retry',old.status))throw Error('只有失败、取消或中断任务可重试');
+  return submitJob(pid,old.type,old.revision,requestId,task,old,null);
+}
+function drain(){
+  if(!baseUrl)return;
+  const ready=jobKernel(1,empty).map(job=>{
+    const entry={job,controller:new AbortController()};
+    active.set(job.id,entry);
+    return entry;
+  });
+  for(const entry of ready){
+    const {job}=entry;
+    entry.done=executeJob(entry).catch(error=>{
+      console.error(`无法记录任务 ${job.id} 的最终状态：${error.message}`);
+      rememberTerminal(job,job.cancelRequested?'cancelled':'failed',error);
+    }).finally(()=>{active.delete(job.id);jobKernel(9,encode(job.id));drain();});
+  }
+}
+async function executeJob(entry){
+  const {job,controller}=entry,signal=controller.signal;
+  try{
+    update(job,transition('start'));
+    const snapshot=path.join(jobDir(job.projectId,job.id),'snapshot.json');
+    const doc=readSnapshot(job.projectId,job.id,job.revision);
+    await runPaintJob(job,doc,{stage,update,runProcess,getJob,reusableBakeJobIds,signal,snapshot});
+    cancelled(job);
+    update(job,transition('complete'));
+  }catch(error){
+    if(job.cancelRequested||error.cancelled)update(job,transition('abort'));
+    else{
+      try{log(job,'\nERROR '+error.stack+'\n');}catch(logError){console.warn('无法记录任务日志',logError.code);}
+      update(job,transition('fail',null,error.message));
+    }
+  }
+}
+export async function cancel(pid,jid){
+  const q=jobKernel(8,encode([pid,safe(jid)]));
+  const current=active.get(jid),live=q||(current?.job.projectId===pid?current.job:null);
+  const j=live||getJob(pid,jid),patch=transition('cancel',j.status);
+  if(!patch)return j;
+  j.cancelRequested=true;
+  const a=current?.job===j?current:null;
+  let failure;
+  try{update(j,patch);}catch(error){failure=error;}
+  // Acknowledge the saved state. The worker keeps its queue slot until cleanup finishes.
+  a?.controller?.abort();
+  if(a?.child)stopOwnedWorker(a.child);
+  if(q){
+    if(failure)rememberTerminal(j,'cancelled',failure);
+    drain();
+    if(failure)return getJob(pid,jid);
+  }
+  if(failure)throw failure;
+  return j;
+}
+export function recover(){
+  for(const project of list()){
+    try{
+      const dir=jobsRoot(project.id);
+      const warnings=fileKernel(dir,11,[project.id,jobFolders(dir),new Date().toISOString()]);
+      if(!warnings)throw Error('无法恢复后台任务');
+      for(const warning of warnings)console.warn(`工程 ${project.id}：${warning}`);
+    }catch(error){console.warn(`无法读取工程 ${project.id} 的任务目录：${error.code||error.message}`);}
+  }
+}
+export async function stop(){
+  const waiting=jobKernel(14,empty);
+  const workers=[...active.values()];
+  const cancellations=await Promise.allSettled([...waiting,...workers.map(({job})=>[job.projectId,job.id])]
+    .map(([project,id])=>cancel(project,id)));
+  await Promise.allSettled(workers.map(entry=>entry.done));
+  for(const result of cancellations)if(result.status==='rejected')console.error('无法记录任务取消状态',result.reason);
+}

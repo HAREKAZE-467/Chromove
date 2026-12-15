@@ -1,0 +1,1475 @@
+//! Rasterize authored drawing layers on their original editing grid.
+
+mod embedded;
+mod pixels;
+mod retouch;
+mod strokes;
+
+use crate::adjustments::PreparedAdjustment;
+use crate::bicubic_resize::PreviewFrame;
+use crate::composite::{draw_channel, draw_source, drawing_blend_mode, TileBlend, ToneGates, NORMAL};
+use crate::document_dimensions::{
+    default_frame, exact_window, sample_resolution, texture_sample, valid_move_strip, EDITING_SIDE,
+};
+use crate::document_png::document_raster_plane;
+use crate::document_stack::{paint_native, Action, Layer, Pick};
+use crate::drawing_scratch::{DrawingScratch, Pixel};
+use crate::feather_mask::{
+    mask_shift, translated_source_grid, translation_only, AuthoredGradient, AuthoredMask,
+    AuthoredMaskSource, AuthoredMaskWarp, DrawingMask, DEFAULT_MASK_SPACE,
+};
+use crate::filters::{alpha_bounds_over, apply_spatial_filter, gaussian_box, plan_spatial_filter, SpatialOptions};
+use crate::framed_document::{pack_frame, pack_mask_frame, pack_mask_grid, write_native_frame_region};
+use crate::image_gradient::{gradient_bounds, gradient_pixels, Clip, Gradient};
+use crate::layer_styles::{apply_styles, StyleBlend};
+use crate::mask::DOCUMENT_TILE_PIXELS;
+use crate::mask_replay::{MaskHistory, MaskPixels};
+use crate::preview_wire::{encode_brush_tile, BrushWindow, ABOVE, BELOW, FEATHER, MASK};
+use crate::sampling::{
+    arachne_plan_image_placement_v1, arachne_sample_affine_v3, draw_warped_layer, WarpedLayer,
+};
+use crate::shapes::{Shape, ShapeStyle};
+use crate::stroke_blocks::decode_strokes;
+use crate::transfer::WorkingTransfer;
+use crate::uv_selection::{uv_pixel_bounds, Selection, SelectionShape};
+use crate::warp_setup::AuthoredWarp;
+use indexmap::IndexMap;
+use serde::Deserialize;
+use serde_json::Value;
+use std::collections::HashMap;
+use std::path::PathBuf;
+use strokes::{StrokeSources, UvStroke};
+
+type Result<T> = std::result::Result<T, Box<dyn std::error::Error>>;
+
+fn pixel_strokes(layer: &Value) -> &[Value] {
+    layer["strokes"].as_array().map_or(&[], Vec::as_slice)
+}
+
+fn has_mask_warps(layer: &Value) -> bool {
+    layer["maskWarpSteps"]
+        .as_array()
+        .is_some_and(|steps| !steps.is_empty())
+}
+
+fn spatial_adjustment(adjustment: &Value) -> Option<bool> {
+    match adjustment["type"].as_str() {
+        Some("gaussianBlur") => Some(false),
+        Some("unsharpMask") => Some(true),
+        _ => None,
+    }
+}
+
+fn padded_window(
+    [left, top, side]: [usize; 3],
+    authored: &[Value],
+    layers: &[Layer<'_>],
+) -> Option<[usize; 3]> {
+    let mut padding = 0;
+    let mut moved = Vec::new();
+    for (index, entry) in authored.iter().enumerate() {
+        if has_mask_warps(entry)
+            || !entry["gradientTransform"].is_null()
+            || spatial_adjustment(&entry["adjustment"]).is_some()
+        {
+            return None;
+        }
+        if let Some(transform) = entry["maskTransform"].as_array() {
+            if !entry["maskGradient"].is_null()
+                || transform[..4]
+                    .iter()
+                    .zip(DEFAULT_MASK_SPACE)
+                    .any(|(value, identity)| value.as_f64() != Some(identity))
+            {
+                return None;
+            }
+        }
+        if [&entry["gradient"], &entry["maskGradient"]]
+            .iter()
+            .any(|gradient| {
+                gradient["feather"]
+                    .as_f64()
+                    .is_some_and(|feather| feather > 0.0)
+            })
+        {
+            return None;
+        }
+        if let Some(strokes) = entry["maskStrokes"].as_array() {
+            let strokes = decode_strokes::<MaskStroke>(strokes).ok()?;
+            if strokes.iter().any(|stroke| {
+                stroke.geometry.selection.feather > 0.0
+                    || entry.get("maskTransform").is_some() && !translation_only(stroke.space())
+            }) {
+                return None;
+            }
+        }
+        let (reach, destination) = pixels::window_padding(entry, pixel_strokes(entry))?;
+        if let Some(bounds) = destination.filter(|_| reach != 0) {
+            moved.push((reach, bounds));
+        } else {
+            padding += reach;
+        }
+        if let Some(styles) = layers.get(index).and_then(|layer| layer.styles.as_ref()) {
+            padding += styles.window_padding()?;
+        }
+        if let Some(feather) = entry["maskFeather"]
+            .as_f64()
+            .filter(|&feather| feather != 0.0)
+        {
+            padding += 3 * (gaussian_box(feather).0 + 1);
+        }
+    }
+    let all = padding + moved.iter().map(|(reach, _)| reach).sum::<usize>();
+    padding = if side + 2 * all <= 2048 {
+        all
+    } else {
+        let [left, top, right, bottom] = [
+            left.saturating_sub(padding), top.saturating_sub(padding),
+            left + side + padding, top + side + padding,
+        ].map(|value| value as f64);
+        padding + moved.iter().filter_map(|(reach, [x0, y0, x1, y1])| {
+            (*x0 <= right && *x1 >= left && *y0 <= bottom && *y1 >= top).then_some(*reach)
+        }).sum::<usize>()
+    };
+    let padded = side + 2 * padding;
+    (padded <= 2048).then(|| {
+        let origin = |offset: usize| offset.saturating_sub(padding).min(EDITING_SIDE - padded);
+        [origin(left), origin(top), padded]
+    })
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct Document<'a> {
+    width: Option<usize>,
+    height: Option<usize>,
+    frame: Option<[f64; 4]>,
+    color_space: &'a str,
+}
+
+pub(crate) struct Raster {
+    pub size: [usize; 2],
+    pub pixels: Vec<[u8; 4]>,
+}
+
+pub(crate) fn texture(
+    id: &str,
+    documents: &HashMap<String, Value>,
+    assets: &IndexMap<String, PathBuf>,
+    limit: usize,
+) -> Result<Raster> {
+    render_document(id, documents, assets, OutputFrame::Texture(limit), pack)
+}
+
+pub(crate) enum OutputFrame {
+    Texture(usize),
+    Canvas,
+    Preview {
+        size: [usize; 2],
+        resolution: Option<usize>,
+    },
+    Grid(usize),
+    GridRegion([usize; 4]),
+    Point([usize; 2]),
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub(crate) struct DocumentInput {
+    paint: DocumentList,
+    pub(crate) assets: IndexMap<String, PathBuf>,
+    #[serde(default)]
+    pub(crate) embedded_documents: HashMap<String, Value>,
+    pub(crate) image_document_id: String,
+    pub(crate) image_view_size: Option<[usize; 2]>,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct DocumentList {
+    image_documents: HashMap<String, Value>,
+}
+
+impl DocumentInput {
+    pub(crate) fn merge_documents(&mut self) {
+        // Top-level snapshot layers may be filtered or have an unsaved edit.
+        self.embedded_documents
+            .extend(std::mem::take(&mut self.paint.image_documents));
+    }
+}
+
+pub(crate) fn render_document<T>(
+    id: &str,
+    documents: &HashMap<String, Value>,
+    assets: &IndexMap<String, PathBuf>,
+    output: OutputFrame,
+    finish: impl FnOnce(&[[f32; 4]], usize, &PreviewFrame, &str) -> Result<T>,
+) -> Result<T> {
+    embedded::Renderer::new(documents, assets).render(id, output, finish)
+}
+
+pub(crate) fn clipboard_selection(
+    rect: [f64; 4],
+    shape: &SelectionShape,
+    assets: &IndexMap<String, PathBuf>,
+) -> Result<Selection> {
+    strokes::StrokeSources::new(assets).take_selection([EDITING_SIDE, EDITING_SIDE, 0, 0], rect, shape)
+}
+
+pub(crate) fn backdrop_mask_grid(
+    layer: &Value,
+    assets: &IndexMap<String, PathBuf>,
+) -> Result<Option<Vec<u8>>> {
+    if layer["maskEnabled"] != true {
+        return Ok(None);
+    }
+    with_layer_mask(layer, assets, EDITING_SIDE, |mask| Ok(mask.map(|mask| pack_mask_grid(mask, EDITING_SIDE))))
+}
+
+pub(crate) fn with_layer_mask<T>(
+    layer: &Value,
+    assets: &IndexMap<String, PathBuf>,
+    size: usize,
+    use_mask: impl FnOnce(Option<&DrawingMask>) -> Result<T>,
+) -> Result<T> {
+    let canvas = Canvas {
+        grid: [size, size, 0, 0],
+        window: None,
+        space: "srgb",
+        transfer: WorkingTransfer::new("srgb"),
+        assets,
+        embedded: Default::default(),
+    };
+    canvas.with_mask(layer, use_mask)
+}
+
+pub(crate) fn drawing_canvas(document: &Value) -> Result<([usize; 2], [f64; 4])> {
+    Document::deserialize(document)?.canvas()
+}
+
+fn pack(pixels: &[[f32; 4]], side: usize, frame: &PreviewFrame, space: &str) -> Result<Raster> {
+    Ok(Raster {
+        size: frame.target,
+        pixels: pack_frame(pixels, side, frame, space),
+    })
+}
+
+fn rasterize<'a>(
+    renderer: &mut embedded::Renderer<'a>,
+    document: &'a Value,
+    limit: usize,
+) -> Result<Raster> {
+    render(renderer, document, OutputFrame::Texture(limit), pack)
+}
+
+struct Plan {
+    grid: [usize; 4],
+    frame: PreviewFrame,
+    window: Option<[usize; 3]>,
+}
+
+impl Document<'_> {
+    fn canvas(&self) -> Result<([usize; 2], [f64; 4])> {
+        let dimensions = [self.width.unwrap_or(EDITING_SIDE), self.height.unwrap_or(EDITING_SIDE)];
+        if dimensions
+            .iter()
+            .any(|&side| !(1..=EDITING_SIDE).contains(&side))
+        {
+            return Err("图像文档尺寸无效".into());
+        }
+        let [width, height] = dimensions;
+        let bounds = self.frame.unwrap_or_else(|| default_frame(width as f64, height as f64));
+        Ok((dimensions, bounds))
+    }
+
+    fn plan(&self, output: OutputFrame, authored: &[Value], layers: &[Layer<'_>]) -> Result<Plan> {
+        let (dimensions, bounds) = self.canvas()?;
+        let (bounds, dimensions) = match output {
+            OutputFrame::GridRegion([left, top, width, height]) => (
+                [left, top, width, height].map(|value| value as f64),
+                [width, height],
+            ),
+            _ => (bounds, dimensions),
+        };
+        let (size, resolution) = match output {
+            OutputFrame::Texture(limit) => texture_sample(dimensions, bounds, limit),
+            OutputFrame::Canvas | OutputFrame::GridRegion(_) | OutputFrame::Point(_) => {
+                (dimensions, EDITING_SIDE)
+            }
+            OutputFrame::Preview { size, resolution } => (
+                size,
+                resolution.unwrap_or_else(|| sample_resolution(bounds, size)),
+            ),
+            OutputFrame::Grid(side) => {
+                let frame = PreviewFrame::for_document(
+                    [side; 2],
+                    [side; 2],
+                    [0.0, 0.0, 4096.0, 4096.0],
+                    side,
+                    None,
+                    None,
+                )
+                .ok_or("图像文档输出范围无效")?;
+                return Ok(Plan {
+                    grid: [side, side, 0, 0],
+                    frame,
+                    window: None,
+                });
+            }
+        };
+        let window_for = |bounds, resolution| {
+            exact_window(bounds, resolution)
+                .and_then(|window| padded_window(window, authored, layers))
+        };
+        let point_bounds = match output {
+            OutputFrame::Point([x, y]) if x < dimensions[0] && y < dimensions[1] => {
+                let [left, top, width, height] = bounds;
+                (left.fract() == 0.0
+                    && top.fract() == 0.0
+                    && [width, height] == dimensions.map(|side| side as f64))
+                .then_some([left + x as f64, top + y as f64, 1.0, 1.0])
+            }
+            OutputFrame::Point(_) => return Err("请选择图像范围内的取样点".into()),
+            _ => None,
+        };
+        let (bounds, size, window) = if let Some((point, window)) = point_bounds
+            .and_then(|point| window_for(point, EDITING_SIDE).map(|window| (point, window)))
+        {
+            (point, [1, 1], Some(window))
+        } else {
+            let window = if resolution != EDITING_SIDE && matches!(output,
+                OutputFrame::Texture(_) | OutputFrame::Preview { resolution: Some(_), .. })
+            {
+                None
+            } else {
+                window_for(bounds, resolution)
+            };
+            (bounds, size, window)
+        };
+        let resolution = if window.is_some() {
+            EDITING_SIDE
+        } else {
+            resolution
+        };
+        let [left, top, side] = window.unwrap_or([0, 0, resolution]);
+        let grid = [side, resolution, left, resolution - top - side];
+        let frame = PreviewFrame::for_document(
+            [side; 2],
+            dimensions,
+            bounds,
+            EDITING_SIDE,
+            Some(size),
+            window.map(|_| [left, top]),
+        )
+        .ok_or("图像文档输出范围无效")?;
+        Ok(Plan {
+            grid,
+            frame,
+            window,
+        })
+    }
+}
+
+pub(crate) fn render_mask_preview(
+    document: &Value,
+    assets: &IndexMap<String, PathBuf>,
+    output: OutputFrame,
+    inspect: &str,
+) -> Result<Vec<[u8; 4]>> {
+    let authored = embedded::layers(document)?;
+    let document = Document::deserialize(document)?;
+    let plan = document.plan(output, authored, &[])?;
+    render_mask(&document, authored, assets, plan, inspect)
+}
+
+fn render_mask(
+    document: &Document<'_>, authored: &[Value], assets: &IndexMap<String, PathBuf>,
+    plan: Plan, inspect: &str,
+) -> Result<Vec<[u8; 4]>> {
+    let Plan { grid, frame, window } = plan;
+    let Some(layer) = authored.iter().find(|layer| layer["id"] == inspect) else {
+        return Ok(vec![[0; 4]; frame.target[0] * frame.target[1]]);
+    };
+    let canvas = Canvas {
+        grid,
+        window,
+        space: document.color_space,
+        transfer: WorkingTransfer::new(document.color_space),
+        assets,
+        embedded: Default::default(),
+    };
+    canvas.with_mask(layer, |mask| Ok(pack_mask_frame(mask, grid[0], &frame)))
+}
+
+pub(crate) fn render_document_window(
+    input: &DocumentInput, [left, top, size]: [usize; 3], inspect: Option<&str>,
+    mut output: impl std::io::Write,
+) -> Result<bool> {
+    if size == 0 || size > 2048 || left > EDITING_SIDE - size || top > EDITING_SIDE - size {
+        return Err("局部预览范围无效".into());
+    }
+    let mut renderer = embedded::Renderer::new(&input.embedded_documents, &input.assets);
+    let raw = renderer.prepare_document(&input.image_document_id)?;
+    let authored = embedded::layers(raw)?;
+    let document = Document::deserialize(raw)?;
+    let layers = if inspect.is_some() { Vec::new() } else { prepare_layers(authored)? };
+    let plan = document.plan(OutputFrame::GridRegion([left, top, size, size]), authored, &layers)?;
+    if plan.window.is_none() {
+        return Ok(false);
+    }
+    if let Some(id) = inspect {
+        let pixels = render_mask(&document, authored, &input.assets, plan, id)?;
+        output.write_all(b"W")?;
+        output.write_all(pixels.as_flattened())?;
+    } else {
+        render_stack(&mut renderer, &document, authored, &layers, plan,
+            |pixels, side, frame, working| {
+                output.write_all(b"W")?;
+                crate::framed_document::write_rgba_frame(pixels, side, frame, working, &mut output)?;
+                Ok(())
+            })?;
+    }
+    Ok(true)
+}
+
+pub(crate) fn render_document_strip(
+    input: &DocumentInput, region @ [left, top, width, height]: [usize; 4],
+    mut output: impl std::io::Write,
+) -> Result<()> {
+    if !valid_move_strip(region) {
+        return Err("局部预览范围无效".into());
+    }
+    const TILE: usize = 1024;
+    let mut renderer = embedded::Renderer::new(&input.embedded_documents, &input.assets);
+    let raw = renderer.prepare_document(&input.image_document_id)?;
+    let authored = embedded::layers(raw)?;
+    let document = Document::deserialize(raw)?;
+    let layers = prepare_layers(authored)?;
+    let mut raster = vec![[0; 4]; width * height];
+    // Match the square windows used by the live compositor so masks and
+    // filters keep the same neighborhood at each internal tile boundary.
+    for row in (0..height).step_by(TILE) {
+        for col in (0..width).step_by(TILE) {
+            let x = left + col;
+            let y = top + row;
+            let size = [(width - col).min(TILE), (height - row).min(TILE)];
+            let [tile_x, tile_y] = [x, y].map(|n| n.min(EDITING_SIDE - TILE));
+            let mut plan = document.plan(
+                OutputFrame::GridRegion([tile_x, tile_y, TILE, TILE]), authored, &layers,
+            )?;
+            let Some([px, py, side]) = plan.window else {
+                return Ok(());
+            };
+            plan.frame = PreviewFrame::for_document(
+                [side; 2], size, [x, y, size[0], size[1]].map(|n| n as f64),
+                EDITING_SIDE, Some(size), Some([px, py]),
+            ).ok_or("图像文档输出范围无效")?;
+            render_stack(&mut renderer, &document, authored, &layers, plan,
+                |pixels, side, frame, space| {
+                    write_native_frame_region(pixels, side, frame, space, &mut raster[row * width + col..], width);
+                    Ok(())
+                })?;
+        }
+    }
+    output.write_all(b"W")?;
+    output.write_all(raster.as_flattened())?;
+    Ok(())
+}
+
+pub(crate) fn render_brush_preview(
+    input: &DocumentInput, layer_id: &str, [x, y, side]: [usize; 3],
+) -> Result<Vec<u8>> {
+    if !crate::brush_tile_wire::BRUSH_TILE_SIDES.contains(&(side as u64))
+        || x > EDITING_SIDE - side || y > EDITING_SIDE - side {
+        return Err("笔刷局部底图范围无效".into());
+    }
+    let mut renderer = embedded::Renderer::new(&input.embedded_documents, &input.assets);
+    let raw = renderer.prepare_document(&input.image_document_id)?;
+    let authored = embedded::layers(raw)?;
+    let document = Document::deserialize(raw)?;
+    let layers = prepare_layers(authored)?;
+    let Some(index) = authored.iter().position(|layer| layer["id"] == layer_id) else {
+        return Ok(Vec::new());
+    };
+    let layer = &layers[index];
+    let active = &authored[index];
+    if matches!(active["kind"].as_str(), Some("group" | "adjustment"))
+        || layer.mode != NORMAL || layer.blend_if.is_some() || layer.styles.is_some()
+        || !active["edgeDecontaminate"].is_null()
+        || authored.iter().any(|layer| !layer["parentId"].is_null() || layer["clipped"] == true)
+        || layers[index + 1..].iter().zip(&authored[index + 1..]).any(|(layer, raw)| {
+            layer.mode != NORMAL || layer.blend_if.is_some() || raw["kind"] == "adjustment"
+        })
+    {
+        return Ok(Vec::new());
+    }
+    let Some(window @ [left, top, size]) = padded_window([x, y, side], authored, &layers)
+        .filter(|window| window[2] <= 1024) else {
+        return Ok(Vec::new());
+    };
+    let feather = if layer.mask_enabled { active["maskFeather"].as_f64().unwrap_or(0.0) } else { 0.0 };
+    let flags = u8::from(index != 0) * BELOW
+        | u8::from(index + 1 < authored.len()) * ABOVE
+        | u8::from(layer.mask_enabled) * MASK
+        | u8::from(feather != 0.0) * FEATHER;
+    let brush = BrushWindow { size, x: x - left, y: y - top, side, feather, flags };
+    let canvas = Canvas {
+        grid: [size, EDITING_SIDE, left, EDITING_SIDE - top - size],
+        window: Some(window),
+        space: document.color_space,
+        transfer: WorkingTransfer::new(document.color_space),
+        assets: renderer.assets,
+        embedded: renderer.prepare(authored, document.color_space)?,
+    };
+    let mut unmasked = active.clone();
+    unmasked["opacity"] = Value::from(1);
+    unmasked["maskEnabled"] = Value::Bool(false);
+    let unmasked = [unmasked];
+    let active_layer = prepare_layers(&unmasked)?;
+    let encode = |mask: Option<&DrawingMask>| {
+        encode_brush_tile(&brush, mask, |plane, pixels| {
+            let (authored, layers) = match plane {
+                BELOW => (&authored[..index], &layers[..index]),
+                ABOVE => (&authored[index + 1..], &layers[index + 1..]),
+                _ => (unmasked.as_slice(), active_layer.as_slice()),
+            };
+            canvas.composite(authored, layers, pixels)
+        })
+    };
+    if layer.mask_enabled {
+        let mut raw_mask = active.clone();
+        raw_mask["maskDensity"] = Value::from(1);
+        raw_mask["maskFeather"] = Value::from(0);
+        canvas.with_mask(&raw_mask, encode)
+    } else {
+        encode(None)
+    }
+}
+
+fn prepare_layers(authored: &[Value]) -> Result<Vec<Layer<'_>>> {
+    authored.iter().map(|entry| {
+        let mut layer = Layer::deserialize(entry)?;
+        let blend = entry["blend"].as_str().unwrap_or("normal");
+        layer.mode = drawing_blend_mode(blend)?;
+        layer.passthrough = blend == "passThrough";
+        layer.styles = layer.styles.and_then(|styles| styles.enabled(&entry["styles"]));
+        Ok(layer)
+    }).collect()
+}
+
+#[derive(Deserialize)]
+#[serde(untagged)]
+pub(crate) enum LayoutProbe {
+    Hit { point: [f64; 2] },
+    Bounds { #[serde(rename = "layerIds")] layer_ids: Vec<String> },
+}
+
+pub(crate) fn render_layout_probe(input: &DocumentInput, size: usize, probe: LayoutProbe) -> Result<Value> {
+    if ![256, 512, 1024].contains(&size) {
+        return Err("画布取样分辨率无效".into());
+    }
+    let mut renderer = embedded::Renderer::new(&input.embedded_documents, &input.assets);
+    let raw = renderer.prepare_document(&input.image_document_id)?;
+    let authored = embedded::layers(raw)?;
+    let document = Document::deserialize(raw)?;
+    let mut source = Canvas {
+        grid: [size, size, 0, 0], window: None,
+        space: document.color_space, transfer: WorkingTransfer::new(document.color_space),
+        assets: renderer.assets, embedded: renderer.prepare(authored, document.color_space)?,
+    };
+    match probe {
+        LayoutProbe::Hit { point } => {
+            if !point.into_iter().all(|n| (0.0..=1.0).contains(&n)) {
+                return Err("画布取样位置无效".into());
+            }
+            let [x, y] = point.map(|n| ((n * size as f64) as usize).min(size - 1));
+            let local = !authored.iter().any(|layer| spatial_adjustment(&layer["adjustment"]).is_some());
+            let pick = Pick { id: (size - 1 - y) * size + x, local };
+            let layers = prepare_layers(authored)?;
+            let mut scratch = DrawingScratch::anonymous(size * size)?;
+            let hit = source.composite_pick(authored, &layers, scratch.pixels(), Some(pick))?;
+            Ok(serde_json::json!({ "hit": hit }))
+        }
+        LayoutProbe::Bounds { layer_ids } => {
+            let mut bounds = serde_json::Map::new();
+            for id in layer_ids {
+                let layer = authored.iter().find(|layer| layer["id"] == id).ok_or("图层不存在")?;
+                let mut prepared = prepare_layers(std::slice::from_ref(layer))?.remove(0);
+                prepared.opacity = 1.0;
+                prepared.mode = NORMAL;
+                prepared.mask_enabled = false;
+                // Repeated raster transforms widen an edge by several samples
+                // on a draft grid. Use the editing grid before measuring alpha.
+                let resolution = if layer["kind"] == "pixel" { EDITING_SIDE } else { size };
+                source.grid = [resolution, resolution, 0, 0];
+                let mut result = source.layout_bounds(layer, &prepared)?;
+                if result.is_none() && resolution < 1024 {
+                    source.grid = [1024, 1024, 0, 0];
+                    result = source.layout_bounds(layer, &prepared)?;
+                }
+                bounds.insert(id, serde_json::json!(result));
+            }
+            Ok(serde_json::json!({ "bounds": bounds }))
+        }
+    }
+}
+
+fn render<'a, T>(
+    renderer: &mut embedded::Renderer<'a>,
+    document: &'a Value,
+    output: OutputFrame,
+    finish: impl FnOnce(&[[f32; 4]], usize, &PreviewFrame, &str) -> Result<T>,
+) -> Result<T> {
+    let authored = embedded::layers(document)?;
+    let document = Document::deserialize(document)?;
+    let layers = prepare_layers(authored)?;
+    let plan = document.plan(output, authored, &layers)?;
+    render_stack(renderer, &document, authored, &layers, plan, finish)
+}
+
+fn render_stack<'a, T>(
+    renderer: &mut embedded::Renderer<'a>, document: &Document<'_>, authored: &'a [Value],
+    layers: &[Layer<'_>], plan: Plan,
+    finish: impl FnOnce(&[[f32; 4]], usize, &PreviewFrame, &str) -> Result<T>,
+) -> Result<T> {
+    let Plan { grid, frame, window } = plan;
+    let side = grid[0];
+    let transfer = WorkingTransfer::new(document.color_space);
+    let canvas = Canvas {
+        grid,
+        window,
+        space: document.color_space,
+        transfer,
+        assets: renderer.assets,
+        embedded: renderer.prepare(authored, document.color_space)?,
+    };
+    let mut scratch = DrawingScratch::anonymous(side * side)?;
+    let pixels = scratch.pixels();
+    canvas.composite(authored, layers, pixels)?;
+    finish(pixels, side, &frame, document.color_space)
+}
+
+#[derive(Deserialize)]
+struct Placement {
+    x: f64,
+    y: f64,
+    scale: f64,
+    rotation: f64,
+    stretch: [f64; 2],
+}
+
+impl Placement {
+    fn values(&self) -> [f64; 6] {
+        [
+            self.x,
+            self.y,
+            self.scale,
+            self.rotation,
+            self.stretch[0],
+            self.stretch[1],
+        ]
+    }
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct ShapeInput<'a> {
+    kind: &'a str,
+    width: f64,
+    height: f64,
+    corner_radius: f64,
+    geometry: Option<crate::pen_path::PenPath>,
+    end_width: Option<f64>,
+    stroke_end: Option<&'a str>,
+    fill_end: Option<&'a str>,
+    fill_angle: Option<f64>,
+    mirror: Option<&'a str>,
+    stroke_width: f64,
+    fill: Option<&'a str>,
+    stroke: Option<&'a str>,
+}
+
+#[derive(Deserialize)]
+struct GradientInput<'a> {
+    kind: &'a str,
+    start: [f64; 2],
+    end: [f64; 2],
+    colors: [&'a str; 2],
+    alpha: [f64; 2],
+    clip: Option<[f64; 4]>,
+    #[serde(flatten)]
+    selection: SelectionShape,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct MaskStroke {
+    #[serde(flatten)]
+    geometry: UvStroke,
+    value: f32,
+    mask_space: Option<[f64; 6]>,
+    #[serde(default)]
+    mask_warp_index: usize,
+}
+
+impl MaskStroke {
+    fn space(&self) -> [f64; 6] {
+        self.mask_space.unwrap_or(DEFAULT_MASK_SPACE)
+    }
+}
+
+#[derive(Deserialize)]
+struct SavedMaskWarp {
+    space: [f64; 6],
+    placement: [f64; 6],
+    from: Option<AuthoredWarp>,
+    to: Option<AuthoredWarp>,
+}
+
+fn replay_mask_group(
+    strokes: &[MaskStroke],
+    grid: [usize; 4],
+    sources: &mut StrokeSources<'_>,
+) -> Result<MaskPixels> {
+    let rectangles = strokes
+        .iter()
+        .map(|stroke| {
+            let rect = stroke.geometry.plain_rectangle()?;
+            let bounds = uv_pixel_bounds(grid, rect);
+            Some((bounds, stroke.geometry.opacity as f32, stroke.value))
+        })
+        .collect::<Option<Vec<_>>>();
+    if let Some(rectangles) = rectangles {
+        // Uniform fills cover large areas. Their row-wise replay avoids
+        // materializing a separate ID and opacity array for every rectangle.
+        let rectangles: Vec<_> = rectangles
+            .into_iter()
+            .filter(|&(bounds, opacity, _)| {
+                bounds[0] < bounds[1] && bounds[2] < bounds[3] && opacity != 0.0
+            })
+            .collect();
+        return Ok(MaskPixels::rectangles(grid[0], &rectangles));
+    }
+    let mut history = MaskHistory::new(grid[0] * grid[0]);
+    for stroke in strokes {
+        let (ids, weights) = stroke.geometry.samples(grid, sources)?;
+        if !ids.is_empty() {
+            history.append(ids, weights, stroke.value);
+        }
+    }
+    history
+        .finish()
+        .ok_or_else(|| "蒙版笔触像素超出画布".into())
+}
+
+struct Canvas<'a> {
+    grid: [usize; 4],
+    window: Option<[usize; 3]>,
+    space: &'a str,
+    transfer: WorkingTransfer,
+    assets: &'a IndexMap<String, PathBuf>,
+    embedded: embedded::PlacedSources<'a>,
+}
+
+struct LayerPaint<'a> {
+    channel: Option<(usize, WorkingTransfer)>,
+    target: &'a mut [Pixel],
+    measure: Option<&'a mut LayoutBounds>,
+    options: TileBlend,
+    mask: Option<&'a DrawingMask>,
+    store: bool,
+    gates: Option<ToneGates>,
+    local: bool,
+    picked: f32,
+}
+
+impl LayerPaint<'_> {
+    fn local_pixel(&self) -> Option<usize> {
+        self.local.then_some(self.options.sample as usize)
+    }
+
+    fn bounds(&self, bounds: [usize; 4], side: usize) -> [usize; 4] {
+        let Some(id) = self.local_pixel() else { return bounds; };
+        let [first, last, left, right] = bounds;
+        let (row, col) = (id / side, id % side);
+        if (first..last).contains(&row) && (left..right).contains(&col) {
+            [row, row + 1, col, col + 1]
+        } else {
+            [0; 4]
+        }
+    }
+
+    fn draw(&mut self, pixels: impl Iterator<Item = (usize, Pixel)> + Clone) {
+        if let Some(bounds) = &mut self.measure {
+            bounds.extend(pixels);
+            return;
+        }
+        let coverage = if let Some((channel, transfer)) = self.channel {
+            let sample = self.local_pixel();
+            draw_channel(self.target, pixels.filter(move |(id, _)| sample.is_none_or(|p| p == *id)),
+                &self.options, self.mask, self.gates.as_mut(), channel, transfer)
+        } else if self.local {
+            let sample = self.options.sample as usize;
+            draw_source(self.target, pixels.filter(move |(id, _)| *id == sample),
+                &self.options, self.mask, self.store, self.gates.as_mut())
+        } else {
+            draw_source(self.target, pixels, &self.options, self.mask, self.store, self.gates.as_mut())
+        };
+        if coverage >= 0.0 {
+            self.picked = coverage;
+        }
+    }
+}
+
+const LAYOUT_ALPHA: f32 = 1.0 / 255.0;
+
+struct LayoutBounds {
+    side: usize,
+    edges: [usize; 4],
+    virtual_uv: Option<[f64; 4]>,
+}
+
+impl LayoutBounds {
+    fn extend(&mut self, pixels: impl Iterator<Item = (usize, Pixel)>) {
+        let [mut top, mut bottom, mut left, mut right] = self.edges;
+        for (id, _) in pixels.filter(|(_, pixel)| pixel[3] > LAYOUT_ALPHA) {
+            let x = id % self.side;
+            let y = self.side - 1 - id / self.side;
+            left = left.min(x);
+            right = right.max(x + 1);
+            top = top.min(y);
+            bottom = bottom.max(y + 1);
+        }
+        self.edges = [top, bottom, left, right];
+    }
+
+    pub(crate) fn extend_virtual(
+        &mut self,
+        frame: crate::paint_sample::VirtualFrame,
+        ids: &[i32],
+        alpha: &[f32],
+    ) {
+        let [mut min_rx, mut max_rx] = [isize::MAX, isize::MIN];
+        let [mut min_ry, mut max_ry] = [isize::MAX, isize::MIN];
+        for (&id, &a) in ids.iter().zip(alpha) {
+            if a <= LAYOUT_ALPHA {
+                continue;
+            }
+            let id = id as usize;
+            let rx = frame.left + (id % frame.width) as isize;
+            let ry = frame.bottom + (id / frame.width) as isize;
+            min_rx = min_rx.min(rx);
+            max_rx = max_rx.max(rx);
+            min_ry = min_ry.min(ry);
+            max_ry = max_ry.max(ry);
+        }
+        if min_rx > max_rx {
+            return;
+        }
+        let rw = frame.raster_width as f64;
+        let rh = frame.raster_height as f64;
+        let left = min_rx as f64 / rw;
+        let right = (max_rx + 1) as f64 / rw;
+        let top = (frame.raster_height as isize - 1 - max_ry) as f64 / rh;
+        let bottom = (frame.raster_height as isize - min_ry) as f64 / rh;
+        self.virtual_uv = Some(match self.virtual_uv {
+            Some([l, t, r, b]) => [l.min(left), t.min(top), r.max(right), b.max(bottom)],
+            None => [left, top, right, bottom],
+        });
+    }
+}
+
+fn bands([first, last, left, right]: [usize; 4]) -> impl Iterator<Item = [usize; 4]> {
+    let rows = (DOCUMENT_TILE_PIXELS / right.saturating_sub(left).max(1)).max(1);
+    (first..last)
+        .step_by(rows)
+        .map(move |row| [row, last.min(row + rows), left, right])
+}
+
+fn color_bytes(hex: &str) -> Result<[u8; 3]> {
+    let value = hex
+        .strip_prefix('#')
+        .filter(|value| value.len() == 6 && value.is_ascii())
+        .ok_or("绘制颜色无效")?;
+    let read = |start| u8::from_str_radix(&value[start..start + 2], 16);
+    Ok([read(0)?, read(2)?, read(4)?])
+}
+
+impl Canvas<'_> {
+    fn layout_bounds(&self, layer: &Value, prepared: &Layer<'_>) -> Result<Option<[f64; 4]>> {
+        let size = self.grid[0];
+        let [top, bottom, left, right] = if layer["kind"] == "pixel"
+            && prepared.styles.is_none() && prepared.blend_if.is_none()
+        {
+            // Pixel replay emits the final covered pixels once, so measuring
+            // them requires no additional full-size RGBA compositing buffer.
+            let mut bounds = LayoutBounds { side: size, edges: [size, 0, size, 0], virtual_uv: None };
+            self.draw_content(layer, &mut LayerPaint {
+                channel: None,
+                target: &mut [],
+                measure: Some(&mut bounds),
+                options: TileBlend::drawing(1.0, NORMAL, false, None),
+                mask: None,
+                store: false,
+                gates: None,
+                local: false,
+                picked: 0.0,
+            })?;
+            if let Some(uv) = bounds.virtual_uv {
+                return Ok(Some(uv));
+            }
+            bounds.edges
+        } else {
+            let mut scratch = DrawingScratch::anonymous(size * size)?;
+            let pixels = scratch.pixels();
+            self.draw(layer, prepared, Action::Draw, pixels, -1, false)?;
+            let rows = pixels.chunks_exact(size).rev().map(|row| &row.as_flattened()[3..]);
+            alpha_bounds_over(rows, size, size, 4, LAYOUT_ALPHA)
+        };
+        Ok((bottom != 0).then(|| [left, top, right, bottom].map(|edge| edge as f64 / size as f64)))
+    }
+
+    fn composite(&self, authored: &[Value], layers: &[Layer<'_>], pixels: &mut [Pixel]) -> Result<()> {
+        self.composite_pick(authored, layers, pixels, None)?;
+        Ok(())
+    }
+
+    fn composite_pick<'a>(&self, authored: &[Value], layers: &[Layer<'a>], pixels: &mut [Pixel],
+        pick: Option<Pick>) -> Result<Option<&'a str>>
+    {
+        let [side, resolution, ..] = self.grid;
+        paint_native(
+            layers, pixels, side, resolution, self.transfer,
+            &|index, action, target, sample, local| {
+                self.draw(&authored[index], &layers[index], action, target, sample, local)
+            },
+            &|index, paint| self.with_mask(&authored[index], paint),
+            pick,
+        )
+    }
+
+    fn color(&self, hex: &str) -> Result<[f32; 3]> {
+        Ok(self
+            .transfer
+            .decode(color_bytes(hex)?.map(|byte| f32::from(byte) / 255.0)))
+    }
+
+    fn asset(&self, id: &Value) -> Result<&PathBuf> {
+        id.as_str()
+            .and_then(|id| self.assets.get(id))
+            .ok_or_else(|| "绘制图层缺少素材".into())
+    }
+
+    fn with_mask<T>(
+        &self,
+        raw: &Value,
+        paint: impl FnOnce(Option<&DrawingMask>) -> Result<T>,
+    ) -> Result<T> {
+        let density = raw["maskDensity"].as_f64().unwrap_or(1.0);
+        if density == 0.0 {
+            return paint(None);
+        }
+        let mut sources = StrokeSources::new(self.assets);
+        let base = raw["maskBase"].as_f64().unwrap_or(1.0);
+        let ramp = &raw["maskGradient"];
+        let gradient = if ramp.is_null() {
+            None
+        } else {
+            let spec = GradientInput::deserialize(ramp)?;
+            let stop = |i: usize| -> Result<f32> {
+                let ink = f64::from(color_bytes(spec.colors[i])?[0]) / 255.0;
+                let alpha = spec.alpha[i];
+                Ok((ink * alpha + base * (1.0 - alpha)) as f32)
+            };
+            Some(AuthoredGradient {
+                axes: [spec.start[0], spec.start[1], spec.end[0], spec.end[1]],
+                stops: [stop(0)?, stop(1)?],
+                radial: spec.kind == "radial",
+                space: Option::<[f64; 6]>::deserialize(&ramp["maskSpace"])?
+                    .unwrap_or(DEFAULT_MASK_SPACE),
+                step: Option::<usize>::deserialize(&ramp["maskWarpIndex"])?.unwrap_or(0),
+                clip: spec
+                    .clip
+                    .map(|rect| {
+                        sources
+                            .take_selection(self.grid, rect, &spec.selection)
+                            .map(|clip| (rect, clip))
+                    })
+                    .transpose()?,
+            })
+        };
+        let warps = raw["maskWarpSteps"]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .map(|entry| {
+                let step = SavedMaskWarp::deserialize(entry)?;
+                Ok(AuthoredMaskWarp {
+                    space: step.space,
+                    placement: step.placement,
+                    inverse: step
+                        .to
+                        .map(|warp| warp.pack(true))
+                        .transpose()?
+                        .unwrap_or_default(),
+                    forward: step
+                        .from
+                        .map(|warp| warp.pack(false))
+                        .transpose()?
+                        .unwrap_or_default(),
+                })
+            })
+            .collect::<Result<Vec<_>>>()?;
+        if gradient
+            .as_ref()
+            .is_some_and(|gradient| gradient.step > warps.len())
+        {
+            return Err("渐变蒙版变形起点无效".into());
+        }
+        let transformed = raw.get("maskTransform").is_some() || !warps.is_empty();
+        let mask = AuthoredMask {
+            grid: self.grid,
+            current: Option::<[f64; 6]>::deserialize(&raw["maskTransform"])?
+                .unwrap_or(DEFAULT_MASK_SPACE),
+            gradient,
+            base,
+            density,
+            feather: raw["maskFeather"].as_f64().unwrap_or(0.0),
+            transformed,
+            warps,
+        };
+        let saved = raw["maskStrokes"].as_array().map_or(&[][..], Vec::as_slice);
+        let strokes = decode_strokes::<MaskStroke>(saved)?;
+        if let [stroke] = strokes.as_slice() {
+            if saved[0].get("strokeBlock").is_none() && transformed {
+                if let Some(rect) = stroke.geometry.plain_rectangle() {
+                    if let Some(rectangle) = mask.translated_rectangle(
+                        rect,
+                        stroke.space(),
+                        stroke.geometry.opacity as f32,
+                        stroke.value,
+                    ) {
+                        return mask.read_rectangle(&rectangle, paint);
+                    }
+                }
+            }
+        }
+        let bounds = |stroke: &MaskStroke| {
+            if transformed {
+                (stroke.space(), stroke.mask_warp_index)
+            } else {
+                (DEFAULT_MASK_SPACE, 0)
+            }
+        };
+        let mut replay = Vec::new();
+        for group in strokes.chunk_by(|a, b| bounds(a) == bounds(b)) {
+            let (space, step) = bounds(&group[0]);
+            if step > mask.warps.len() {
+                return Err("蒙版变形起点无效".into());
+            }
+            let grid = if mask.current != space {
+                translated_source_grid(self.grid, mask_shift(mask.current), mask_shift(space))
+            } else {
+                self.grid
+            };
+            let pixels = replay_mask_group(group, grid, &mut sources)?;
+            replay.push(AuthoredMaskSource {
+                pixels,
+                grid,
+                space,
+                step,
+            });
+        }
+        mask.read(&replay, paint)
+    }
+
+    fn draw_masked(
+        &self,
+        raw: &Value,
+        layer: &Layer<'_>,
+        action: Action,
+        target: &mut [Pixel],
+        mask: Option<&DrawingMask>,
+        sample: isize,
+        local: bool,
+    ) -> Result<f32> {
+        let base = matches!(action, Action::ClipStack);
+        let opacity = if base { 1.0 } else { layer.opacity as f32 };
+        let mode = if base { NORMAL } else { layer.mode };
+        let clipped = matches!(action, Action::Clipped);
+        let tone = if base { None } else { layer.blend_if.as_ref() };
+        let edge = if let Some(effect) = mask.and_then(|_| raw.get("edgeDecontaminate")) {
+            let color = effect["color"].as_str().ok_or("边缘净化颜色无效")?;
+            let amount = effect["amount"].as_f64().ok_or("边缘净化强度无效")? as f32;
+            let [r, g, b] = self.color(color)?;
+            Some([r, g, b, amount])
+        } else {
+            None
+        };
+        if let Some(styles) = &layer.styles {
+            let mut scratch = DrawingScratch::anonymous(target.len())?;
+            let source = scratch.pixels();
+            self.draw_content(
+                raw,
+                &mut LayerPaint {
+                    channel: None,
+                    target: source,
+                    measure: None,
+                    options: TileBlend::drawing(1.0, NORMAL, false, edge.as_ref()),
+                    mask,
+                    store: true,
+                    gates: None,
+                    local: false,
+                    picked: 0.0,
+                },
+            )?;
+            let options = StyleBlend {
+                opacity,
+                mode,
+                clipped,
+                local,
+                sample,
+                tone: tone.map_or(std::ptr::null(), |tone| tone),
+            };
+            // Tone borrows the current layer until the style blend returns.
+            return Ok(unsafe {
+                apply_styles(
+                    target,
+                    source,
+                    self.grid[0],
+                    self.grid[1],
+                    styles,
+                    &self.transfer,
+                    &options,
+                )
+            });
+        }
+        let mut options = TileBlend::drawing(opacity, mode, clipped, edge.as_ref());
+        options.sample = sample;
+        let mut paint = LayerPaint {
+            channel: raw.get("writeChannel").and_then(Value::as_str)
+                .and_then(|key| ["r", "g", "b", "a"].iter().position(|&name| name == key))
+                .map(|index| (index, self.transfer)),
+            target, measure: None, options, mask, store: false, local, picked: 0.0,
+            gates: tone.map(|tone| ToneGates::new(tone, self.transfer)),
+        };
+        self.draw_content(raw, &mut paint)?;
+        Ok(paint.picked)
+    }
+
+    fn draw(
+        &self,
+        raw: &Value,
+        layer: &Layer<'_>,
+        action: Action,
+        target: &mut [Pixel],
+        sample: isize,
+        local: bool,
+    ) -> Result<f32> {
+        if raw["kind"] == "adjustment" {
+            self.adjust(raw, layer, action, target)?;
+            return Ok(0.0);
+        }
+        self.with_layer_mask(raw, layer, |mask| {
+            self.draw_masked(raw, layer, action, target, mask, sample, local)
+        })
+    }
+
+    fn with_layer_mask<T>(
+        &self,
+        raw: &Value,
+        layer: &Layer<'_>,
+        paint: impl FnOnce(Option<&DrawingMask>) -> Result<T>,
+    ) -> Result<T> {
+        if layer.mask_enabled {
+            self.with_mask(raw, paint)
+        } else {
+            paint(None)
+        }
+    }
+
+    fn adjust(
+        &self,
+        raw: &Value,
+        layer: &Layer<'_>,
+        action: Action,
+        target: &mut [Pixel],
+    ) -> Result<()> {
+        let adjustment = &raw["adjustment"];
+        let opacity = layer.opacity as f32;
+        if let Some(sharpen) = spatial_adjustment(adjustment) {
+            let radius = adjustment["radius"].as_f64().ok_or("滤镜半径无效")?;
+            let options = SpatialOptions {
+                opacity,
+                amount: (adjustment["amount"].as_f64().unwrap_or(0.0) / 100.0) as f32,
+                threshold: (adjustment["threshold"].as_f64().unwrap_or(0.0) / 255.0) as f32,
+                mode: layer.mode,
+                clipped: matches!(action, Action::Clipped),
+                sharpen,
+            };
+            let side = self.grid[0];
+            let Some(region) = plan_spatial_filter(target, side, radius, &options) else {
+                return Ok(());
+            };
+            return self.with_layer_mask(raw, layer, |mask| {
+                apply_spatial_filter(target, side, &region, &options, self.space, mask)?;
+                Ok(())
+            });
+        }
+        let (program, neutral) = PreparedAdjustment::authored(adjustment)?;
+        if neutral && layer.mode == NORMAL {
+            return Ok(());
+        }
+        self.with_layer_mask(raw, layer, |mask| {
+            program.apply(target, self.space, opacity, layer.mode, mask);
+            Ok(())
+        })
+    }
+
+    fn draw_content(&self, raw: &Value, paint: &mut LayerPaint<'_>) -> Result<()> {
+        let side = self.grid[0];
+        let warp = Option::<AuthoredWarp>::deserialize(&raw["warp"])?;
+        match raw["kind"].as_str() {
+            Some("pixel") => {
+                let mut checkpoint = None;
+                if !raw["raster"].is_null() {
+                    let (_, pixels) = document_raster_plane(
+                        self.asset(&raw["raster"])?,
+                        self.space,
+                        false,
+                        Some((side, self.window)),
+                    )?;
+                    checkpoint = Some(pixels);
+                }
+                let strokes = pixel_strokes(raw);
+                if strokes.is_empty() {
+                    if let Some(pixels) = checkpoint {
+                        for (tile, pixels) in pixels.chunks(DOCUMENT_TILE_PIXELS).enumerate() {
+                            let first = tile * DOCUMENT_TILE_PIXELS;
+                            paint.draw(
+                                pixels
+                                    .iter()
+                                    .copied()
+                                    .enumerate()
+                                    .filter(|(_, ink)| ink[3] > 0.0)
+                                    .map(|(i, ink)| (first + i, ink)),
+                            );
+                        }
+                    }
+                } else {
+                    pixels::draw(self, paint, raw, strokes, checkpoint)?;
+                }
+            }
+            Some("image") => {
+                let placement = Placement::deserialize(raw)?.values();
+                if let Some(instance) = embedded::instance(raw)? {
+                    let image = &self.embedded[&instance];
+                    self.image(paint, image.size, &image.pixels, placement, warp.as_ref())?;
+                } else {
+                    let (size, pixels) = document_raster_plane(
+                        self.asset(&raw["asset"])?,
+                        self.space,
+                        !raw["text"].is_null() || paint.channel.is_some(),
+                        None,
+                    )?;
+                    self.image(paint, size, &pixels, placement, warp.as_ref())?;
+                }
+            }
+            Some("shape") => {
+                let shape = ShapeInput::deserialize(&raw["shape"])?;
+                let stroke = shape.stroke.filter(|_| shape.stroke_width != 0.0);
+                if shape.fill.is_none() && stroke.is_none() {
+                    return Ok(());
+                }
+                let color =
+                    |value: Option<&str>| value.map_or(Ok([0.0; 3]), |color| self.color(color));
+                let style = ShapeStyle {
+                    dimensions: [shape.width, shape.height],
+                    radius: shape.corner_radius,
+                    stroke_width: stroke.map_or(0.0, |_| shape.stroke_width),
+                    fill: color(shape.fill)?,
+                    stroke: color(stroke)?,
+                    filled: shape.fill.is_some(),
+                    rectangle: shape.kind == "rectangle",
+                };
+                let placement = Placement::deserialize(raw)?.values();
+                if shape.kind == "path" {
+                    let geometry = shape.geometry.filter(|p| p.valid() && p.anchors.len() >= 2)
+                        .ok_or("路径几何无效")?;
+                    let effects = crate::vector_path::PathEffects {
+                        end_width: stroke.and(shape.end_width),
+                        stroke_end: shape.stroke_end.map(|hex| self.color(hex)).transpose()?,
+                        fill_end: shape.fill_end.map(|hex| self.color(hex)).transpose()?,
+                        fill_angle: shape.fill_angle.unwrap_or(0.),
+                        mirror_x: matches!(shape.mirror, Some("x" | "xy")),
+                        mirror_y: matches!(shape.mirror, Some("y" | "xy")),
+                    };
+                    let (path, bounds) = crate::vector_path::PathPaint::prepare(
+                        self.grid, placement, &style, &geometry, effects,
+                    );
+                    if let Some(warp) = &warp {
+                        draw_warped_layer(
+                            self.grid, placement, warp, WarpedLayer::Path(&path, style.dimensions),
+                            |pixels| paint.draw(pixels.iter().copied()),
+                        )?;
+                    } else {
+                        for band in bands(paint.bounds(bounds, side)) {
+                            paint.draw(path.pixels(band));
+                        }
+                    }
+                    return Ok(());
+                }
+                let (shape, bounds) = Shape::prepare(self.grid, placement, &style);
+                if let Some(warp) = &warp {
+                    draw_warped_layer(
+                        self.grid,
+                        placement,
+                        warp,
+                        WarpedLayer::Shape(&shape, style.dimensions),
+                        |pixels| paint.draw(pixels.iter().copied()),
+                    )?;
+                } else {
+                    let flat = !paint.store && !paint.target.is_empty()
+                        && paint.gates.is_none() && paint.options.flat_fill_opacity().is_some_and(
+                            |opacity| shape.composite_flat_rectangle(paint.target, bounds, opacity, paint.mask),
+                        );
+                    if !flat {
+                        for band in bands(paint.bounds(bounds, side)) {
+                            paint.draw(shape.pixels(band));
+                        }
+                    }
+                }
+            }
+            Some("gradient") => {
+                let spec = GradientInput::deserialize(&raw["gradient"])?;
+                let [x, y] = spec.start;
+                let [end_x, end_y] = spec.end;
+                let gradient = Gradient::new([x, y, end_x, end_y], spec.kind == "radial");
+                let stop = |i: usize| -> Result<Pixel> {
+                    let [r, g, b] = self.color(spec.colors[i])?;
+                    Ok([r, g, b, spec.alpha[i] as f32])
+                };
+                let stops = [stop(0)?, stop(1)?];
+                let transform = Option::<[f64; 6]>::deserialize(&raw["gradientTransform"])?;
+                let mut sources = StrokeSources::new(self.assets);
+                let shaped = spec.selection != SelectionShape::default();
+                let rect = spec.clip.or(if transform.is_none() && shaped {
+                    Some([0.0, 0.0, 1.0, 1.0])
+                } else {
+                    None
+                });
+                let selection = rect
+                    .map(|rect| sources.selection(self.grid, rect, &spec.selection))
+                    .transpose()?;
+                let bounds = gradient_bounds(side, selection.map(|clip| clip.bounds), transform);
+                let clip = if shaped || transform.is_some() {
+                    selection.map(Clip::selection)
+                } else {
+                    None
+                };
+                for band in bands(paint.bounds(bounds, side)) {
+                    paint.draw(gradient_pixels(
+                        self.grid, band, &gradient, stops, transform, clip,
+                    ));
+                }
+            }
+            _ => return Err("绘制图层无法在原生烘焙中栅格化".into()),
+        }
+        Ok(())
+    }
+
+    fn image(
+        &self,
+        paint: &mut LayerPaint<'_>,
+        size: [usize; 2],
+        pixels: &[Pixel],
+        placement: [f64; 6],
+        warp: Option<&AuthoredWarp>,
+    ) -> Result<()> {
+        if let Some(warp) = warp {
+            draw_warped_layer(
+                self.grid,
+                placement,
+                warp,
+                WarpedLayer::Image(pixels, size),
+                |pixels| paint.draw(pixels.iter().copied()),
+            )?;
+            return Ok(());
+        }
+        let [side, raster, left, bottom] = self.grid;
+        let top = raster - bottom - side;
+        let sample = paint.local_pixel();
+        if size == [raster; 2] && placement == [0.5, 0.5, 1.0, 0.0, 1.0, 1.0] {
+            if let Some(id) = sample {
+                let offset = (top + side - 1 - id / side) * raster + left + id % side;
+                let ink = pixels[offset];
+                if ink[3] > 0.0 {
+                    paint.draw(std::iter::once((id, ink)));
+                }
+                return Ok(());
+            }
+            for [first, last, _, _] in bands([0, side, 0, side]) {
+                paint.draw((first..last).flat_map(|row| {
+                    let start = (top + side - 1 - row) * raster + left;
+                    pixels[start..start + side]
+                        .iter()
+                        .copied()
+                        .enumerate()
+                        .filter(|(_, ink)| ink[3] > 0.0)
+                        .map(move |(col, ink)| (row * side + col, ink))
+                }));
+            }
+            return Ok(());
+        }
+        let mut affine = [0.0; 6];
+        let mut rows = [0; 2];
+        let (side, left, top) = sample.map_or((side, left, top), |id| {
+            (1, left + id % side, top + side - 1 - id / side)
+        });
+        arachne_plan_image_placement_v1(
+            &size,
+            &[side; 2],
+            raster,
+            &placement,
+            &[0, 0, left as isize, top as isize],
+            true,
+            &mut affine,
+            &mut rows,
+        );
+        let step = (131072 / side).max(1);
+        let [width, height] = size;
+        let mut ids = Vec::<isize>::with_capacity(step * side);
+        let mut values = Vec::<Pixel>::with_capacity(step * side);
+        for start in (rows[0]..rows[1]).step_by(step) {
+            let count = step.min(rows[1] - start);
+            ids.clear();
+            values.clear();
+            // Buffers cover the entire band. Each emitted pixel has a unique
+            // index inside this target grid.
+            let used = unsafe {
+                arachne_sample_affine_v3(
+                    pixels.as_ptr(),
+                    width,
+                    height,
+                    &affine,
+                    side,
+                    side,
+                    start,
+                    count,
+                    values.spare_capacity_mut().as_mut_ptr(),
+                    ids.spare_capacity_mut().as_mut_ptr(),
+                )
+            };
+            unsafe {
+                ids.set_len(used);
+                values.set_len(used);
+            }
+            let samples = ids
+                .iter()
+                .zip(&values)
+                .map(|(&id, &pixel)| (sample.unwrap_or(id as usize), pixel));
+            paint.draw(samples);
+        }
+        Ok(())
+    }
+}

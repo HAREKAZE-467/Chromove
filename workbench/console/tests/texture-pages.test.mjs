@@ -1,0 +1,173 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import fs from 'node:fs/promises';
+import path from 'node:path';
+import {existsSync} from 'node:fs';
+import {createTestRun} from './test-run-directory.mjs';
+import {textureDisk} from '../texture-disk-cache.mjs';
+import {createDetailCache} from '../paint-detail-cache.mjs';
+import {paintToolsPath} from '../paint-tools.mjs';
+import {applyProjectRender,restoreArchivedPaint} from '../public/paint-delivery-options.mjs';
+import {reduceMaterial,projectUdimStroke} from '../public/uv-selection-geometry.mjs';
+import {readDetailPixels} from '../public/paint-live-view.mjs';
+import {tileMap,patchTiles,textureLayout,udimAt,tileFiles,proxySize} from '../public/texture-layout.mjs';
+import {proxyBudget,textureUsage,updateTextureUsage} from '../public/texture-resources.mjs';
+
+test('texture sets keep independent output sizes and sorted, validated tiles across archive restore',()=>{
+  const paint={base:{color:'#111111',metallic:0,roughness:.5},layers:[],assets:{}};
+  const edit=layout=>applyProjectRender(paint,{op:'textureLayout',layout});
+  const tile=number=>({number,color:'#ee9955'});
+  edit({Shell:{size:1024,tiles:[tile(1011),tile(1002)]},Trim:{size:512,tiles:[]}});
+  assert.deepEqual(paint.textureLayout.Shell.tiles,[tile(1002),tile(1011)]);
+  assert.deepEqual(restoreArchivedPaint(paint).textureLayout,paint.textureLayout);
+  for(const tiles of [[tile(1000)],[tile(1001),tile(1001)],[{...tile(1002),asset:'0'.repeat(64)}]])
+    assert.throws(()=>edit({Shell:{size:1024,tiles}}));
+  assert.throws(()=>edit({Shell:{size:765,tiles:[]}}));
+  assert.equal(textureLayout({paint},'Trim').size,512);
+  edit(null);
+  assert.deepEqual(textureLayout({paint},'Trim'),{size:4096,tiles:[]});
+});
+
+test('UDIM uses glTF vertical origin, rejects duplicate files and respects the set resolution',()=>{
+  assert.equal(udimAt(1.2,.8).number,1002);
+  assert.equal(udimAt(.2,-.2).number,1011);
+  assert.equal(udimAt(10,.9),null);
+  assert.equal(udimAt(-.1,.9),null);
+  const file={name:'Shell.1001.png'};
+  assert.deepEqual(tileFiles([file,{name:'Trim_1011_color.png'}]),[1001,1011]);
+  assert.throws(()=>tileFiles([file,file]));
+  assert.throws(()=>tileFiles([{name:'x11001.png'}]));
+  assert.equal(proxySize(4096,4096,500),512);
+  assert.equal(proxySize(4096,1024,2400),1024);
+  assert.equal(proxySize(4096,4096,2400),2048);
+});
+
+test('Rust band reduction filters sRGB and scalar data separately and preserves flags',()=>{
+  const band=new Uint8Array(1024*32*15);
+  for(let p=0;p<band.length;p+=30){
+    band[p+5]=2;band[p+15]=255;band[p+18]=255;band[p+20]=1;
+  }
+  const output=reduceMaterial(band,1024,512,32);
+  assert.equal(output.length,512*16*15);
+  assert.deepEqual([...output.slice(-15,-9)],[188,0,0,128,0,3]);
+  assert.equal(band[0],0);
+});
+
+test('texture counters deduplicate shared pixel views and track mipmaps',()=>{
+  const data=new Uint8Array(1024),map={image:{data},generateMipmaps:true};
+  updateTextureUsage(map,{textures:[map,map],sources:[data.subarray(0,32)]});
+  assert.deepEqual(textureUsage(),{gpu:1024*4/3,ram:1024});
+  updateTextureUsage(map,null);
+  assert.deepEqual(textureUsage(),{gpu:0,ram:0});
+});
+
+test('interactive proxy budget counts other viewports and recovers on release',()=>{
+  const budget=proxyBudget(),map={image:{width:8192,height:8192},generateMipmaps:false};
+  assert.equal(budget(2048),2048);
+  updateTextureUsage(map,{textures:[map],sources:[]});
+  assert.equal(budget(2048),512);
+  updateTextureUsage(map,null);
+  assert.equal(budget(2048),2048);
+});
+
+test('disk eviction, checksums and clear touch only derived previews',async()=>{
+  await using run=await createTestRun('texture-pages-');
+  const disk=textureDisk(run.path,38),a='a'.repeat(64),b='b'.repeat(64);
+  const dir=path.join(run.path,'.texture-cache-v1');
+  await disk.save(a,Buffer.from('first'));
+  await fs.utimes(path.join(dir,a+'.gz'),1,1);
+  await disk.save(b,Buffer.from('second'));
+  assert.equal(disk.bytes,38);
+  assert.equal(await disk.read(a),null);
+  assert.equal((await disk.read(b)).toString(),'second');
+  await fs.writeFile(path.join(dir,b+'.gz'),'broken');
+  assert.equal(await disk.read(b),null);
+  await fs.writeFile(path.join(dir,'source.png'),'original');
+  await disk.save(a,Buffer.from('new'));
+  await disk.clear();
+  assert.equal(disk.bytes,0);
+  assert.equal(await fs.readFile(path.join(dir,'source.png'),'utf8'),'original');
+});
+
+test('a fresh preview cache can page in saved frames and rejects stale inputs',
+  {skip:!existsSync(paintToolsPath())},async()=>{
+    await using run=await createTestRun('texture-resume-');
+    const disk=textureDisk(run.path),config={revision:3};
+    let renders=0,checks=0;
+    const compose=async()=>Buffer.from([++renders]);
+    await createDetailCache({disk}).read(config,{},compose);
+    await disk.read('0'.repeat(64));
+    const next=createDetailCache({disk:textureDisk(run.path)});
+    await assert.rejects(next.read(config,{verifyInputs(){throw Error('stale');}},compose),/stale/);
+    assert.deepEqual(await next.read(config,{verifyInputs(){checks++;}},compose),Buffer.from([1]));
+    assert.equal(checks,1);
+    assert.equal(renders,1);
+  });
+
+test('8K sets keep independent UDIM channels while editing and clearing individual maps',()=>{
+  const paint={base:{color:'#111111',metallic:0,roughness:.5},layers:[],assets:{}};
+  const edit=set=>applyProjectRender(paint,{op:'textureLayout',layout:{A:set}});
+  const asset='a'.repeat(64),number=1002;
+  let set={size:8192,tiles:[{number,asset}]};
+  for(const name of ['metallic','roughness','height','emission','ao','normal','alpha']){
+    set=patchTiles(set,name,[{number,color:'#909090'}]);
+  }
+  edit(set);
+  assert.deepEqual(restoreArchivedPaint(paint).textureLayout.A,set);
+  assert.throws(()=>edit(patchTiles(set,'other',[{number,color:'#ffffff'}])));
+  assert.throws(()=>edit(patchTiles(set,'alpha',[{number,asset:'bad'}])));
+  set=patchTiles(set,'roughness',[{number}]);
+  assert.equal(tileMap(set.tiles[0],'roughness'),undefined);
+  assert.deepEqual(tileMap(set.tiles[0],'color'),{asset});
+  edit(patchTiles(set,'color',[{number}]));
+  assert.deepEqual(tileMap(paint.textureLayout.A.tiles[0],'alpha'),{color:'#909090'});
+  assert.equal(tileMap(paint.textureLayout.A.tiles[0],'color'),undefined);
+  assert.deepEqual(patchTiles({size:8192,tiles:[{number,asset}]},'color',[{number}]).tiles,[]);
+});
+
+test('streamed PBR downsampling handles split rows and returns only the requested size',async()=>{
+  const input=new Uint8Array(1024*1024*6);
+  for(let i=0;i<input.length;i+=6){input[i]=(i/6)%239;input[i+5]=i%3;}
+  const stream=new ReadableStream({start(c){
+    for(let i=0;i<input.length;i+=100009)c.enqueue(input.subarray(i,i+100009));
+    c.close();
+  }});
+  const actual=await readDetailPixels(stream,input.length,()=>{},512,1024);
+  assert.equal(actual.buffer.byteLength,512*512*6);
+  assert.deepEqual(actual,reduceMaterial(input,1024,512));
+});
+
+test('one viewport footprint reaches all four UDIM corners with continuous coverage',()=>{
+  const a=[0,0,0,1,.75,-.25],b=[8,0,0,1,1.25,-.25],c=[8,8,0,1,1.25,.25],d=[0,8,0,1,.75,.25];
+  const mask={width:8,height:8,data:new Uint8Array(8*8*4).fill(255)};
+  const faces=[1,...a,...b,...c,1,...a,...c,...d];
+  const tiles=projectUdimStroke(512,new Float32Array(faces),mask);
+  assert.deepEqual(tiles.map(t=>t.number),[1001,1002,1011,1012]);
+  for(const {number,runs} of tiles){
+    const start=number%2?384:0,rows=new Set();
+    for(let i=0;i<runs.byteLength;i+=7){
+      const y=runs.getUint16(i,true);
+      assert.ok(number>1010?y>=384:y<128);
+      assert.equal(runs.getUint8(i+6),255);
+      for(let x=runs.getUint16(i+2,true);x<runs.getUint16(i+4,true);x++){
+        assert.ok(x>=start&&x<start+128);
+        rows.add(y*512+x);
+      }
+    }
+    assert.equal(rows.size,128*128);
+  }
+  const blocker=faces.map((n,i)=>i%19===0?0:[3,9,15].includes(i%19)?-.5:n);
+  assert.deepEqual(projectUdimStroke(512,new Float32Array([...faces,...blocker]),mask),[]);
+  mask.data.fill(0);
+  assert.deepEqual(projectUdimStroke(512,new Float32Array(faces),mask),[]);
+});
+test('perspective stroke leaves gaps between disconnected UV islands and clips outside the viewport',()=>{
+  const face=(u,w)=>[1,-2,-2,0,1,u,.1, 6*w,-2*w,0,w,u+.1,.1, -2,6,0,1,u,.2];
+  const mask={width:4,height:4,data:new Uint8Array(64).fill(130)};
+  const tiles=projectUdimStroke(512,new Float32Array([...face(.1,2),...face(2.1,2)]),mask);
+  assert.deepEqual(tiles.map(t=>t.number),[1001,1003]);
+  for(const {runs} of tiles)for(let j=0;j<runs.byteLength;j+=7){
+    assert.ok(runs.getUint16(j+2,true)>=58&&runs.getUint16(j+4,true)<=83);
+    assert.equal(runs.getUint8(j+6),130);
+  }
+});

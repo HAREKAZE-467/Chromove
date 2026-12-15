@@ -1,0 +1,78 @@
+"""Document color encoding, embedded profiles and 8-bit color-managed boundaries."""
+from functools import lru_cache
+from pathlib import Path
+
+import numpy as np
+from tests.python_reference.paint_kernel import icc_rgba_kernel, profiled_copy_kernel, transfer_rgb_kernel
+
+PROFILE_FILES = {'srgb':'sRGB-v4.icc','gray-g22':'Gray-g22.icc','gray-linear':'Gray-linear.icc','display-p3':'DisplayP3-v4.icc',
+                 'adobe-rgb':'AdobeCompat-v2.icc','prophoto-rgb':'ProPhoto-v4.icc',
+                 'eci-rgb-v2':'eciRGB-v2.icc','rec709-g24':'Rec709-g24.icc','linear-prophoto-rgb':'ROMM-linear.icc',
+                 'rec709':'Rec709-v4.icc','rec2020':'Rec2020-v4.icc',
+                 'rec2020-g24':'Rec2020-g24-v4.icc','dci-p3':'DCI-P3-v4.icc',
+                 'linear-p3':'P3-D65-linear.icc','linear-rec2020':'Rec2020-linear.icc','linear-adobe-rgb':'AdobeRGB-linear.icc',
+                 'acescg':'ACEScg-linear.icc','aces2065-1':'ACES2065-1-linear.icc','linear-srgb':'scRGB-v2.icc'}
+GRAY_SPACES = {'gray-g22', 'gray-linear'}
+PROFILED_SPACES = PROFILE_FILES.keys() - {'srgb'}
+
+
+@lru_cache
+def profile_bytes(space):
+    return (Path(__file__).resolve().parents[2]/'public'/'color-profiles'/PROFILE_FILES[space]).read_bytes()
+
+
+def convert_pixels(pixels, source, target, *, in_place=False):
+    if source == target:
+        return pixels
+    apply = icc_rgba_kernel()
+    if apply is None:
+        raise RuntimeError('缺少 ICC 像素转换内核，请重新构建原生组件或更新桌面版')
+    return apply(pixels,source,target,in_place=in_place)
+
+
+def display_pixels(pixels, space):
+    if space not in PROFILED_SPACES:
+        return pixels
+    return convert_pixels(pixels,profile_bytes(space),profile_bytes('srgb'))
+
+
+def working_transfer(c, space, encoding):
+    transfer = transfer_rgb_kernel()
+    if transfer is None:
+        raise RuntimeError('缺少颜色曲线原生内核，请重新构建原生组件或更新桌面版')
+    return transfer(c,space,encoding)
+
+
+def decode(c, space='srgb'):
+    return working_transfer(c,space,False)
+
+
+def encode(c, space='srgb'):
+    return working_transfer(c,space,True)
+
+
+def gray16_to_working_bytes(image):
+    """Reduce full-range unsigned gray before Pillow's RGBA conversion clips it."""
+    if not image.mode.startswith('I;16'):
+        return image
+    from PIL import Image
+
+    transparent=image.info.get('transparency')
+    output=Image.new('LA' if transparent is not None else 'L',image.size)
+    for top in range(0,image.height,256):
+        box=(0,top,image.width,min(top+256,image.height))
+        values=np.asarray(image.crop(box),dtype=np.uint32)
+        strip=Image.fromarray(((values+128)//257).astype(np.uint8))
+        if transparent is not None:
+            # tRNS specifies the original 16-bit sample, before quantization.
+            strip.putalpha(Image.fromarray(np.where(values==transparent,0,255).astype(np.uint8)))
+        output.paste(strip,(0,top))
+    return output
+
+
+def profiled_copy(pixels, space, target, mode, intent, proof=None, black_point=False):
+    convert = profiled_copy_kernel()
+    if convert is None:
+        raise RuntimeError('缺少 ICC 输出内核，请重新构建原生组件或更新桌面版')
+    options = dict(sourceSpace=space,mode=mode,intent=intent,blackPoint=black_point,proof=proof)
+    return convert(pixels,target,options)

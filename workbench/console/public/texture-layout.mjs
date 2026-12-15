@@ -1,0 +1,60 @@
+export const sizes=[512,1024,2048,4096,8192];
+export const sizeLabel=n=>n===512?'512':n/1024+'K';
+export function textureLayout(doc,name){
+  const layouts=doc?.paint?.textureLayout;
+  return layouts&&Object.hasOwn(layouts,name)?layouts[name]:{size:4096,tiles:[]};
+}
+// Retain the original flat base-color fields for previously saved projects.
+export function tileMap(tile,channel){
+  if(channel!=='color')return tile?.maps?.[channel];
+  return tile?.asset?{asset:tile.asset}:tile?.color?{color:tile.color}:undefined;
+}
+export function patchTiles(layout,channel,patches){
+  const rows=new Map(layout.tiles.map(t=>[t.number,t]));
+  for(const {number,...binding} of patches){
+    const old=rows.get(number);
+    const maps={...old?.maps};
+    let base=tileMap(old,'color');
+    const next=binding.asset||binding.color?binding:null;
+    if(channel==='color')base=next;
+    else if(next)maps[channel]=next;
+    else delete maps[channel];
+    const hasMaps=Object.keys(maps).length>0;
+    if(!base&&!hasMaps)rows.delete(number);
+    else rows.set(number,{number,...base,...(hasMaps?{maps}:{})});
+  }
+  return {...layout,tiles:[...rows.values()].sort((a,b)=>a.number-b.number)};
+}
+export function tileFiles(files){
+  const seen=new Set();
+  return files.map(file=>{
+    const matches=[...file.name.matchAll(/(?:^|[^0-9])(1[0-9]{3})(?=[^0-9]|$)/g)];
+    const n=+matches.at(-1)?.[1];
+    if(!n||n<1001||n>1999)throw Error('文件名需含 UDIM 编号，例如 BaseColor.1001.png');
+    if(seen.has(n))throw Error('重复的瓦片编号 · '+n);
+    seen.add(n);return n;
+  });
+}
+// Vertices can lie on the far edge of the last valid tile, unlike samples.
+// glTF V runs downwards. The last row ends at tile 1999 (column 8).
+export function validUVVertex(u,v,tiled,epsilon=0){
+  if(!Number.isFinite(u)||!Number.isFinite(v)||u< -epsilon||v>1+epsilon)return false;
+  if(!tiled)return u<=1+epsilon&&v>=-epsilon;
+  return u<=10+epsilon&&v>=-99-epsilon&&(u<=9+epsilon||v>=-98-epsilon);
+}
+export function udimAt(u,v){
+  // glTF texture coordinates start at the top left of the first tile.
+  const x=Math.floor(u),y=Math.floor(1-v);
+  return x<0||x>9||y<0||y*10+x>998?null:{number:1001+x+y*10,u:u-x,v:v+y};
+}
+export const assetPath=(id,asset)=>'/api/projects/'+id+'/paint/assets/'+asset;
+export async function readTile(id,asset,signal,preview=false){
+  const r=await fetch(assetPath(id,asset)+(preview?'/preview':''),{signal});
+  if(!r.ok)throw Error('无法读取 UDIM 贴图');
+  return r.blob();
+}
+export function proxySize(side,limit,projected){
+  const cap=Math.min(side,limit);
+  if(cap<=512)return cap;
+  return Math.min(cap,projected>1800?2048:projected>680?1024:512);
+}

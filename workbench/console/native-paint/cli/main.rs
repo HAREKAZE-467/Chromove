@@ -1,0 +1,893 @@
+//! Shell entry point. Ownership and project transactions are shared with the GUI.
+mod archive_parts;
+mod check;
+mod coatings;
+mod draw;
+mod layout;
+#[allow(dead_code)]
+#[path = "../local_workbench.rs"]
+mod local_workbench;
+mod decal;
+mod media_cli;
+mod project_history;
+mod query;
+mod regions;
+mod registered_scene;
+mod render_cli;
+mod scene;
+mod ui_cli;
+#[allow(dead_code)]
+#[path = "../service_lock.rs"]
+mod service_lock;
+
+fn is_project_archive(path: &std::path::Path) -> bool {
+    path.extension()
+        .is_some_and(|ext| ext.eq_ignore_ascii_case("arcd") || ext.eq_ignore_ascii_case("zip"))
+}
+
+use arachne_paint::material_command::{self, Error, Request};
+use clap::{Args, Parser, Subcommand};
+use serde_json::{json, Value};
+use std::{
+    env, fs,
+    path::{Path, PathBuf},
+    process::ExitCode,
+};
+
+const ROOT_HELP: &str = r##"Arachne · 离线涂装速查（UV 左上原点，右、下为正，范围 0..1）
+  已有工作 ID 就从 view 开始。否则 project open scene.arcd --json 取 ID。
+  view --project ID --regions regions.json --output axes.png  只读方向图，红向右、绿向下
+  layout --project ID --regions regions.json --brief  量可印面毫米尺寸。无区域文件可先用 --islands --json
+  draw --project ID --regions regions.json --from layers.json --preview draft.png --brief
+    试绘限主槽，不写工程。可选 --views left,right,hero --tile 512。改同一 JSON 后加 --replace-preview 重试。
+    满意后将所有试绘参数（含 --preview、--views、--tile、--replace-preview）
+    换成 --confirm TOKEN（回执的 confirm）和 --check --size both，可加 --color "#FF9900" --count door=1 --text door=A12。
+    整批提交一次并对照提交前验收。退出 6 表示已提交但检查失败，先看报告，勿重复叠层。
+    数组从底到顶。region 可用区域名，局部 0..1，自动对齐 2048 像素。
+    [{"region":"door","name":"漆","rect":[0,0,1,1],"color":"#263345","roughness":0.8},
+     {"region":"door","text":"A12","fit":[0.1,0.2,0.8,0.6],"font":"plexMono","weight":700,"tracking":0}]
+    图形需 name。polygon 为点数组，stripe 为两点，path 为折线，后两项需 width（区域短边比例）。文字限主槽。
+    无区域文件用 --slot 槽名 和全局坐标，省略 --check 和相关验收参数。
+  check --project ID --baseline BASE --regions regions.json --size both --brief
+    已有独立基准时可单独验收。--count 和 --text 可重复。
+  project save --project ID --output result.arcd
+  ui guide --json  读取 AI 教学模式说明和示例。ui connect --project ID --json 获取一次性协作链接
+  material layers --slot Shell --project ID --kind text --fields id,color,bounds,content,editable --brief
+  text set --project ID --layer-id ID --text A12 --tracking 4
+  material preview --project ID --slot Shell --crop 0.2,0.3,0.5,0.4 --size 4096 --output crop.png
+每槽最多 64 层。--brief 精简回执，--json 完整回执。view --size 128..1024。
+project 还支持 undo、redo、history。其他命令：part 建模、mesh 网格、asset 素材、render 路径追踪（须启动本机工作台）。
+运行 arachne guide 重看此流程，命令参数见 arachne <命令> -h。"##;
+
+#[derive(Parser)]
+#[command(
+    name = "arachne",
+    version = local_workbench::app_version(),
+    about = "创建可编辑部件并保存工作台工程，查询工程与修改材质",
+    help_template = ROOT_HELP
+)]
+struct Cli {
+    /// 输出机器可读的 JSON
+    #[arg(long, global = true)]
+    json: bool,
+    /// 精简 JSON，列表只保留定位信息，省略冗长验证明细
+    #[arg(long, global = true)]
+    brief: bool,
+    /// 工程 ID、登记工程目录或 project.json。默认从当前目录向上查找
+    #[arg(long, global = true, value_name = "ID_OR_PATH")]
+    project: Option<String>,
+    /// 工作台数据目录（默认使用桌面版数据或 ARACHNE_DATA_DIR）
+    #[arg(long, global = true)]
+    data_dir: Option<PathBuf>,
+    #[command(subcommand)]
+    command: Command,
+}
+
+#[derive(Subcommand)]
+enum Command {
+    /// 在线图片贴花。所有命令返回 JSON
+    #[command(subcommand)]
+    Decal(decal::Decal),
+    /// 从试绘到验收的离线操作指南
+    Guide,
+    /// AI 工作台协作、教学演示及自动化测试
+    #[command(subcommand)]
+    Ui(ui_cli::Ui),
+    /// 按交付分辨率验收越界、受保护通道、色块数和文字位置
+    Check(check::Check),
+    /// 测量可印面、列出 UV 岛与可复用的区域坐标
+    Layout(layout::Layout),
+    /// UV 矢量绘制、参数化图形、文字与原位返工，支持批量
+    Draw(draw::Draw),
+    /// 离线多视角 GLB 涂装预览（固定光照，非路径追踪）
+    View(coatings::View),
+    /// 执行网格操作，或读取可编辑操作栈。操作文件含 revision 和 operation 或 history
+    Mesh {
+        #[arg(long)]
+        request: PathBuf,
+    },
+    /// 创建、变换和查询建模源稿的部件
+    #[command(subcommand)]
+    Part(scene::Edit),
+    /// 新建、保存和查询工程
+    #[command(subcommand)]
+    Project(Project),
+    /// 查询物体、材质槽与图层，修改指定图层
+    #[command(subcommand)]
+    Material(Material),
+    /// 须运行工作台。离线出图用 view，查询物体用 material inspect
+    #[command(subcommand)]
+    Render(render_cli::Render),
+    /// 导入和管理工程图片素材
+    #[command(subcommand)]
+    Asset(media_cli::Asset),
+    /// 创建或更新可编辑文字图层
+    #[command(subcommand)]
+    Text(media_cli::Text),
+}
+#[derive(Subcommand)]
+enum Project {
+    /// 读取工作台内明确共享的工程要求和当前修订号
+    Brief,
+    /// 打开工程包为独立的可编辑工作副本
+    Open { archive: PathBuf },
+    /// 新建空的建模工程源稿
+    Create(scene::Create),
+    /// 保存为工作台可重开的原生工程包
+    Save(scene::Save),
+    /// 将指定修订的工作副本保存到正式工程（同工作台保存按钮）
+    Checkpoint {
+        #[arg(long)]
+        if_revision: u64,
+    },
+    /// 查看可撤销／重做的工程历史记录
+    History,
+    /// 撤销指定步数的工程修改
+    Undo {
+        #[arg(long)]
+        if_revision: Option<u64>,
+        #[arg(long, default_value_t = 1, value_parser = clap::value_parser!(u64).range(1..=1000))]
+        steps: u64,
+    },
+    /// 重做指定步数的工程修改
+    Redo {
+        #[arg(long)]
+        if_revision: Option<u64>,
+        #[arg(long, default_value_t = 1, value_parser = clap::value_parser!(u64).range(1..=1000))]
+        steps: u64,
+    },
+    /// 列出可打开的工程
+    List,
+}
+#[derive(Subcommand)]
+enum Material {
+    /// 一次查询工程、物体的材质槽与各槽图层。可按工程名称、--project 或当前工程目录查询
+    Inspect {
+        /// 工程全名。重名时返回候选 ID
+        #[arg(long, conflicts_with = "project")]
+        name: Option<String>,
+        /// 按物体全名筛选
+        #[arg(long)]
+        object: Option<String>,
+        /// 按材质槽全名筛选
+        #[arg(long)]
+        slot: Option<String>,
+        /// 按图层全名筛选
+        #[arg(long)]
+        layer: Option<String>,
+        #[command(flatten)]
+        query: query::Query,
+    },
+    /// 列出物体、各物体使用的材质槽及图层数量
+    Slots,
+    /// 查询一个槽内的图层、通道与蒙版
+    Layers {
+        #[command(flatten)]
+        query: query::Query,
+        #[arg(long)]
+        slot: String,
+    },
+    /// 一次修改同一填充层的颜色、金属度或粗糙度。整体校验，一次保存、一次撤销
+    Set(Set),
+    /// 新建可编辑填充层，可用几何边缘蒙版限制到折角
+    Fill(coatings::Fill),
+    /// 将一个或多个材质槽的预览通道保存为 PNG
+    Preview(coatings::Preview),
+}
+#[derive(Args)]
+struct Set {
+    /// 工程全名。与 --project 二选一
+    #[arg(long, conflicts_with = "project")]
+    name: Option<String>,
+    /// 材质槽名；省略时在工程内精确匹配图层
+    #[arg(long)]
+    slot: Option<String>,
+    /// 按唯一名称定位，与 --layer-id 二选一
+    #[arg(
+        long,
+        required_unless_present = "layer_id",
+        conflicts_with = "layer_id"
+    )]
+    layer: Option<String>,
+    /// 按 layers 返回的图层 ID 定位
+    #[arg(long, required_unless_present = "layer")]
+    layer_id: Option<String>,
+    /// 目标粗糙度，范围 0 到 1
+    #[arg(long)]
+    roughness: Option<f64>,
+    /// 填充颜色，使用 #RRGGBB
+    #[arg(long)]
+    color: Option<String>,
+    /// 金属度，范围 0 到 1
+    #[arg(long)]
+    metallic: Option<f64>,
+    /// 在回执中展开该槽的图层值，可重复
+    #[arg(long = "verify-slot")]
+    verify_slots: Vec<String>,
+    /// 仅当当前粗糙度等于此值时写入
+    #[arg(long)]
+    expect_roughness: Option<f64>,
+    /// 仅在修订号匹配时写入
+    #[arg(long)]
+    if_revision: Option<u64>,
+}
+
+fn workspace() -> Result<PathBuf, Error> {
+    let exe = env::current_exe()
+        .and_then(fs::canonicalize)
+        .map_err(Error::io)?;
+    for dir in exe.ancestors().skip(1) {
+        if dir.join("workspace-paths.json").is_file() {
+            return Ok(dir.to_owned());
+        }
+        if cfg!(windows) && dir.file_name().is_some_and(|name| name == "bin") {
+            let path = dir.join("../resources/workspace");
+            if path.join("workspace-paths.json").is_file() {
+                return path.canonicalize().map_err(Error::io);
+            }
+        }
+    }
+    // An out-of-tree Cargo target has no workspace marker in its ancestors.
+    if let Some(root) = env::var_os("CHROMOVE_DEV_WORKSPACE") {
+        let root = PathBuf::from(root);
+        if root.is_absolute() && root.join("workspace-paths.json").is_file() {
+            return root.canonicalize().map_err(Error::io);
+        }
+    }
+    Err(Error::new(
+        "configuration",
+        "找不到 workspace-paths.json，请使用工作台附带的命令",
+    ))
+}
+
+fn location(
+    project: Option<&str>,
+    configured: Option<PathBuf>,
+    list: bool,
+) -> Result<(PathBuf, String), Error> {
+    let cwd = env::current_dir().map_err(Error::io)?;
+    let directory = match project {
+        Some(arg) if Path::new(arg).exists() => Some(fs::canonicalize(arg).map_err(Error::io)?),
+        None if !list => cwd
+            .ancestors()
+            .find(|dir| {
+                dir.join("project.json").is_file() || dir.join(".save-pending.json").is_file()
+            })
+            .map(Path::to_owned),
+        _ => None,
+    };
+    if let Some(path) = directory {
+        let dir = if path.is_dir() {
+            path.as_path()
+        } else if path.file_name().is_some_and(|n| n == "project.json") {
+            path.parent().unwrap()
+        } else {
+            return Err(Error::new("usage", "请选择登记工程目录或 project.json"));
+        };
+        let projects = dir
+            .parent()
+            .filter(|p| p.file_name().is_some_and(|n| n == "projects"))
+            .ok_or_else(|| Error::new("usage", "工程须位于工作台数据目录的 projects 下"))?;
+        let data = projects
+            .parent()
+            .ok_or_else(|| Error::new("usage", "缺少数据目录"))?
+            .canonicalize()
+            .map_err(Error::io)?;
+        if configured.is_some_and(|p| p.canonicalize().ok().as_ref() != Some(&data)) {
+            return Err(Error::new("usage", "指定工程与数据目录不一致"));
+        }
+        let id = dir.file_name().and_then(|n| n.to_str()).unwrap_or("");
+        if !arachne_project_transaction::valid_project_id(id) {
+            return Err(Error::new("usage", "登记工程目录名称无效"));
+        }
+        return Ok((data, id.into()));
+    }
+    let id = project.unwrap_or("");
+    if !list && !arachne_project_transaction::valid_project_id(id) {
+        return Err(Error::new(
+            "usage",
+            "请用 --project 指定已登记的工程 ID 或目录，可先运行 arachne project list",
+        ));
+    }
+    let data = match configured {
+        Some(path) => path,
+        None => local_workbench::user_root()
+            .map_err(Error::io)?
+            .join("data"),
+    };
+    Ok((data, id.into()))
+}
+
+// Even catalog reads may finish an interrupted save. Wait for another short CLI
+// transaction while checking whether a long-lived desktop has claimed the store.
+enum Access {
+    Desktop(service_lock::Owner),
+    Offline(fs::File),
+}
+
+fn access(data: &Path) -> Result<Access, Error> {
+    use std::fs::TryLockError;
+    use std::time::{Duration, Instant};
+    let deadline = Instant::now() + Duration::from_secs(3);
+    let lock =
+        arachne_paint::open_process_lock(&data.join(".service/.build.lock")).map_err(Error::io)?;
+    loop {
+        if let Some(owner) = service_lock::active_owner(data).map_err(Error::io)? {
+            return Ok(Access::Desktop(owner));
+        }
+        match lock.try_lock() {
+            Ok(()) => {
+                return Ok(match service_lock::active_owner(data).map_err(Error::io)? {
+                    Some(owner) => Access::Desktop(owner),
+                    None => Access::Offline(lock),
+                })
+            }
+            Err(TryLockError::WouldBlock) if Instant::now() < deadline => {
+                std::thread::sleep(Duration::from_millis(10))
+            }
+            Err(TryLockError::WouldBlock) => {
+                return Err(Error::new("busy", "工程存储仍在处理另一条命令"))
+            }
+            Err(TryLockError::Error(error)) => return Err(Error::io(error)),
+        }
+    }
+}
+
+fn scene_error(err: Box<dyn std::error::Error>) -> Error {
+    if err.is::<arachne_paint::part_scene::DuplicatePartName>() {
+        return Error::new("duplicate_part", err.to_string());
+    }
+    if let Some(io) = err.downcast_ref::<std::io::Error>() {
+        let code = match io.kind() {
+            std::io::ErrorKind::AlreadyExists => "already_exists",
+            std::io::ErrorKind::NotFound => "not_found",
+            _ => "storage",
+        };
+        return Error::new(code, io.to_string());
+    }
+    match err.downcast::<Error>() {
+        Ok(typed) => *typed,
+        Err(other) => {
+            let message = other.to_string();
+            operation_error("scene", &message).unwrap_or_else(|| Error::new("scene", message))
+        }
+    }
+}
+
+fn operation_error(code: &str, message: &str) -> Option<Error> {
+    let reply = serde_json::from_str::<Value>(message).ok()?;
+    let reason = reply["error"].as_str()?.trim();
+    if reason.is_empty() {
+        return None;
+    }
+    if let Some(revision) = reply["currentRevision"].as_u64() {
+        let mut error = Error::new("conflict", reason);
+        error.details = Some(json!({"currentRevision":revision}));
+        return Some(error);
+    }
+    Some(Error::new(code, reason))
+}
+
+fn worker_start(program: &std::ffi::OsStr, err: std::io::Error) -> Error {
+    Error::new(
+        "worker_start",
+        format!("无法启动辅助程序 {:?}：{}", program, err),
+    )
+}
+
+fn output_exists(path: &Path) -> Error {
+    Error::new("already_exists", format!("文件已存在：{}", path.display()))
+}
+
+fn worker_failed(program: &std::ffi::OsStr, output: &std::process::Output) -> Error {
+    let diagnostic = String::from_utf8_lossy(&output.stderr);
+    if let Some(error) = diagnostic
+        .lines()
+        .next_back()
+        .and_then(|line| operation_error("worker_failed", line))
+    {
+        return error;
+    }
+    Error::new(
+        "worker_failed",
+        format!("{:?} ({})：{}", program, output.status, diagnostic.trim()),
+    )
+}
+
+fn run(cli: Cli) -> Result<Value, Error> {
+    let configured = cli
+        .data_dir
+        .or_else(|| env::var_os("ARACHNE_DATA_DIR").map(PathBuf::from));
+    let project = cli.project.as_deref();
+    let mut filter = None;
+    let request = match cli.command {
+        Command::Decal(action) => return decal::run(project, configured, action),
+        Command::Guide => return Ok(json!({"guide":ROOT_HELP})),
+        Command::Check(c) => return check::run(project, configured, c).map_err(scene_error),
+        Command::View(c) => return coatings::view(project, configured, c).map_err(scene_error),
+        Command::Draw(c) => return draw::run(project, configured, c).map_err(scene_error),
+        Command::Layout(c) => return layout::run(project, configured, c).map_err(scene_error),
+        Command::Mesh { request } => {
+            let body = std::fs::read(&request).map_err(|err| scene_error(err.into()))?;
+            let input = serde_json::from_slice(&body).map_err(|err| scene_error(err.into()))?;
+            return registered_scene::mesh_edit(project, configured, input).map_err(scene_error);
+        }
+        Command::Project(Project::Brief) => return decal::run(project, configured, decal::Decal::Brief),
+        Command::Project(Project::Open { archive }) => {
+            return registered_scene::open(&archive, configured).map_err(scene_error)
+        }
+        Command::Project(Project::Create(c)) => return scene::create(c).map_err(scene_error),
+        Command::Project(Project::Save(c)) => {
+            return scene::save(c, project, configured).map_err(scene_error)
+        }
+        Command::Project(Project::Checkpoint { if_revision }) => {
+            return registered_scene::checkpoint(project, configured, if_revision)
+                .map_err(scene_error)
+        }
+        Command::Project(Project::History) => {
+            return registered_scene::history(project, configured).map_err(scene_error)
+        }
+        Command::Project(Project::Undo { if_revision, steps }) => {
+            return registered_scene::travel(project, configured, "undo", if_revision, steps)
+                .map_err(scene_error)
+        }
+        Command::Project(Project::Redo { if_revision, steps }) => {
+            return registered_scene::travel(project, configured, "redo", if_revision, steps)
+                .map_err(scene_error)
+        }
+        Command::Ui(c) => return ui_cli::run(project, configured, c).map_err(scene_error),
+        Command::Render(c) => return render_cli::run(project, configured, c).map_err(scene_error),
+        Command::Asset(c) => {
+            return media_cli::run_asset(project, configured, c).map_err(scene_error)
+        }
+        Command::Text(c) => {
+            return media_cli::run_text(project, configured, c).map_err(scene_error)
+        }
+        Command::Part(c) => return scene::edit(c, project, configured).map_err(scene_error),
+        Command::Material(Material::Fill(fill)) => {
+            return coatings::fill(project, configured, fill).map_err(scene_error)
+        }
+        Command::Material(Material::Preview(preview)) => {
+            return coatings::preview(project, configured, preview).map_err(scene_error)
+        }
+        Command::Project(Project::List) => Request::Projects,
+        Command::Material(Material::Inspect {
+            name,
+            object,
+            slot,
+            layer,
+            query,
+        }) => {
+            filter = Some(query);
+            Request::Inspect {
+                name,
+                object,
+                slot,
+                layer,
+            }
+        }
+        Command::Material(Material::Slots) => Request::Slots,
+        Command::Material(Material::Layers { slot, query }) => {
+            filter = Some(query);
+            Request::Layers { slot }
+        }
+        Command::Material(Material::Set(Set {
+            name,
+            expect_roughness,
+            slot,
+            layer,
+            layer_id,
+            roughness,
+            color,
+            metallic,
+            verify_slots,
+            if_revision,
+        })) => Request::Set {
+            name,
+            expect_roughness,
+            slot,
+            layer,
+            layer_id,
+            roughness,
+            color,
+            metallic,
+            verify_slots,
+            if_revision,
+        },
+    };
+    let (data, id) = location(
+        cli.project.as_deref(),
+        configured,
+        matches!(request, Request::Projects) || request.project_name().is_some(),
+    )?;
+    if matches!(request, Request::Projects) {
+        let absolute = std::path::absolute(&data).map_err(Error::io)?;
+        let mut result = if data.try_exists().map_err(Error::io)? {
+            run_material(&data, &id, request)?
+        } else {
+            json!({"projects":[]})
+        };
+        result["dataDir"] = json!(absolute);
+        return Ok(result);
+    }
+    let mut result = run_material(&data, &id, request)?;
+    if let Some(q) = filter {
+        q.apply(&mut result)?;
+    }
+    Ok(result)
+}
+
+fn build_id(workspace: &Path) -> Result<Option<String>, Error> {
+    let build = workspace
+        .parent()
+        .unwrap_or(workspace)
+        .join("build-info.json");
+    let build_id = if build.try_exists().map_err(Error::io)? {
+        Some(
+            local_workbench::read_json(&build).map_err(Error::io)?["buildId"]
+                .as_str()
+                .ok_or_else(|| Error::new("configuration", "发布包缺少构建标识"))?
+                .to_owned(),
+        )
+    } else {
+        None
+    };
+    Ok(build_id)
+}
+
+fn run_material(data: &Path, id: &str, request: Request) -> Result<Value, Error> {
+    let data = data.canonicalize().map_err(Error::io)?;
+    let workspace = workspace()?;
+    let access = access(&data)?;
+    if let Access::Desktop(owner) = &access {
+        let service = local_workbench::Workbench::from_url(&owner.url).map_err(Error::io)?;
+        let build_id = build_id(&workspace)?;
+        let payload = json!({"data":data,"version":local_workbench::app_version(),"buildId":build_id,"project":id,"request":request});
+        return service
+            .post("/api/cli/material", payload.as_object().unwrap().clone())
+            .map_err(|error| {
+                serde_json::from_str::<Error>(&error.to_string())
+                    .unwrap_or_else(|_| Error::new("service", error.to_string()))
+            });
+    }
+    let Access::Offline(_ownership) = access else {
+        unreachable!()
+    };
+    material_command::execute(
+        &data,
+        id,
+        &offline_layout(&workspace)?,
+        request,
+        &timestamp()?,
+    )
+}
+
+fn offline_layout(workspace: &Path) -> Result<Value, Error> {
+    if env::var_os("ARACHNE_PATH_ALIASES").is_none() {
+        let aliases = local_workbench::user_root()
+            .map_err(Error::io)?
+            .join("install-roots.json");
+        if aliases.is_file() {
+            env::set_var("ARACHNE_PATH_ALIASES", aliases)
+        }
+    }
+    arachne_project_transaction::workspace_layout(workspace).map_err(Error::io)
+}
+
+fn timestamp() -> Result<String, Error> {
+    time::OffsetDateTime::now_utc()
+        .format(&time::format_description::well_known::Rfc3339)
+        .map_err(Error::io)
+}
+
+fn print_layer(row: &Value) {
+    println!("  {}  {}  {}", row["id"], row["name"], row["values"]);
+    for field in ["color", "metallic", "roughness"] {
+        let access = &row["editability"][field];
+        println!(
+            "    {field}: {}",
+            access["reason"].as_str().unwrap_or("可编辑")
+        );
+    }
+    println!("    蒙版 {}", row["mask"]);
+}
+
+fn output(value: &Value, json_output: bool) {
+    if json_output {
+        println!("{value}");
+        return;
+    }
+    if let Some(guide) = value["guide"].as_str() {
+        println!("{guide}");
+        return;
+    }
+    if value.get("undo").is_some() && value.get("redo").is_some() {
+        project_history::print(value);
+        return;
+    }
+    if value.get("drawn").is_some()
+        || value.get("panels").is_some()
+        || value.get("partCount").is_some()
+        || value.get("archive").is_some()
+        || value.get("selected").is_some()
+        || value.get("opened").is_some()
+        || value.get("savedAt").is_some()
+        || value.get("createdLayer").is_some()
+        || value.get("preview").is_some()
+        || value.get("action").is_some()
+        || value.get("status").is_some()
+        || value.get("jobs").is_some()
+        || value.get("asset").is_some()
+        || value.get("textSaved").is_some()
+    {
+        println!("{}", serde_json::to_string_pretty(value).unwrap());
+        return;
+    }
+    if let Some(reason) = value["writeBlocker"]["message"].as_str() {
+        println!("工程暂不可写：{reason}");
+    }
+    if let Some(rows) = value["projects"].as_array() {
+        println!(
+            "数据目录：{}",
+            value["dataDir"].as_str().unwrap_or_default()
+        );
+        if rows.is_empty() {
+            println!("此目录中没有已登记的工程。");
+        }
+        for row in rows {
+            println!(
+                "{}\t{}\tr{}",
+                row["id"].as_str().unwrap_or(""),
+                row["name"].as_str().unwrap_or(""),
+                row["revision"]
+            )
+        }
+    } else if let Some(slots) = value["slots"].as_array() {
+        println!("工程 {} · r{}", value["project"], value["revision"]);
+        for obj in value["objects"].as_array().into_iter().flatten() {
+            println!("{}\t{}", obj["name"], obj["slots"]);
+        }
+        for slot in slots {
+            println!("{}\t{} 层", slot["name"], slot["layerCount"]);
+            if let Some(layers) = slot["layers"].as_array() {
+                for layer in layers {
+                    print_layer(layer);
+                }
+            }
+        }
+    } else if let Some(rows) = value["layers"].as_array() {
+        println!("{} · r{}", value["slot"], value["revision"]);
+        for row in rows {
+            print_layer(row);
+        }
+    } else {
+        println!(
+            "{} / {} · r{} · {}",
+            value["slot"],
+            value["layer"],
+            value["revision"],
+            if value["changed"] == true {
+                "已保存"
+            } else {
+                "值相同"
+            }
+        );
+        for change in value["changes"].as_array().into_iter().flatten() {
+            println!(
+                "  {}  {} → {}",
+                change["field"], change["before"], change["after"]
+            );
+        }
+        let verification = &value["verification"];
+        if verification["otherPaintUnchanged"] == true {
+            println!(
+                "已核对正式修订 r{}，其余涂装数据一致",
+                verification["revision"]
+            );
+            if let Some(digest) = verification["mask"]["after"]["sha256"].as_str() {
+                if verification["mask"]["after"]["summary"].is_null() {
+                    println!("目标层无蒙版");
+                } else {
+                    println!("原蒙版一致 · SHA-256 {digest}");
+                }
+            }
+            for entry in verification["slotDetails"].as_array().into_iter().flatten() {
+                println!("槽 {}  {}", entry["slot"], entry["layers"]);
+            }
+        }
+        for key in ["logWarning", "pruneWarning"] {
+            if let Some(w) = value[key].as_str() {
+                eprintln!("{w}")
+            }
+        }
+    }
+}
+
+fn compact_check(report: &mut Value) {
+    if report["passed"] == true {
+        let count = report["checks"].as_object().map_or(0, |v| v.len());
+        if let Some(obj) = report.as_object_mut() {
+            obj.remove("checks");
+            obj.remove("maxDelta");
+            obj.remove("baseline");
+            obj.remove("baselineRevision");
+            obj.insert("checkedRegions".into(), json!(count));
+        }
+    } else if let Some(checks) = report.get_mut("checks").and_then(Value::as_object_mut) {
+        checks.retain(|_, v| v["text"]["passed"] == false || v["patches"]["passed"] == false);
+    }
+}
+
+fn brief(mut value: Value, projected: bool) -> Value {
+    fn trim(row: &mut Value, keys: &[&str]) {
+        if let Some(fields) = row.as_object_mut() {
+            fields.retain(|k, _| keys.contains(&k.as_str()));
+        }
+    }
+    fn layers(v: &mut Value, projected: bool) {
+        if projected {
+            if let Some(rows) = v.get_mut("layers").and_then(Value::as_array_mut) {
+                for row in rows {
+                    if let Some(fields) = row.get_mut("editability").and_then(Value::as_object_mut)
+                    {
+                        for summary in fields.values_mut() {
+                            *summary = summary["editable"].take();
+                        }
+                    }
+                }
+            }
+            return;
+        }
+        if let Some(rows) = v.get_mut("layers").and_then(Value::as_array_mut) {
+            for row in rows {
+                if row["type"] == "text" {
+                    trim(
+                        row,
+                        &[
+                            "id", "name", "kind", "type", "visible", "locked", "color", "x", "y",
+                            "bounds",
+                        ],
+                    );
+                } else {
+                    trim(row, &["id", "name", "kind", "visible", "locked"]);
+                }
+            }
+        }
+    }
+    if value.get("passed").is_some() {
+        // Keep failures actionable. The full report remains available via --json.
+        if let Some(reports) = value.get_mut("reports").and_then(Value::as_array_mut) {
+            for report in reports {
+                compact_check(report);
+                if report["passed"] == true {
+                    trim(
+                        report,
+                        &["size", "passed", "protectedPixelsChanged", "checkedRegions"],
+                    );
+                }
+            }
+        } else {
+            compact_check(&mut value);
+        }
+    }
+    layers(&mut value, projected);
+    if let Some(rows) = value.get_mut("slots").and_then(Value::as_array_mut) {
+        for row in rows {
+            layers(row, projected);
+            if let Some(n) = row["layerCount"].as_u64() {
+                row["remainingLayers"] =
+                    json!((arachne_paint::LAYER_LIMIT as u64).saturating_sub(n));
+            }
+        }
+        if let Some(fields) = value.as_object_mut() {
+            fields.remove("objects");
+        }
+    }
+    if let Some(rows) = value.get_mut("parts").and_then(Value::as_array_mut) {
+        for row in rows {
+            trim(row, &["id", "name", "materials"]);
+        }
+    }
+    if value.get("drawn").is_some()
+        && (value.get("reports").is_some() || value.get("confirmed").is_some())
+    {
+        value["drawnCount"] = json!(value["drawn"].as_array().map_or(0, Vec::len));
+        value.as_object_mut().unwrap().remove("drawn");
+    }
+    if let Some(panels) = value.get_mut("panels").and_then(Value::as_object_mut) {
+        for info in panels.values_mut() {
+            trim(info, &["mm", "px", "reason"]);
+        }
+        if value.get("islands").is_none() {
+            value.as_object_mut().unwrap().remove("regions");
+        }
+    }
+    if let Some(obj) = value.as_object_mut() {
+        obj.remove("placements");
+    }
+    if let Some(rows) = value.get_mut("drawn").and_then(Value::as_array_mut) {
+        for row in rows {
+            trim(row, &["id", "name", "updated"]);
+        }
+    }
+    if let Some(v) = value.get_mut("verification") {
+        if let Some(fields) = v.as_object_mut() {
+            fields.retain(|_, v| v.is_boolean() || v.is_number());
+        }
+    }
+    value
+}
+
+fn main() -> ExitCode {
+    let args: Vec<_> = env::args_os().collect();
+    let json_output = args.iter().any(|arg| arg == "--json" || arg == "--brief");
+    let cli = match Cli::try_parse_from(args) {
+        Ok(cli) => cli,
+        Err(error) if !json_output || !error.use_stderr() => error.exit(),
+        Err(error) => {
+            eprintln!("{}", json!({"code":"usage","message":error.to_string()}));
+            return ExitCode::from(2);
+        }
+    };
+    let decal_command = matches!(cli.command, Command::Decal(_));
+    let checking = matches!(&cli.command, Command::Check(_) | Command::Draw(_) | Command::Ui(_));
+    let projected = matches!(&cli.command, Command::Material(Material::Layers{query,..}|Material::Inspect{query,..}) if !query.fields.is_empty());
+    let short = cli.brief;
+    match run(cli) {
+        Ok(value) if decal_command => {
+            if !value.is_null() { println!("{value}"); }
+            ExitCode::SUCCESS
+        }
+        Ok(value) => {
+            let value = if short {
+                brief(value, projected)
+            } else {
+                value
+            };
+            output(&value, json_output || projected || checking);
+            if checking && value["passed"] == false {
+                ExitCode::from(6)
+            } else {
+                ExitCode::SUCCESS
+            }
+        }
+        Err(err) => {
+            if json_output {
+                eprintln!("{}", json!(err))
+            } else {
+                eprintln!("{}", err.message);
+                if let Some(details) = &err.details {
+                    eprintln!("{details}")
+                }
+            }
+            ExitCode::from(match err.code.as_str() {
+                "usage" | "duplicate_part" => 2,
+                "not_found" => 3,
+                "conflict" | "busy" | "unsaved_draft" | "already_exists" => 4,
+                "locked" | "driven_channel" | "inactive_channel" | "ambiguous"
+                | "inactive_slot" => 5,
+                _ => 1,
+            })
+        }
+    }
+}

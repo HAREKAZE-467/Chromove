@@ -1,0 +1,129 @@
+import {canvasCoordinates} from './image-canvas-coordinates.mjs';
+import {imageOpacityPlan} from './image-opacity-plan.mjs';
+import {opacityPreviewSize,prepareImageOpacityPacket} from './uv-selection-geometry.mjs';
+
+function makeProgram(gl,{vertex,fragment}){
+  const program=gl.createProgram();
+  for(const [kind,code] of [[gl.VERTEX_SHADER,vertex],[gl.FRAGMENT_SHADER,fragment]]){
+    const shader=gl.createShader(kind);
+    gl.shaderSource(shader,code);gl.compileShader(shader);
+    gl.attachShader(program,shader);gl.deleteShader(shader);
+  }
+  gl.linkProgram(program);
+  if(gl.getProgramParameter(program,gl.LINK_STATUS))return program;
+  gl.deleteProgram(program);
+  throw Error('无法创建不透明度预览着色器');
+}
+
+export function createImageOpacityPreview(canvas,onReady){
+  const layer=canvas.ownerDocument.createElement('canvas');
+  layer.className='document-opacity-preview';
+  layer.hidden=true;layer.setAttribute('aria-hidden','true');
+  canvas.after(layer);
+  let gl,prepared,last,unavailable=false;
+  function hide(){
+    layer.hidden=true;
+    canvas.classList.remove('document-opacity-source');
+  }
+  function clear(){
+    hide();delete layer.dataset.ready;
+    if(prepared){
+      prepared.controller.abort();
+      if(prepared.program)gl.deleteProgram(prepared.program);
+      for(const texture of prepared.textures)gl.deleteTexture(texture);
+    }
+    prepared=last=null;
+  }
+  layer.addEventListener('webglcontextlost',()=>{
+    unavailable=true;clear();
+  });
+  function align(){
+    for(const prop of ['width','height','transform']){
+      if(layer.style[prop]!==canvas.style[prop])layer.style[prop]=canvas.style[prop];
+    }
+  }
+  function resize(){
+    align();
+    // Rasterize at the display's sample density from native source pixels.
+    // Preserve 1:1 samples when zoom reaches actual pixels.
+    const [width,height]=opacityPreviewSize(canvasCoordinates(canvas),devicePixelRatio);
+    if(layer.width!==width||layer.height!==height){layer.width=width;layer.height=height;}
+  }
+  async function prepare(state,job){
+    const response=await fetch('/api/projects/'+state.id+'/paint/image-live',{
+      method:'POST',headers:{'Content-Type':'application/json'},signal:job.controller.signal,
+      body:JSON.stringify({revision:state.revision,documentId:state.documentId,opacityLayer:state.opacityLayer,resolution:4096})
+    });
+    if(!response.ok||response.status===204)throw Error('无法准备不透明度交互预览');
+    const bytes=new Uint8Array(await response.arrayBuffer());
+    job.controller.signal.throwIfAborted();
+    const packet=prepareImageOpacityPacket(job.plan,bytes);
+    const program=job.program=makeProgram(gl,packet);
+    for(const {unit,sampler,start,end} of packet.uploads){
+      const image=await createImageBitmap(new Blob([bytes.subarray(start,end)],{type:'image/png'}),
+        {premultiplyAlpha:'none',colorSpaceConversion:'none'});
+      try{
+        job.controller.signal.throwIfAborted();
+        const texture=gl.createTexture();job.textures.push(texture);
+        gl.useProgram(program);
+        gl.activeTexture(gl.TEXTURE0+unit);gl.bindTexture(gl.TEXTURE_2D,texture);
+        gl.texParameteri(gl.TEXTURE_2D,gl.TEXTURE_MIN_FILTER,gl.NEAREST);
+        gl.texParameteri(gl.TEXTURE_2D,gl.TEXTURE_MAG_FILTER,gl.NEAREST);
+        gl.pixelStorei(gl.UNPACK_COLORSPACE_CONVERSION_WEBGL,gl.NONE);
+        gl.texImage2D(gl.TEXTURE_2D,0,gl.RGBA,gl.RGBA,gl.UNSIGNED_BYTE,image);
+        gl.uniform1i(gl.getUniformLocation(program,sampler),unit);
+      }finally{image.close();}
+    }
+    job.controller.signal.throwIfAborted();
+    gl.useProgram(program);
+    gl.uniform3fv(gl.getUniformLocation(program,'fill'),packet.fill);
+    job.opacity=gl.getUniformLocation(program,'opacity');
+    // Allocate the display buffer and exercise the linked shader before input.
+    resize();
+    gl.viewport(0,0,layer.width,layer.height);
+    gl.uniform1f(job.opacity,1);
+    gl.drawArrays(gl.TRIANGLES,0,3);
+    gl.flush();
+    job.ready=true;layer.dataset.ready='true';
+    onReady();
+  }
+  function sync(state){
+    if(unavailable)return;
+    if(last?.doc===state.imageDocument&&last?.layer===state.opacityLayer&&last?.documentId===state.documentId&&
+       last?.project===state.id&&last?.enabled===state.nativeCanvas&&last?.inspect===state.inspectMask)return;
+    const plan=state.nativeCanvas&&!state.inspectMask&&imageOpacityPlan(state.imageDocument,state.opacityLayer);
+    const key=plan&&JSON.stringify([state.id,state.documentId,state.opacityLayer,state.imageDocument.layers.map(l=>
+      l.id===state.opacityLayer?{...l,opacity:1}:l)]);
+    if(prepared?.key!==key){
+      clear();
+      if(key){
+        gl??=layer.getContext('webgl2',{alpha:true,premultipliedAlpha:false,depth:false,antialias:false});
+        if(!gl){unavailable=true;return;}
+        const job=prepared={key,plan,controller:new AbortController(),textures:[]};
+        void prepare(state,job).catch(error=>{
+          if(prepared===job){console.warn(error.message);clear();}
+        });
+      }
+    }
+    last={doc:state.imageDocument,layer:state.opacityLayer,documentId:state.documentId,project:state.id,
+      enabled:state.nativeCanvas,inspect:state.inspectMask};
+  }
+  function render(state,operation,baseReady){
+    if(!prepared?.ready||!baseReady||operation?.action!=='updateLayer'||operation.layerId!==state.opacityLayer||
+       Object.keys(operation.patch).length!==1||typeof operation.patch.opacity!=='number')return false;
+    resize();
+    gl.viewport(0,0,layer.width,layer.height);
+    gl.useProgram(prepared.program);
+    gl.uniform1f(prepared.opacity,operation.patch.opacity);
+    gl.drawArrays(gl.TRIANGLES,0,3);
+    layer.hidden=false;
+    canvas.classList.add('document-opacity-source');
+    return true;
+  }
+  function restore(state){
+    if(layer.hidden)return;
+    const value=state.imageDocument?.layers.find(item=>item.id===state.opacityLayer)?.opacity;
+    render(state,{action:'updateLayer',layerId:state.opacityLayer,patch:{opacity:value}},true);
+  }
+  return {sync,render,restore,hide,clear,dispose(){clear();layer.remove();}};
+}

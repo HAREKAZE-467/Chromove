@@ -1,0 +1,210 @@
+//! Read only the registered GLB fields needed for render flags and texture slots.
+
+use super::{glb_scene::ScenePlan, render_visibility};
+use indexmap::{IndexMap, IndexSet};
+use serde::{de::IgnoredAny, Deserialize, Serialize};
+use serde_json::{json, Value};
+use std::collections::{BTreeSet, HashSet};
+
+#[derive(Deserialize)]
+struct Scene {
+    #[serde(default)]
+    nodes: Vec<Node>,
+    #[serde(default)]
+    meshes: Vec<Mesh>,
+    #[serde(default)]
+    materials: Vec<Material>,
+}
+
+#[derive(Deserialize)]
+struct Node {
+    name: Option<String>,
+    mesh: Option<usize>,
+}
+
+#[derive(Deserialize)]
+struct Mesh {
+    primitives: Vec<Primitive>,
+}
+
+#[derive(Deserialize)]
+struct Primitive {
+    material: Option<usize>,
+    attributes: Attributes,
+}
+
+#[derive(Deserialize)]
+struct Attributes {
+    #[serde(rename = "TEXCOORD_0")]
+    uv: Option<IgnoredAny>,
+}
+
+#[derive(Deserialize)]
+struct Material {
+    name: Option<String>,
+    #[serde(default)]
+    extensions: Extensions,
+    #[serde(default, rename = "pbrMetallicRoughness")]
+    pbr: Pbr,
+}
+
+#[derive(Default, Deserialize)]
+struct Extensions {
+    #[serde(rename = "KHR_materials_unlit")]
+    unlit: Option<IgnoredAny>,
+    #[serde(rename = "KHR_materials_transmission")]
+    transmission: Option<IgnoredAny>,
+}
+
+#[derive(Default, Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct Pbr {
+    base_color_factor: Option<[f64; 4]>,
+    roughness_factor: Option<f64>,
+    metallic_factor: Option<f64>,
+    base_color_texture: Option<IgnoredAny>,
+    metallic_roughness_texture: Option<IgnoredAny>,
+}
+
+pub(super) fn hidden_materials(
+    description: &[u8],
+    defaults: &Value,
+    overrides: &Value,
+) -> Result<BTreeSet<String>, &'static str> {
+    let scene: Scene = serde_json::from_slice(description).map_err(|_| "GLB 场景描述无效")?;
+    let plan = ScenePlan::parse(description, false)?;
+    let mut hidden_nodes = HashSet::new();
+    for node in plan.nodes {
+        let hidden_parent = node.parent >= 0 && hidden_nodes.contains(&(node.parent as usize));
+        let hidden_here = scene.nodes[node.id].name.as_deref().is_some_and(|name| {
+            overrides.get(name).or_else(|| defaults.get(name)).and_then(Value::as_bool) == Some(false)
+        });
+        if hidden_parent || hidden_here {
+            hidden_nodes.insert(node.id);
+        }
+    }
+    let mut hidden = BTreeSet::new();
+    let mut visible = HashSet::new();
+    for part in plan.primitives {
+        if let Some(name) = scene.materials.get(part.material as usize).and_then(|material| material.name.as_deref()) {
+            if hidden_nodes.contains(&part.node) {
+                hidden.insert(name.to_owned());
+            } else {
+                visible.insert(name);
+            }
+        }
+    }
+    hidden.retain(|name| !visible.contains(name.as_str()));
+    Ok(hidden)
+}
+
+fn color([r, g, b, _alpha]: [f64; 4]) -> String {
+    let [r, g, b] = [r, g, b].map(|linear| {
+        let encoded = if linear <= 0.0031308 {
+            linear * 12.92
+        } else {
+            1.055 * linear.powf(1.0 / 2.4) - 0.055
+        };
+        (255.0 * encoded).round() as u8
+    });
+    format!("#{r:02x}{g:02x}{b:02x}")
+}
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+pub(crate) struct Summary<'a> {
+    source_sha256: &'a str,
+    pub(crate) texture_slots: IndexMap<String, Value>,
+    visibility: render_visibility::Flags,
+    object_slots: Vec<ObjectSlots>,
+    pub(crate) materials: Vec<String>,
+    pub(crate) transmission_materials: Vec<Option<String>>,
+}
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+struct ObjectSlots {
+    node_index: usize,
+    name: Option<String>,
+    slots: Vec<String>,
+}
+
+pub(super) fn inspect<'a>(
+    description: &[u8],
+    saved_flags: &[u8],
+    source_sha256: &'a str,
+) -> Result<Summary<'a>, &'static str> {
+    let scene: Scene = serde_json::from_slice(description).map_err(|_| "GLB 场景描述无效")?;
+    let flags: Value = serde_json::from_slice(saved_flags).map_err(|_| "物体渲染显隐无效")?;
+    let mut object_slots = Vec::new();
+    for (node_index, node) in scene.nodes.iter().enumerate() {
+        let Some(index) = node.mesh else { continue };
+        let mesh = scene.meshes.get(index).ok_or("GLB 物体引用了无效网格")?;
+        let mut slots = IndexSet::new();
+        for primitive in &mesh.primitives {
+            if let Some(index) = primitive.material {
+                let material = scene.materials.get(index).ok_or("GLB 网格引用了无效材质")?;
+                if let Some(name) = &material.name {
+                    slots.insert(name.clone());
+                }
+            }
+        }
+        object_slots.push(ObjectSlots { node_index, name: node.name.clone(), slots: slots.into_iter().collect() });
+    }
+    let visibility = scene
+        .nodes
+        .into_iter()
+        .filter_map(|node| {
+            let name = node.name.filter(|name| !name.is_empty())?;
+            node.mesh?;
+            let visible = flags.get(&name) != Some(&Value::Bool(false));
+            Some((name, Value::Bool(visible)))
+        })
+        .collect();
+    let visibility = render_visibility::checked(visibility)?;
+    let materials: Vec<_> = scene
+        .materials
+        .iter()
+        .filter(|material| material.extensions.unlit.is_none())
+        .filter_map(|material| material.name.as_deref())
+        .filter(|name| !name.is_empty())
+        .map(str::to_owned)
+        .collect();
+    let transmission_materials: Vec<_> = scene
+        .materials
+        .iter()
+        .filter(|material| material.extensions.transmission.is_some())
+        .map(|material| material.name.clone())
+        .collect();
+    let uv_materials: HashSet<_> = scene
+        .meshes
+        .iter()
+        .flat_map(|mesh| &mesh.primitives)
+        .filter(|primitive| primitive.attributes.uv.is_some())
+        .filter_map(|primitive| primitive.material)
+        .collect();
+    let lit_names: HashSet<_> = materials.iter().map(String::as_str).collect();
+    let texture_slots = scene.materials.iter().enumerate().filter_map(|(index, material)| {
+        let name = material.name.as_ref()?;
+        if !uv_materials.contains(&index) || !lit_names.contains(name.as_str()) {
+            return None;
+        }
+        let pbr = &material.pbr;
+        Some((name.clone(), json!({
+            "base": {
+                "color": color(pbr.base_color_factor.unwrap_or([1.0; 4])),
+                "roughness": pbr.roughness_factor.unwrap_or(1.0),
+                "metallic": pbr.metallic_factor.unwrap_or(1.0),
+            },
+            "textured": pbr.base_color_texture.is_some() || pbr.metallic_roughness_texture.is_some(),
+        })))
+    }).collect();
+    Ok(Summary {
+        source_sha256,
+        texture_slots,
+        visibility,
+        object_slots,
+        materials,
+        transmission_materials,
+    })
+}

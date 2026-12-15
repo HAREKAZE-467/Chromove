@@ -1,0 +1,79 @@
+import {loadPreferences,normalizeSettingsBundle,preferenceDefaults,preferenceKey,saveSettingsBundle} from './paint-preferences.mjs';
+
+const endpoint='/api/desktop-settings';
+export const policyRevisionKey='arachne-settings-revision';
+
+async function request(options){
+  const response=await fetch(endpoint,{...options,signal:AbortSignal.timeout(2000)});
+  const result=await response.json();
+  if(!response.ok)throw Object.assign(Error(result.error||'无法读取本机设置'),{status:response.status});
+  return result;
+}
+const writeProfile=(revision,settings)=>request({method:'POST',headers:{'Content-Type':'application/json'},
+  body:JSON.stringify({revision,settings})});
+
+// The service owns the shared history and autosave policy. Other web preferences
+// are local to the browser. Keep an older desktop profile's tool defaults for migration.
+export async function connectPaintSettings(window,storage){
+  const desktop=!!(window.arachneDesktop||window.webkit?.messageHandlers?.arachne);
+  let profile=null;
+  function bundle(prefs){return {version:2,preferences:prefs};}
+  async function refresh(local){
+    const fetched=await request();
+    if(!profile||fetched.revision>=profile.revision)profile=fetched;
+    const saved=profile.settings?.preferences;
+    if(!saved)return bundle(local);
+    const prefs=desktop?{...saved}:{...local,historyLimit:saved.historyLimit};
+    prefs.autoSave=saved.autoSave??local.autoSave;
+    return bundle(prefs);
+  }
+  async function save(input){
+    const next=normalizeSettingsBundle(input);
+    if(!profile)await refresh(next.preferences);
+    const stored=profile.settings;
+    const prefs=desktop?next.preferences:{...(stored?.preferences??preferenceDefaults),
+      historyLimit:next.preferences.historyLimit,autoSave:next.preferences.autoSave};
+    const before=desktop?null:storage.getItem(preferenceKey);
+    if(!desktop)saveSettingsBundle(storage,next);
+    try{
+      if(JSON.stringify(prefs)!==JSON.stringify(stored?.preferences)){
+        const payload=stored?.version===1?{...stored,preferences:prefs}:bundle(prefs);
+        profile=await writeProfile(profile.revision,payload);
+        try{storage.setItem(policyRevisionKey,String(profile.revision));}catch{}
+      }
+    }catch(error){
+      if(!desktop&&storage.getItem(preferenceKey)===JSON.stringify(next.preferences)){
+        if(before===null)storage.removeItem(preferenceKey);else storage.setItem(preferenceKey,before);
+      }
+      throw error;
+    }
+    if(desktop)try{saveSettingsBundle(storage,next);}catch{}
+    return next;
+  }
+  const local=loadPreferences(storage);
+  let initial=bundle(local),legacyTools=null;
+  try{
+    initial=await refresh(local);
+    const legacyPolicy=storage.getItem('arachne-project-autosave-v1');
+    if(legacyPolicy&&!profile.settings?.preferences.autoSave){
+      try{
+        const base=profile.settings??bundle(desktop?local:preferenceDefaults);
+        const migrated=normalizeSettingsBundle({...base,preferences:{...base.preferences,autoSave:JSON.parse(legacyPolicy)}});
+        profile=await writeProfile(profile.revision,migrated);
+        initial.preferences.autoSave=profile.settings.preferences.autoSave;
+      }catch(error){
+        if(error.status===409)initial=await refresh(local);
+      }
+    }
+    if(desktop&&!profile.settings&&storage.getItem(preferenceKey)!==null){
+      try{profile=await writeProfile(profile.revision,bundle(local));}
+      catch(error){if(error.status===409)initial=await refresh(local);}
+    }
+    if(desktop&&profile.settings?.version===1){
+      const old=profile.settings;
+      legacyTools={brush:storage.getItem('arachne-paint-brush-v1')===null?old.brush:null,
+        display:storage.getItem('arachne-paint-display')===null?old.display:null};
+    }
+  }catch{}
+  return {desktop,initial,legacyTools,refresh,save};
+}

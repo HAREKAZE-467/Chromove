@@ -1,0 +1,9 @@
+{
+  "name": "chromove-desktop",
+  "productName": "Chromove 随形布色",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "main": "main.mjs",
+  "license": "GPL-3.0-only"
+}

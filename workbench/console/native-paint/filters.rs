@@ -1,0 +1,492 @@
+//! Extended box passes shared by Gaussian adjustments and feathered masks.
+
+use crate::composite::{select_blend, straight, NORMAL};
+use crate::drawing_scratch::DrawingScratch;
+use crate::feather_mask::DrawingMask;
+use crate::registration_cache::write_error;
+use crate::transfer::WorkingTransfer;
+use std::slice::{from_raw_parts, from_raw_parts_mut};
+
+struct BoxPass {
+    padding: usize,
+    width: usize,
+    edge: f32,
+    divisor: f64,
+    samples: Vec<f32>,
+    totals: Vec<f64>,
+}
+
+impl BoxPass {
+    fn lines(
+        &mut self,
+        pixels: &mut [f32],
+        start: usize,
+        stride: usize,
+        length: usize,
+        lanes: usize,
+    ) {
+        let rows = length + 2 * self.padding;
+        let samples = &mut self.samples[..rows * lanes];
+        let totals = &mut self.totals[..(rows + 1) * lanes];
+        if stride == lanes {
+            let live_start = self.padding * lanes;
+            let live_end = live_start + length * lanes;
+            samples[live_start..live_end].copy_from_slice(&pixels[start..start + length * lanes]);
+            for row in samples[..live_start].chunks_exact_mut(lanes) {
+                row.copy_from_slice(&pixels[start..start + lanes]);
+            }
+            let last = start + (length - 1) * lanes;
+            for row in samples[live_end..].chunks_exact_mut(lanes) {
+                row.copy_from_slice(&pixels[last..last + lanes]);
+            }
+        } else {
+            for (index, row) in samples.chunks_exact_mut(lanes).enumerate() {
+                let source = start + index.saturating_sub(self.padding).min(length - 1) * stride;
+                row.copy_from_slice(&pixels[source..source + lanes]);
+            }
+        }
+
+        // Preserve the reference's prefix order, including repeated edge
+        // samples. The outer taps round to f32 before joining the f64 sum.
+        totals[..lanes].fill(0.0);
+        if lanes == 1 {
+            let mut total = 0.0;
+            for (&value, out) in samples.iter().zip(&mut totals[1..]) {
+                total += f64::from(value);
+                *out = total;
+            }
+        } else {
+            for (index, row) in samples.chunks_exact(lanes).enumerate() {
+                let (previous, next) = totals.split_at_mut((index + 1) * lanes);
+                let previous = &previous[index * lanes..];
+                for ((out, &total), &value) in next[..lanes].iter_mut().zip(previous).zip(row) {
+                    *out = total + f64::from(value);
+                }
+            }
+        }
+
+        for row in 0..length {
+            let out = start + row * stride;
+            let near = row * lanes;
+            let far = (row + self.width + 1) * lanes;
+            let after_near = &totals[near + lanes..near + 2 * lanes];
+            let after_core = &totals[far..far + lanes];
+            let outer_near = &samples[near..near + lanes];
+            let outer_far = &samples[far..far + lanes];
+            for lane in 0..lanes {
+                let core = after_core[lane] - after_near[lane];
+                let edge = (outer_near[lane] + outer_far[lane]) * self.edge;
+                pixels[out + lane] = ((core + f64::from(edge)) / self.divisor) as f32;
+            }
+        }
+    }
+}
+
+pub(crate) fn gaussian_box(radius: f64) -> (usize, f64) {
+    let variance = radius * radius / 3.0;
+    let half = (((1.0 + 12.0 * variance).sqrt() - 1.0) / 2.0).floor();
+    let inner_variance = half * (half + 1.0) / 3.0;
+    let edge = (2.0 * half + 1.0) * (variance - inner_variance)
+        / (2.0 * ((half + 1.0) * (half + 1.0) - variance));
+    (half as usize, edge.clamp(0.0, 1.0))
+}
+
+#[no_mangle]
+pub extern "C" fn arachne_gaussian_box_v1(radius: f64, edge: &mut f64) -> usize {
+    let (half, weight) = gaussian_box(radius);
+    *edge = weight;
+    half
+}
+
+#[derive(Copy, Clone)]
+struct SharedPixels(*mut f32, usize);
+unsafe impl Send for SharedPixels {}
+unsafe impl Sync for SharedPixels {}
+
+impl BoxPass {
+    fn new(padding: usize, width: usize, edge: f64, scratch_size: usize, strip: usize) -> Self {
+        Self {
+            padding,
+            width,
+            edge: edge as f32,
+            divisor: width as f64 + 2.0 * edge,
+            samples: vec![0.0; scratch_size],
+            totals: vec![0.0; scratch_size + strip],
+        }
+    }
+}
+
+pub(crate) fn blur(pixels: &mut [f32], height: usize, width: usize, channels: usize, half: usize, edge: f64) {
+    let padding = half + 1;
+    let box_width = 2 * half + 1;
+    let row_length = width * channels;
+    let strip = (32 * channels).min(row_length);
+    let scratch_size = ((height + 2 * padding) * strip).max((width + 2 * padding) * channels);
+    let area = height.saturating_mul(width);
+    let bands = (area / (64 * 1024)).min(8);
+    let workers = if bands > 1 {
+        std::thread::available_parallelism().map_or(1, |n| n.get().min(bands))
+    } else {
+        1
+    };
+    if workers <= 1 {
+        let mut pass = BoxPass::new(padding, box_width, edge, scratch_size, strip);
+        for _ in 0..3 {
+            if height > 1 {
+                for start in (0..row_length).step_by(strip) {
+                    pass.lines(pixels, start, row_length, height, strip.min(row_length - start));
+                }
+            }
+            if width > 1 {
+                for row in 0..height {
+                    pass.lines(pixels, row * row_length, channels, width, channels);
+                }
+            }
+        }
+        return;
+    }
+    let strip_count = row_length.div_ceil(strip);
+    let v_workers = workers.min(strip_count);
+    let h_workers = workers.min(height);
+    for _ in 0..3 {
+        if height > 1 {
+            if v_workers <= 1 {
+                let mut pass = BoxPass::new(padding, box_width, edge, scratch_size, strip);
+                for start in (0..row_length).step_by(strip) {
+                    pass.lines(pixels, start, row_length, height, strip.min(row_length - start));
+                }
+            } else {
+                let strips_per = strip_count.div_ceil(v_workers);
+                let shared = SharedPixels(pixels.as_mut_ptr(), pixels.len());
+                std::thread::scope(|scope| {
+                    for worker in 0..v_workers {
+                        let first_strip = worker * strips_per;
+                        let last_strip = (first_strip + strips_per).min(strip_count);
+                        if first_strip >= last_strip {
+                            continue;
+                        }
+                        scope.spawn(move || {
+                            let shared = shared;
+                            let mut pass = BoxPass::new(padding, box_width, edge, (height + 2 * padding) * strip, strip);
+                            // SAFETY: Each worker operates strictly on disjoint column offsets
+                            // [first_strip * strip .. last_strip * strip) within every row.
+                            let buf = unsafe { std::slice::from_raw_parts_mut(shared.0, shared.1) };
+                            for s in first_strip..last_strip {
+                                let start = s * strip;
+                                pass.lines(buf, start, row_length, height, strip.min(row_length - start));
+                            }
+                        });
+                    }
+                });
+            }
+        }
+        if width > 1 {
+            if h_workers <= 1 {
+                let mut pass = BoxPass::new(padding, box_width, edge, (width + 2 * padding) * channels, channels);
+                for row in 0..height {
+                    pass.lines(pixels, row * row_length, channels, width, channels);
+                }
+            } else {
+                let rows_per = height.div_ceil(h_workers);
+                std::thread::scope(|scope| {
+                    for band in pixels.chunks_mut(rows_per * row_length) {
+                        let band_rows = band.len() / row_length;
+                        scope.spawn(move || {
+                            let mut pass = BoxPass::new(padding, box_width, edge, (width + 2 * padding) * channels, channels);
+                            for row in 0..band_rows {
+                                pass.lines(band, row * row_length, channels, width, channels);
+                            }
+                        });
+                    }
+                });
+            }
+        }
+    }
+}
+
+/// Blur in place using three vertical/horizontal extended box passes.
+///
+/// # Safety
+/// The pointer is aligned and writable for height * width * channels floats.
+/// Dimensions are positive and all padded scratch sizes fit in memory.
+#[no_mangle]
+pub unsafe extern "C" fn arachne_gaussian_blur_v1(
+    pixels: *mut f32,
+    height: usize,
+    width: usize,
+    channels: usize,
+    half: usize,
+    edge: f64,
+) {
+    let pixels = unsafe { std::slice::from_raw_parts_mut(pixels, height * width * channels) };
+    blur(pixels, height, width, channels, half, edge);
+}
+
+#[repr(C)]
+pub struct SpatialOptions {
+    pub(crate) opacity: f32,
+    pub(crate) amount: f32,
+    pub(crate) threshold: f32,
+    pub(crate) mode: u8,
+    pub(crate) clipped: bool,
+    pub(crate) sharpen: bool,
+}
+
+fn mix(back: &mut [f32; 4], filtered: [f32; 4], opacity: f32) {
+    for (target, sample) in back.iter_mut().zip(filtered) {
+        *target += (sample - *target) * opacity;
+    }
+}
+
+fn process_rows<'a>(
+    rows: impl Iterator<Item = (&'a mut [[f32; 4]], &'a [[f32; 4]])>,
+    width: usize,
+    mask: Option<&[f32]>,
+    options: &SpatialOptions,
+    mut filter: impl FnMut(&[f32; 4], &[f32; 4]) -> [f32; 4],
+) {
+    if let Some(weights) = mask {
+        for ((original, blurred), weights) in rows.zip(weights.chunks_exact(width)) {
+            for ((back, low), &weight) in original.iter_mut().zip(blurred).zip(weights) {
+                if weight != 0.0 {
+                    let value = filter(back, low);
+                    mix(back, value, options.opacity * weight);
+                }
+            }
+        }
+    } else {
+        for (original, blurred) in rows {
+            for (back, low) in original.iter_mut().zip(blurred) {
+                let value = filter(back, low);
+                mix(back, value, options.opacity);
+            }
+        }
+    }
+}
+
+fn composite_spatial_rows(
+    target: &mut [[f32; 4]], row_width: usize, left: usize, width: usize,
+    blurred: &[[f32; 4]], mask: Option<&[f32]>, options: &SpatialOptions,
+    transfer: Option<&WorkingTransfer>,
+) {
+    let rows = target.chunks_exact_mut(row_width)
+        .map(|row| &mut row[left..left + width]).zip(blurred.chunks_exact(width));
+    let blend = select_blend(options.mode);
+    if let Some(transfer) = transfer {
+        let mut prior = None;
+        process_rows(rows, width, mask, options, |back, low| {
+            let base = straight(back);
+            let smooth = if low[3] > 0.0 { straight(low) } else { base };
+            let key = [base, smooth].map(|color| color.map(f32::to_bits));
+            let color = match prior {
+                Some((last, color)) if last == key => color,
+                _ => {
+                    let [signal, smooth] = if transfer.active {
+                        [base, smooth].map(|rgb| transfer.encode(rgb))
+                    } else {
+                        [base, smooth]
+                    };
+                    let detail: [f32; 3] = std::array::from_fn(|i| signal[i] - smooth[i]);
+                    let active = options.threshold == 0.0 ||
+                        detail.iter().any(|value| value.abs() >= options.threshold);
+                    let sharpened = std::array::from_fn(|i| {
+                        let delta = if active { detail[i] * options.amount } else { 0.0 };
+                        (signal[i] + delta).clamp(0.0, 1.0)
+                    });
+                    let color = if transfer.active { transfer.decode(sharpened) } else { sharpened };
+                    let color = if options.mode == NORMAL { color } else { blend(base, color) };
+                    prior = Some((key, color));
+                    color
+                }
+            };
+            let a = back[3];
+            [color[0] * a, color[1] * a, color[2] * a, a]
+        });
+    } else if options.clipped || options.mode != NORMAL {
+        process_rows(rows, width, mask, options, |back, low| {
+            let base = straight(back);
+            let mut color = if low[3] > 0.0 { straight(low) } else { base };
+            let a = back[3];
+            if options.mode != NORMAL {
+                let mixed = blend(base,color);
+                for (channel, mixed) in color.iter_mut().zip(mixed) {
+                    *channel += a * (mixed - *channel);
+                }
+            }
+            let alpha = if options.clipped { a } else { low[3] };
+            [color[0] * alpha, color[1] * alpha, color[2] * alpha, alpha]
+        });
+    } else {
+        process_rows(rows, width, mask, options, |_, low| *low);
+    }
+}
+
+#[repr(C)]
+pub struct SpatialRegion {
+    top: usize,
+    left: usize,
+    width: usize,
+    height: usize,
+    half: usize,
+    edge: f64,
+}
+
+/// Determine the occupied rectangle and the blur's sampling margin.
+/// # Safety
+/// Canvas contains width * height readable RGBA pixels. Output is independent.
+#[no_mangle]
+pub unsafe extern "C" fn arachne_plan_spatial_filter_v2(
+    canvas: *const [f32; 4], width: usize, height: usize,
+    radius: f64, options: &SpatialOptions, region: &mut SpatialRegion,
+) -> bool {
+    let canvas = unsafe { from_raw_parts(canvas, width * height) };
+    let Some(planned) = plan_spatial_filter(canvas, width, radius, options) else { return false };
+    *region = planned;
+    true
+}
+
+pub(crate) fn plan_spatial_filter(
+    canvas: &[[f32; 4]], width: usize, radius: f64, options: &SpatialOptions,
+) -> Option<SpatialRegion> {
+    let height = canvas.len() / width;
+    let radius = radius * width as f64 / 4096.0;
+    if radius <= 0.0 || options.sharpen && (options.amount == 0.0 || options.threshold == 1.0) {
+        return None;
+    }
+    let rows = canvas.chunks_exact(width).map(|row| &row.as_flattened()[3..]);
+    let [top, bottom, left, right] = alpha_bounds_from_rows(rows, width, height, 4);
+    if bottom == 0 {
+        return None;
+    }
+    let (half, edge) = gaussian_box(radius);
+    let padding = 3 * (half + 1);
+    let top = top.saturating_sub(padding);
+    let left = left.saturating_sub(padding);
+    Some(SpatialRegion {
+        top, left, width: (right + padding).min(width) - left,
+        height: (bottom + padding).min(height) - top, half, edge,
+    })
+}
+
+/// Copy, blur and composite the region onto the original drawing.
+/// # Safety
+/// Region was obtained for this canvas, canvas rows are width RGBA pixels
+/// each, and mask data is valid for and disjoint from the full canvas.
+/// Options comes from the same validated adjustment. Space is readable for
+/// space_length bytes. Error holds capacity bytes.
+#[no_mangle]
+pub unsafe extern "C" fn arachne_apply_spatial_filter_v4(
+    canvas: *mut [f32; 4], width: usize, region: &SpatialRegion,
+    options: &SpatialOptions, space: *const u8, space_length: usize,
+    mask: Option<&DrawingMask>, error: *mut u8, capacity: usize,
+) -> usize {
+    let Ok(space) = std::str::from_utf8(unsafe { from_raw_parts(space, space_length) }) else {
+        return write_error(Err("invalid working color space".into()), error, capacity);
+    };
+    let count = (region.top + region.height) * width;
+    let canvas = unsafe { from_raw_parts_mut(canvas, count) };
+    let result = apply_spatial_filter(canvas, width, region, options, space, mask);
+    write_error(result.map_err(Into::into), error, capacity)
+}
+
+pub(crate) fn apply_spatial_filter(
+    canvas: &mut [[f32; 4]], width: usize, region: &SpatialRegion, options: &SpatialOptions,
+    space: &str, mask: Option<&DrawingMask>,
+) -> std::io::Result<()> {
+    let transfer = options.sharpen.then(|| WorkingTransfer::new(space));
+    let SpatialRegion { top, left, width: crop_width, height, half, edge } = *region;
+    let canvas = &mut canvas[top * width..(top + height) * width];
+    let mut backing = DrawingScratch::new(crop_width * height, true)?;
+    let scratch = backing.pixels();
+    for (original, row) in canvas.chunks_exact(width).zip(scratch.chunks_exact_mut(crop_width)) {
+        row.copy_from_slice(&original[left..left + crop_width]);
+    }
+    blur(scratch.as_flattened_mut(), height, crop_width, 4, half, edge);
+    let Some(mask) = mask else {
+        composite_spatial_rows(canvas, width, left, crop_width, scratch, None, options, transfer.as_ref());
+        return Ok(());
+    };
+    let mut weights = Vec::new();
+    let strip = 32;
+    let mut ids = Vec::with_capacity(crop_width * strip.min(height));
+    for (tile, (target, blurred)) in canvas.chunks_mut(width * strip)
+        .zip(scratch.chunks(crop_width * strip)).enumerate()
+    {
+        ids.clear();
+        let start = top + tile * strip;
+        for y in start..start + target.len() / width {
+            let first = (y * width + left) as isize;
+            ids.extend(first..first + crop_width as isize);
+        }
+        let coverage = unsafe { mask.weights(&ids, &mut weights) };
+        composite_spatial_rows(target, width, left, crop_width, blurred, Some(coverage), options, transfer.as_ref());
+    }
+    Ok(())
+}
+
+fn include_row<T: PartialOrd + Default + Copy>(
+    row: &[T],
+    stride: usize,
+    y: usize,
+    bounds: &mut [usize; 4],
+    threshold: T,
+) {
+    let mut samples = row.iter().step_by(stride);
+    if let Some(left) = samples.clone().position(|&value| value > threshold) {
+        let right = samples.rposition(|&value| value > threshold).unwrap() + 1;
+        bounds[0] = bounds[0].min(y);
+        bounds[1] = y + 1;
+        bounds[2] = bounds[2].min(left);
+        bounds[3] = bounds[3].max(right);
+    }
+}
+
+pub(crate) fn alpha_bounds_from_rows<'a, T: PartialOrd + Default + Copy + 'a>(
+    rows: impl Iterator<Item = &'a [T]>,
+    width: usize,
+    height: usize,
+    pixel_stride: usize,
+) -> [usize; 4] {
+    alpha_bounds_over(rows, width, height, pixel_stride, T::default())
+}
+
+pub(crate) fn alpha_bounds_over<'a, T: PartialOrd + Default + Copy + 'a>(
+    rows: impl Iterator<Item = &'a [T]>, width: usize, height: usize, pixel_stride: usize,
+    threshold: T,
+) -> [usize; 4] {
+    let mut bounds = [height, 0, width, 0];
+    for (y, row) in rows.enumerate() {
+        include_row(row, pixel_stride, y, &mut bounds, threshold);
+    }
+    bounds
+}
+
+/// Find the occupied rectangle in a normalized document-alpha plane.
+///
+/// # Safety
+/// Each of height input rows contains width alpha values separated by a
+/// stride of 1 or 4 elements. The row and pixel strides are in elements.
+/// The independent output is writable for four usize values.
+#[no_mangle]
+pub unsafe extern "C" fn arachne_alpha_bounds_v1(
+    alpha: *const std::ffi::c_void,
+    height: usize,
+    width: usize,
+    row_stride: usize,
+    pixel_stride: usize,
+    is_byte: bool,
+    output: *mut [usize; 4],
+) {
+    use std::slice::from_raw_parts;
+    let length = (width - 1) * pixel_stride + 1;
+    let bounds = if is_byte {
+        let alpha = alpha.cast::<u8>();
+        let rows = (0..height).map(|y| unsafe { from_raw_parts(alpha.add(y * row_stride), length) });
+        alpha_bounds_from_rows(rows, width, height, pixel_stride)
+    } else {
+        let alpha = alpha.cast::<f32>();
+        let rows = (0..height).map(|y| unsafe { from_raw_parts(alpha.add(y * row_stride), length) });
+        alpha_bounds_from_rows(rows, width, height, pixel_stride)
+    };
+    unsafe { *output = bounds; }
+}

@@ -1,0 +1,437 @@
+import assert from 'node:assert/strict';
+import {createHash,randomBytes} from 'node:crypto';
+import {spawnSync} from 'node:child_process';
+import fs from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
+import test from 'node:test';
+import {gzipSync,gunzipSync} from 'node:zlib';
+import {appendProjectHistory,commitProjectRevision,listProjectHistory,moveProjectHistory,restoreProjectHistory,storedProjectHistory,pruneHistorySnapshots} from '../project-history-store.mjs';
+import {saveProjectTransaction} from '../project-transaction.mjs';
+import {workspaceRoot} from '../workspace-paths.mjs';
+
+function project(revision,opacity=1){
+  return {id:'work',name:'历史工程',revision,source:{format:'glb'},paint:{layers:[{id:'fill',kind:'fill',opacity}]}};
+}
+function testFolder(t){
+  const folder=fs.mkdtempSync(path.join(os.tmpdir(),'阿拉克涅 历史-'));
+  t.after(()=>fs.rmSync(folder,{recursive:true,force:true}));
+  return folder;
+}
+
+test('the store persists edit, undo and redo revisions and preserves brush receipts',t=>{
+  const data=testFolder(t),entry=new URL('../store.mjs',import.meta.url).href;
+  const run=spawnSync(process.execPath,['--input-type=module','-e',`
+    import assert from 'node:assert/strict';
+    import fs from 'node:fs';
+    import path from 'node:path';
+    import {atomic,commit,commitCurrent,projectDir,read,travel} from ${JSON.stringify(entry)};
+    const id='work',folder=projectDir(id),file=path.join(folder,'project.json');
+    const source=path.join(${JSON.stringify(workspaceRoot)},'examples','原稿.glb');
+    atomic(file,{id,name:'原稿\\ud83d',revision:0,schemaVersion:1,canvas:{width:256,height:256},
+      layers:[],assets:{},fonts:{},source:{format:'glb',reviewSource:source}});
+    const receipt=[{id:'stroke-1'}];
+    const before=read(id);
+    const clear=commit(id,0,doc=>({...doc,name:'第一笔',strokeSaveReceipts:receipt}),'绘制');
+    assert.equal(clear.revision,1);
+    assert.throws(()=>commitCurrent(before,0,doc=>({...doc,name:'过期写入'}),'绘制'),
+      {status:409,currentRevision:1});
+    assert.deepEqual(read(id),clear);
+    const undo=travel(id,1,'undo');
+    assert.equal(undo.revision,2);
+    assert.equal(undo.name,'原稿\\ud83d');
+    assert.deepEqual(undo.strokeSaveReceipts,receipt);
+    const redo=travel(id,2,'redo');
+    assert.equal(redo.revision,3);
+    assert.equal(redo.name,'第一笔');
+    assert.deepEqual(read(id),redo);
+    const disk=JSON.parse(fs.readFileSync(file,'utf8'));
+    assert.equal(disk.source.reviewSource,'arachne-package:/examples/原稿.glb');
+    const log=path.join(folder,'operations.jsonl');
+    const entries=fs.readFileSync(log,'utf8').trim().split('\\n').map(JSON.parse);
+    assert.deepEqual(entries.map(({revision,summary})=>[revision,summary]),[[1,'绘制'],[2,'undo'],[3,'redo']]);
+    const snapshots=path.join(folder,'history-snapshots');
+    const orphan=path.join(snapshots,'a'.repeat(64)+'.json.gz');
+    fs.writeFileSync(orphan,'abandoned snapshot');
+    fs.unlinkSync(log);fs.mkdirSync(log);
+    assert.equal(commit(id,3,doc=>({...doc,name:'改稿'}),'重命名').revision,4);
+    assert.equal(read(id).name,'改稿');
+    assert.equal(fs.existsSync(orphan),false);
+    const undoEdit=travel(id,4,'undo');
+    const redoIndex=JSON.parse(fs.readFileSync(path.join(folder,'history.json'),'utf8')).snapshots.redo;
+    assert.equal(redoIndex.length,1);
+    const abandoned=path.join(snapshots,redoIndex[0].hash+'.json.gz');
+    assert.ok(fs.existsSync(abandoned));
+    const blocked=path.join(snapshots,'f'.repeat(64)+'.json.gz');
+    fs.mkdirSync(blocked);
+    const branch=commit(id,undoEdit.revision,doc=>({...doc,name:'另一个改稿'}),'重命名');
+    assert.equal(branch.revision,6);
+    assert.equal(read(id).name,'另一个改稿');
+    assert.equal(fs.existsSync(abandoned),false);
+  `],{encoding:'utf8',env:{...process.env,ARACHNE_DATA_DIR:data,ARACHNE_ALLOW_EXTERNAL_DATA:'1'}});
+  assert.equal(run.status,0,run.stderr);
+  assert.match(run.stderr,/工程已保存，无法写入操作日志/);
+  assert.match(run.stderr,/无法清理已移出撤销历史的快照/);
+});
+test('a paint draft survives reopening and undo without publishing the formal project',t=>{
+  const data=testFolder(t),entry=new URL('../store.mjs',import.meta.url).href;
+  const run=spawnSync(process.execPath,['--input-type=module','-e',`
+    import assert from 'node:assert/strict';
+    import fs from 'node:fs';
+    import path from 'node:path';
+    import {atomic,commit,projectDir,read,readProjectCheckpoint,saveProjectCheckpoint,travel,currentProjectHead,projectHistory} from ${JSON.stringify(entry)};
+    const id='paint',folder=projectDir(id),file=path.join(folder,'project.json'),draft=path.join(folder,'project-draft.json');
+    const reviewSource=path.join(${JSON.stringify(workspaceRoot)},'examples','原稿.glb');
+    atomic(file,{id,name:'正式工程',revision:0,schemaVersion:1,workflowType:'pbr_paint',canvas:{width:256,height:256},
+      layers:[],assets:{},fonts:{},source:{format:'glb',reviewSource},paint:{layers:[]}});
+    fs.writeFileSync(file,fs.readFileSync(file,'utf8').replace('"revision": 0','"revision": 0.0'));
+    const formal=fs.readFileSync(file),baseline=readProjectCheckpoint(id);
+    assert.deepEqual(baseline,{revision:0,savedAt:fs.statSync(file).mtime.toISOString()});
+    const edited=commit(id,0,doc=>({...doc,name:'待保存修改'}),'编辑');
+    assert.equal(edited.revision,1);
+    assert.equal(read(id).name,'待保存修改');
+    assert.deepEqual(readProjectCheckpoint(id),baseline);
+    const undone=travel(id,1,'undo');
+    assert.equal(undone.name,'正式工程');
+    const redone=travel(id,2,'redo');
+    assert.equal(redone.name,'待保存修改');
+    assert.deepEqual(fs.readFileSync(file),formal);
+    const originalDraft=fs.readFileSync(draft);
+    assert.throws(()=>saveProjectCheckpoint(id,2),{status:409,currentRevision:3});
+    assert.deepEqual(fs.readFileSync(draft),originalDraft);
+    assert.deepEqual(fs.readFileSync(file),formal);
+    fs.writeFileSync(draft,'{"id":');
+    assert.throws(()=>saveProjectCheckpoint(id,3),{status:422});
+    assert.equal(fs.readFileSync(draft,'utf8'),'{"id":');
+    assert.deepEqual(fs.readFileSync(file),formal);
+    fs.writeFileSync(draft,originalDraft);
+    const published=saveProjectCheckpoint(id,redone.revision);
+    assert.equal(published.revision,3);
+    assert.deepEqual(readProjectCheckpoint(id),published);
+    assert.equal(read(id).name,'待保存修改');
+    assert.equal(fs.existsSync(draft),false);
+    assert.deepEqual(JSON.parse(fs.readFileSync(file)),{
+      ...JSON.parse(originalDraft),updated:published.savedAt,
+      source:{format:'glb',reviewSource:'arachne-package:/examples/原稿.glb'}
+    });
+    assert.equal(saveProjectCheckpoint(id,3).revision,3);
+    assert.deepEqual(currentProjectHead(id),{value:3,paint:true});
+    assert.equal(projectHistory(id).undoCount,1);
+    assert.throws(()=>travel(id,null,'undo',1,true),{status:409,currentRevision:3});
+    assert.throws(()=>travel(id,2,'undo',1,true),{status:409,currentRevision:3});
+    assert.deepEqual(travel(id,3,'undo',1,true),{previousRevision:3,revision:4});
+    assert.deepEqual(currentProjectHead(id),{value:4,paint:true});
+    assert.equal(projectHistory(id).redoCount,1);
+    assert.equal(read(id).name,'正式工程');
+    assert.deepEqual(travel(id,4,'redo',1,true),{previousRevision:4,revision:5});
+    assert.equal(read(id).name,'待保存修改');
+    assert.deepEqual(travel(id,5,'redo',1,true),{previousRevision:5,revision:5});
+  `],{encoding:'utf8',env:{...process.env,ARACHNE_DATA_DIR:data,ARACHNE_ALLOW_EXTERNAL_DATA:'1'}});
+  assert.equal(run.status,0,run.stderr);
+});
+test('preview shares one unchanged project and reloads same-revision replacements and drafts',t=>{
+  const data=testFolder(t),entry=new URL('../store.mjs',import.meta.url).href;
+  const run=spawnSync(process.execPath,['--input-type=module','-e',`
+    import assert from 'node:assert/strict';
+    import fs from 'node:fs';
+    import path from 'node:path';
+    import {atomic,commit,projectDir,read,readPreviewProject,saveProjectCheckpoint,travel} from ${JSON.stringify(entry)};
+    const id='ink',folder=projectDir(id),file=path.join(folder,'project.json'),draft=path.join(folder,'project-draft.json');
+    const base={id,name:'初稿',revision:0,schemaVersion:1,workflowType:'pbr_paint',
+      canvas:{width:256,height:256},layers:[],assets:{},fonts:{},source:{},paint:{layers:[]}};
+    atomic(file,base);
+    const first=readPreviewProject(id);
+    assert.equal(readPreviewProject(id),first);
+    assert.notEqual(read(id),first.document);
+    atomic(file,{...base,name:'改稿'});
+    const replaced=readPreviewProject(id);
+    assert.equal(replaced.document.revision,first.document.revision);
+    assert.notEqual(replaced.version,first.version);
+    assert.equal(replaced.document.name,'改稿');
+    const edit=commit(id,0,doc=>({...doc,name:'继续绘制'}),'绘制');
+    const pending=readPreviewProject(id);
+    assert.deepEqual(pending.document,edit);
+    assert.notEqual(pending.version,replaced.version);
+    assert.equal(readPreviewProject(id),pending);
+    const undone=travel(id,edit.revision,'undo');
+    const undoDraft=readPreviewProject(id);
+    assert.deepEqual(undoDraft.document,undone);
+    saveProjectCheckpoint(id,undone.revision);
+    const formal=readPreviewProject(id);
+    assert.equal(fs.existsSync(draft),false);
+    assert.equal(formal.document.revision,undone.revision);
+    assert.notEqual(formal.version,undoDraft.version);
+    fs.writeFileSync(draft,'{"id":');
+    assert.throws(()=>readPreviewProject(id),{code:'EINVALIDPROJECT'});
+    fs.unlinkSync(draft);
+    assert.notEqual(readPreviewProject(id),formal);
+    fs.unlinkSync(file);
+    assert.throws(()=>readPreviewProject(id),{code:'ENOENT'});
+  `],{encoding:'utf8',env:{...process.env,ARACHNE_DATA_DIR:data,ARACHNE_ALLOW_EXTERNAL_DATA:'1'}});
+  assert.equal(run.status,0,run.stderr);
+});
+function publish(folder,doc,index){
+  saveProjectTransaction(folder,doc,storedProjectHistory(index));
+  pruneHistorySnapshots(folder,index);
+}
+
+test('native revision save reads the persisted predecessor and rejects an outdated revision before changing history',t=>{
+  const folder=testFolder(t),file=path.join(folder,'project.json');
+  const before={...project(3),schemaVersion:1,canvas:{width:4096,height:4096},layers:[],assets:{},fonts:{}};
+  before.paint.base={roughness:.25};
+  before.paint.imageDocuments={sign:{name:'招牌',width:4096,height:4096,layers:[
+    {id:'pixel',kind:'pixel',name:'草图\ud83d',opacity:1}
+  ]}};
+  const legacy=JSON.stringify(before,null,2)
+    .replace('"revision": 3','"revision": 3.0')
+    .replace('"opacity": 1','"opacity": 1.0')
+    .replace('"id": "pixel"',String.raw`"id": "pix\u0065l"`)
+    .replace('草图',String.raw`\u8349\u56fe`);
+  fs.writeFileSync(file,legacy);
+  const after=structuredClone(before);
+  after.paint.base.roughness=.5;
+  const time='2026-11-30T00:00:00.000Z';
+  assert.equal(commitProjectRevision(folder,3,after,time,{summary:'修改粗糙度'}).revision,4);
+  assert.equal(listProjectHistory(folder,{...after,revision:4}).undo[0].label,'底层材质');
+  const snapshot=restoreProjectHistory(folder,{...after,revision:4},'undo').restored;
+  assert.deepEqual(snapshot.paint,before.paint);
+  const committed=fs.readFileSync(file),index=fs.readFileSync(path.join(folder,'history.json'));
+  assert.throws(()=>commitProjectRevision(folder,3,before,time,{summary:'过期命令'}),{status:409,currentRevision:4});
+  assert.deepEqual(fs.readFileSync(file),committed);
+  assert.deepEqual(fs.readFileSync(path.join(folder,'history.json')),index);
+});
+
+test('native travel retains project color space, legacy editability and linear data across a persisted undo',t=>{
+  const folder=testFolder(t),file=path.join(folder,'project.json');
+  const now='2026-11-30T00:00:00.000Z';
+  const version={...project(0),schemaVersion:1,canvas:{width:4096,height:4096},layers:[],assets:{},fonts:{}};
+  const sourcePath=path.join(workspaceRoot,'examples','模型.glb');
+  version.source={format:'glb',reviewSource:sourcePath};
+  version.paint={...version.paint,workingColorSpace:'srgb',imageDocuments:{
+    art:{name:'标记\ud83d',colorSpace:'srgb',layers:[]},
+    retouched:{name:'保留原合成',colorSpace:'display-p3',compositionColorSpace:'adobe-rgb',layers:[]},
+    mask:{name:'遮罩',colorSpace:'linear',layers:[]}
+  }};
+  const edited=structuredClone(version);
+  edited.revision=1;
+  edited.paint.workingColorSpace='display-p3';
+  publish(folder,edited,appendProjectHistory(folder,version,edited));
+  assert.throws(()=>moveProjectHistory(folder,'work',0,'undo',1,now),{status:409,currentRevision:1});
+  const {restored}=moveProjectHistory(folder,'work',1,'undo',1,now);
+  assert.equal(restored.revision,2);
+  assert.equal(restored.source.reviewSource,sourcePath);
+  assert.equal(restored.paint.workingColorSpace,'display-p3');
+  assert.deepEqual(restored.paint.imageDocuments.art,{...version.paint.imageDocuments.art,
+    colorSpace:'display-p3',compositionColorSpace:'srgb'});
+  assert.deepEqual(restored.paint.imageDocuments.retouched,version.paint.imageDocuments.retouched);
+  assert.deepEqual(restored.paint.imageDocuments.mask,version.paint.imageDocuments.mask);
+  const stored=JSON.parse(fs.readFileSync(file));
+  assert.equal(stored.source.reviewSource,'arachne-package:/examples/模型.glb');
+  assert.deepEqual(stored.paint,restored.paint);
+  const noUndo=moveProjectHistory(folder,'work',2,'undo',1,'2026-12-01T00:00:00.000Z');
+  assert.deepEqual(noUndo.restored,restored);
+  assert.equal(JSON.parse(fs.readFileSync(file)).updated,now);
+  assert.equal(moveProjectHistory(folder,'work',2,'redo',1,now).restored.revision,3);
+});
+
+function opacityHistory(revision,undoCount,redoCount){
+  const entries=count=>Array.from({length:count},(_,i)=>({steps:i+1,label:'图层属性或顺序',detail:''}));
+  return {revision,undoCount,redoCount,undo:entries(undoCount),redo:entries(redoCount)};
+}
+
+test('custom retention supports more than fifty steps and permanently trims undo, redo and snapshots',t=>{
+  const folder=testFolder(t),time='2026-12-05T00:00:00.000Z';
+  const base={...project(0),schemaVersion:1,canvas:{width:256,height:256},layers:[],assets:{},fonts:{}};
+  fs.writeFileSync(path.join(folder,'project.json'),JSON.stringify(base));
+  let current=base;
+  for(let revision=0;revision<53;revision++){
+    const next={...current,name:String(revision+1)};
+    const saved=commitProjectRevision(folder,revision,next,time,{summary:'改名'},false,52);
+    current={...next,revision:saved.revision};
+  }
+  assert.equal(listProjectHistory(folder,current,52).undoCount,52);
+  current=moveProjectHistory(folder,'work',53,'undo',51,time,52).restored;
+  assert.equal(current.name,'2');
+  const shrunk=listProjectHistory(folder,current,5);
+  assert.deepEqual([shrunk.undoCount,shrunk.redoCount],[1,4]);
+  assert.equal(fs.readdirSync(path.join(folder,'history-snapshots')).length,5);
+  assert.deepEqual(listProjectHistory(folder,current,1000),shrunk);
+  current=moveProjectHistory(folder,'work',current.revision,'redo',4,time,5).restored;
+  assert.equal(current.name,'6');
+  current=moveProjectHistory(folder,'work',current.revision,'undo',5,time,5).restored;
+  assert.equal(current.name,'1');
+});
+
+test('a full thousand-step index supports undo and redo across the entire range',t=>{
+  const folder=testFolder(t),time='2026-12-06T00:00:00.000Z';
+  const before={...project(0),schemaVersion:1,canvas:{width:256,height:256},layers:[],assets:{},fonts:{}};
+  const after={...before,...project(1,.5)};
+  const index=appendProjectHistory(folder,before,after);
+  // Repeated states share snapshots on disk but each operation occupies one step.
+  index.undo=Array(1000).fill(index.undo[0]);
+  publish(folder,after,index);
+  assert.equal(listProjectHistory(folder,after,1000).undo.length,1000);
+  const undone=moveProjectHistory(folder,'work',1,'undo',1000,time,1000).restored;
+  assert.deepEqual(undone.paint,before.paint);
+  assert.equal(listProjectHistory(folder,undone,1000).redoCount,1000);
+  const redone=moveProjectHistory(folder,'work',undone.revision,'redo',1000,time,1000).restored;
+  assert.deepEqual(redone.paint,after.paint);
+});
+
+test('legacy undo/redo history migrates and multi-step travel retains labels and current source',t=>{
+  const folder=testFolder(t),current=project(4,.4);
+  const legacy={undo:[project(0),project(1,.9),project(2,.75)],redo:[project(5,.5)]};
+  fs.writeFileSync(path.join(folder,'history.json'),JSON.stringify(legacy,null,2));
+  assert.deepEqual(listProjectHistory(folder,current),opacityHistory(4,3,1));
+  assert.deepEqual(listProjectHistory(folder,{revision:4},50,()=>current),opacityHistory(4,3,1));
+  const expected=project(1,.9);
+  delete expected.revision;
+  const undo=restoreProjectHistory(folder,current,'undo',2);
+  assert.deepEqual(undo.restored,expected);
+  publish(folder,undo.restored,undo.index);
+  assert.deepEqual(listProjectHistory(folder,undo.restored),opacityHistory(undefined,1,3));
+  const reopened={...undo.restored,source:{format:'glb',cacheRun:'moved source'}};
+  const redo=restoreProjectHistory(folder,reopened,'redo',2);
+  assert.equal(redo.restored.paint.layers[0].opacity,.4);
+  assert.deepEqual(redo.restored.source,reopened.source);
+  publish(folder,redo.restored,redo.index);
+  const originalChange={...project(6,.66),source:reopened.source};
+  const newBranch=appendProjectHistory(folder,redo.restored,originalChange);
+  publish(folder,originalChange,newBranch);
+  assert.equal(listProjectHistory(folder,originalChange).redoCount,0);
+  assert.equal(restoreProjectHistory(folder,originalChange,'redo'),null);
+  assert.equal(restoreProjectHistory(folder,originalChange,'undo').restored.paint.layers[0].opacity,.4);
+});
+
+test('only the new snapshot and compact history index are written; expired snapshots are pruned',t=>{
+  const folder=testFolder(t),snapshotFolder=path.join(folder,'history-snapshots');
+  const payload='geometry test value\n'.repeat(5000);
+  let current={...project(0),payload};
+  for(let revision=1;revision<=52;revision++){
+    const next={...project(revision,1-revision/100),payload};
+    const index=appendProjectHistory(folder,current,next);
+    publish(folder,next,index);
+    current=next;
+  }
+  assert.equal(listProjectHistory(folder,current).undoCount,50);
+  assert.equal(fs.readdirSync(snapshotFolder).length,50);
+  assert.ok(fs.statSync(path.join(folder,'history.json')).size<10_000);
+  assert.equal(restoreProjectHistory(folder,current,'undo',50).restored.paint.layers[0].opacity,.98);
+  assert.equal(restoreProjectHistory(folder,current,'undo',50).restored.payload,payload);
+});
+
+test('an unreadable snapshot does not modify the saved project or other undo entries',t=>{
+  const folder=testFolder(t),before=project(0),after=project(1,.8);
+  const index=appendProjectHistory(folder,before,after);
+  publish(folder,after,index);
+  const stored=JSON.parse(fs.readFileSync(path.join(folder,'history.json'),'utf8'));
+  assert.deepEqual(stored.undo,[]);
+  assert.deepEqual(stored.redo,[]);
+  fs.writeFileSync(path.join(folder,'history-snapshots',index.undo[0].hash+'.json.gz'),'corrupted');
+  assert.throws(()=>restoreProjectHistory(folder,after,'undo'),{code:'EINVALIDHISTORY',status:422});
+  assert.deepEqual(JSON.parse(fs.readFileSync(path.join(folder,'project.json'),'utf8')),after);
+  const later=project(2,.5),updated=appendProjectHistory(folder,after,later);
+  publish(folder,later,updated);
+  assert.equal(restoreProjectHistory(folder,later,'undo').restored.paint.layers[0].opacity,.8);
+});
+
+test('history can read older gzip snapshots and respects inline saves from a downgraded app',t=>{
+  const folder=testFolder(t),historyFile=path.join(folder,'history.json');
+  const snapshots=path.join(folder,'history-snapshots');
+  const before=project(0),current=project(1,.8);
+  const {revision,...content}=before;
+  const json=Buffer.from(JSON.stringify(content));
+  const hash=createHash('sha256').update(json).digest('hex');
+  fs.mkdirSync(snapshots);
+  fs.writeFileSync(path.join(snapshots,hash+'.json.gz'),gzipSync(json,{level:1}));
+  const prior=storedProjectHistory({undo:[{hash,label:'旧版快照',detail:''}],redo:[]});
+  fs.writeFileSync(historyFile,JSON.stringify(prior));
+  const undo=restoreProjectHistory(folder,current,'undo');
+  assert.deepEqual(undo.restored,content);
+  const nextHash=undo.index.redo[0].hash;
+  const nextBytes=gunzipSync(fs.readFileSync(path.join(snapshots,nextHash+'.json.gz')));
+  assert.equal(createHash('sha256').update(nextBytes).digest('hex'),nextHash);
+  assert.equal(JSON.parse(nextBytes).paint.layers[0].opacity,.8);
+
+  const inline={undo:[project(1,.75)],redo:[]};
+  fs.writeFileSync(historyFile,JSON.stringify({...prior,...inline}));
+  assert.deepEqual(listProjectHistory(folder,current),opacityHistory(1,1,0));
+  assert.equal(restoreProjectHistory(folder,current,'undo').restored.paint.layers[0].opacity,.75);
+});
+
+test('gzip snapshots dominated by packed brush data preserve the uncompressed history hash',t=>{
+  const folder=testFolder(t),before=project(0);
+  const strokeBlock=gzipSync(randomBytes(220*1024)).toString('base64');
+  before.paint.imageDocuments={sign:{name:'压实笔触',width:4096,height:4096,
+    layers:[{id:'ink',kind:'pixel',name:'线条',strokes:[{strokeBlock,count:30}]}]}};
+  const after=structuredClone(before);
+  after.revision=1;
+  after.paint.imageDocuments.sign.layers[0].name='新名称';
+  const index=appendProjectHistory(folder,before,after);
+  publish(folder,after,index);
+  const {hash}=index.undo[0];
+  const archive=fs.readFileSync(path.join(folder,'history-snapshots',hash+'.json.gz'));
+  assert.equal(createHash('sha256').update(gunzipSync(archive)).digest('hex'),hash);
+  assert.deepEqual(restoreProjectHistory(folder,after,'undo').restored.paint,before.paint);
+
+  const shared=gzipSync(randomBytes(1100)).toString('base64');
+  before.paint.imageDocuments.sign.layers[0].strokes=Array(200).fill({strokeBlock:shared,count:30});
+  const repeated=appendProjectHistory(folder,before,after).undo.at(-1).hash;
+  const compressed=fs.statSync(path.join(folder,'history-snapshots',repeated+'.json.gz')).size;
+  assert.ok(compressed<32*1024,'identical packed strokes should retain full compression');
+});
+
+test('history retains canvas and mask labels, legacy text, and project content after undo',t=>{
+  const folder=testFolder(t);
+  const name='测试标题\ud83d',layerName='透明层';
+  const layer={id:'layer',kind:'pixel',name:layerName,maskEnabled:true,maskStrokes:[]};
+  const ink={id:'ink',kind:'pixel',name:'笔触',strokes:[{uv:true,rect:[.1,.2,.3,.4],color:'#283852'}]};
+  const before=project(0);
+  before.paint.imageDocuments={sign:{name,width:2048,height:512,layers:[layer,ink]}};
+  before.updated='2026-11-30T00:00:00Z';
+  before.strokeSaveReceipts={previous:true};
+  const canvas=structuredClone(before);
+  canvas.revision=1;
+  const document=canvas.paint.imageDocuments.sign;
+  document.width=2304;
+  document.frame=[1024,1792,2304,512];
+  document.layers[1].strokes[0]={color:'#283852',rect:[.1,.2,.3,.4],uv:true};
+  publish(folder,canvas,appendProjectHistory(folder,before,canvas));
+  assert.deepEqual(listProjectHistory(folder,canvas).undo[0],
+    {steps:1,label:'修改画布边界',detail:name+' · 2304 × 512'});
+
+  const mask=structuredClone(canvas);
+  mask.revision=2;
+  mask.paint.imageDocuments.sign.layers[0].maskStrokes.push({strokeBlock:'opaque checkpoint',count:24});
+  publish(folder,mask,appendProjectHistory(folder,canvas,mask));
+  assert.deepEqual(listProjectHistory(folder,mask).undo[0],{steps:1,label:'绘制蒙版',detail:name+' · '+layerName});
+  const {restored,index}=restoreProjectHistory(folder,mask,'undo',2);
+  assert.deepEqual(restored.paint,before.paint);
+  assert.equal(restored.revision,undefined);
+  assert.equal(restored.updated,undefined);
+  assert.equal(restored.strokeSaveReceipts,undefined);
+  publish(folder,restored,index);
+  assert.deepEqual(restoreProjectHistory(folder,restored,'redo',2).restored.paint,mask.paint);
+});
+
+
+test('model update history stores portable paths and resolves both model versions during travel',t=>{
+  const folder=testFolder(t);
+  function source(name,digest){
+    const reviewSource=path.join(workspaceRoot,'examples','模型 素材',name);
+    return {format:'glb',reviewSource,files:{[reviewSource]:digest}};
+  }
+  const before={...project(0),source:source('原稿.glb','a'.repeat(64))};
+  const after={...project(1),source:source('改稿.glb','b'.repeat(64))};
+  const index=appendProjectHistory(folder,before,after);
+  const archived=JSON.parse(gunzipSync(fs.readFileSync(path.join(folder,'history-snapshots',index.undo[0].hash+'.json.gz'))));
+  assert.equal(archived.source.reviewSource,'arachne-package:/examples/模型 素材/原稿.glb');
+  assert.equal(archived.source.files[archived.source.reviewSource],'a'.repeat(64));
+  publish(folder,after,index);
+  assert.equal(listProjectHistory(folder,after).undo[0].label,'更新工程模型');
+  const undo=restoreProjectHistory(folder,after,'undo');
+  assert.deepEqual(undo.restored.source,before.source);
+  publish(folder,undo.restored,undo.index);
+  const reopened={...undo.restored,revision:2};
+  assert.deepEqual(restoreProjectHistory(folder,reopened,'redo').restored.source,after.source);
+});

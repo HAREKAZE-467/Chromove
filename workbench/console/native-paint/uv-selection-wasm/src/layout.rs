@@ -1,0 +1,380 @@
+//! Canvas bounds, arranged layer offsets and snapping in the drawing workspace.
+
+use super::{document_dimensions::GRID, placement::Affine, Point};
+use serde::Deserialize;
+use serde_json::{json, Value};
+use std::f64::consts::PI;
+use std::slice::{from_raw_parts, from_raw_parts_mut};
+
+pub(super) type Bounds = [f64; 4];
+
+pub(super) fn bounds_union(a: Bounds, b: Bounds) -> Bounds {
+    [
+        a[0].min(b[0]),
+        a[1].min(b[1]),
+        a[2].max(b[2]),
+        a[3].max(b[3]),
+    ]
+}
+
+pub(super) fn point_bounds([x, y]: Point) -> Bounds {
+    [x, y, x, y]
+}
+
+fn corners([left, top, right, bottom]: Bounds) -> [Point; 4] {
+    [[left, top], [right, top], [right, bottom], [left, bottom]]
+}
+
+fn center(bounds: Bounds, axis: usize) -> f64 {
+    (bounds[axis] + bounds[axis + 2]) / 2.0
+}
+
+pub(super) struct Transform {
+    pivot: Point,
+    origin: Point,
+    scale: f64,
+    trig: Point,
+}
+
+impl Transform {
+    pub(super) fn new(pivot: Point, offset: Point, scale: f64, degrees: f64) -> Self {
+        let angle = degrees * PI / 180.0;
+        let origin = [pivot[0] + offset[0], pivot[1] + offset[1]];
+        Self {
+            pivot,
+            origin,
+            scale,
+            trig: [angle.cos(), angle.sin()],
+        }
+    }
+
+    fn apply(&self, [x, y]: Point) -> Point {
+        let dx = x - self.pivot[0];
+        let dy = y - self.pivot[1];
+        let [c, s] = self.trig;
+        [
+            self.origin[0] + self.scale * (dx * c - dy * s),
+            self.origin[1] + self.scale * (dx * s + dy * c),
+        ]
+    }
+
+    fn bounds(&self, bounds: Bounds) -> Bounds {
+        corners(bounds)
+            .map(|point| point_bounds(self.apply(point)))
+            .into_iter()
+            .reduce(bounds_union)
+            .unwrap()
+    }
+
+    pub(super) fn layer_pose(&self, [x, y, size, rotation]: [f64; 4], angle: f64) -> [f64; 4] {
+        let [x, y] = self.apply([x, y]);
+        let rotation = (((rotation + angle + 180.0) % 360.0 + 360.0) % 360.0) - 180.0;
+        [x, y, size * self.scale, rotation]
+    }
+}
+
+/// # Safety
+/// The buffer holds four writable coordinates followed by count bounds.
+/// Count is positive. With pairs, each input entry is one point instead.
+#[no_mangle]
+pub unsafe extern "C" fn union_image_layout_bounds(data: *mut f64, count: usize, pairs: bool) {
+    let entries = unsafe { data.add(4) };
+    let bounds = if pairs {
+        unsafe { from_raw_parts(entries.cast::<Point>(), count) }
+            .iter()
+            .copied()
+            .map(point_bounds)
+            .reduce(bounds_union)
+    } else {
+        unsafe { from_raw_parts(entries.cast::<Bounds>(), count) }
+            .iter()
+            .copied()
+            .reduce(bounds_union)
+    };
+    unsafe { *data.cast::<Bounds>() = bounds.unwrap() };
+}
+
+#[no_mangle]
+pub extern "C" fn center_image_layout_bounds(bounds: &mut Bounds) {
+    bounds[0] = center(*bounds, 0);
+    bounds[1] = center(*bounds, 1);
+}
+
+/// # Safety
+/// Data has count writable xy pairs.
+#[no_mangle]
+pub unsafe extern "C" fn transform_image_layout_points(
+    data: *mut Point,
+    count: usize,
+    px: f64,
+    py: f64,
+    dx: f64,
+    dy: f64,
+    scale: f64,
+    angle: f64,
+) {
+    let transform = Transform::new([px, py], [dx, dy], scale, angle);
+    for point in unsafe { from_raw_parts_mut(data, count) } {
+        *point = transform.apply(*point);
+    }
+}
+
+#[no_mangle]
+pub extern "C" fn transform_image_layout_bounds(
+    bounds: &mut Bounds,
+    px: f64,
+    py: f64,
+    dx: f64,
+    dy: f64,
+    scale: f64,
+    angle: f64,
+) {
+    let transform = Transform::new([px, py], [dx, dy], scale, angle);
+    *bounds = transform.bounds(*bounds);
+}
+
+#[no_mangle]
+pub extern "C" fn map_image_layout_clip(values: &mut [f64; 10]) {
+    let clip: Bounds = values[..4].try_into().unwrap();
+    let matrix = Affine(values[4..].try_into().unwrap());
+    values[..4].copy_from_slice(&clip_bounds(clip, matrix));
+}
+
+pub(super) fn clip_bounds(clip: Bounds, matrix: Affine) -> Bounds {
+    corners(clip)
+        .map(|point| point_bounds(matrix.apply(point)))
+        .into_iter()
+        .reduce(bounds_union)
+        .unwrap()
+}
+
+fn arrange_layout(offsets: &mut [f64], bounds: &[Bounds], axis: usize, mode: usize) {
+    let count = bounds.len();
+    if mode == 3 {
+        let mut indices: Vec<_> = (0..count).collect();
+        // Equal centers keep selection order, matching the workbench layer list.
+        indices.sort_unstable_by(|&i, &j| {
+            let (a, b) = (center(bounds[i], axis), center(bounds[j], axis));
+            a.partial_cmp(&b).unwrap().then_with(|| i.cmp(&j))
+        });
+        let extent = |index: usize| bounds[index][axis + 2] - bounds[index][axis];
+        let mut next = bounds[indices[0]][axis];
+        let span = bounds[indices[count - 1]][axis + 2] - next;
+        let total: f64 = indices.iter().map(|&i| extent(i)).sum();
+        let gap = (span - total) / (count - 1) as f64;
+        for index in indices {
+            offsets[index] = next - bounds[index][axis];
+            next += extent(index) + gap;
+        }
+    } else {
+        let measure = |bounds: Bounds| match mode {
+            0 => bounds[axis],
+            1 => center(bounds, axis),
+            _ => bounds[axis + 2],
+        };
+        let target = measure(bounds.iter().copied().reduce(bounds_union).unwrap());
+        for (offset, &bounds) in offsets.iter_mut().zip(bounds) {
+            *offset = target - measure(bounds);
+        }
+    }
+}
+
+#[derive(Deserialize)]
+struct AlignmentItem {
+    id: String,
+    bounds: Bounds,
+}
+
+#[derive(Deserialize)]
+struct Alignment {
+    items: Vec<AlignmentItem>,
+    action: String,
+}
+
+impl Alignment {
+    fn plan(self) -> Result<Value, &'static str> {
+        let axis = match self.action.as_bytes().last() {
+            Some(b'X') => 0,
+            Some(b'Y') => 1,
+            _ => return Err("不支持的对齐方式"),
+        };
+        let mode = match &self.action[..self.action.len() - 1] {
+            "start" => 0,
+            "center" => 1,
+            "end" => 2,
+            "space" => 3,
+            _ => return Err("不支持的对齐方式"),
+        };
+        if self.items.is_empty() || mode == 3 && self.items.len() < 2 {
+            return Ok(json!([]));
+        }
+        let bounds: Vec<_> = self.items.iter().map(|item| item.bounds).collect();
+        let mut offsets = vec![0.0; bounds.len()];
+        arrange_layout(&mut offsets, &bounds, axis, mode);
+        let transforms: Vec<_> = self
+            .items
+            .into_iter()
+            .zip(offsets)
+            .filter_map(|(item, delta)| {
+                (delta.abs() > 1e-8).then(|| {
+                let mut offset = [0.0; 2];
+                offset[axis] = delta;
+                json!({"layerIds":[item.id], "pivot":[0,0], "offset":offset, "scale":1, "angle":0})
+            })
+            })
+            .collect();
+        Ok(json!(transforms))
+    }
+}
+
+pub(super) fn alignment(bytes: &[u8]) -> Value {
+    match serde_json::from_slice::<Alignment>(bytes)
+        .map_err(|_| "图层对齐参数无效")
+        .and_then(Alignment::plan)
+    {
+        Ok(plan) => plan,
+        Err(error) => json!({"error": error}),
+    }
+}
+
+/// # Safety
+/// Data contains two writable entries, followed by the moving bounds,
+/// limit, count guide coordinates, then nearby_count bounds for the given axis.
+#[no_mangle]
+pub unsafe extern "C" fn snap_image_layout_axis(
+    data: *mut f64,
+    count: usize,
+    nearby_count: usize,
+    axis: usize,
+) {
+    let bound = unsafe { *data.add(2).cast::<Bounds>() };
+    let limit = unsafe { *data.add(6) };
+    let guides = unsafe { from_raw_parts(data.add(7), count) };
+    let nearby = unsafe { from_raw_parts(data.add(7 + count).cast::<Bounds>(), nearby_count) };
+    let [snap, delta] = snap_layout_axis(bound, guides, nearby, axis, limit);
+    unsafe {
+        *data = snap;
+        *data.add(1) = delta;
+    }
+}
+
+fn snap_layout_axis(
+    bound: Bounds,
+    guides: &[f64],
+    nearby: &[Bounds],
+    axis: usize,
+    limit: f64,
+) -> Point {
+    let positions = [bound[axis], bound[axis + 2], center(bound, axis)];
+    let mut best = limit;
+    let mut snap = f64::NAN;
+    for candidate in guides.iter().copied().chain([0.0, 0.5, 1.0]).chain(
+        nearby
+            .iter()
+            .flat_map(|&bounds| [bounds[axis], bounds[axis + 2], center(bounds, axis)]),
+    ) {
+        for position in positions {
+            let distance = candidate - position;
+            // Keep the earliest guide on ties, and leave the limit exclusive.
+            if distance.abs() < best.abs() {
+                best = distance;
+                snap = candidate;
+            }
+        }
+    }
+    [snap, best]
+}
+
+#[repr(C)]
+pub struct LayoutGesture {
+    offset: Point,
+    scale: f64,
+    angle: f64,
+    pivot: Point,
+    start: Point,
+    pointer: Point,
+    bounds: Bounds,
+    tolerance: Point,
+    snapped: Point,
+}
+
+/// # Safety
+/// The source contains x_count X guides, y_count Y guides, then nearby_count
+/// rectangles. It does not overlap the writable gesture.
+#[no_mangle]
+pub unsafe extern "C" fn update_image_layout_gesture(
+    gesture: &mut LayoutGesture,
+    mode: usize,
+    shift: bool,
+    snapping: bool,
+    source: *const f64,
+    x_count: usize,
+    y_count: usize,
+    nearby_count: usize,
+) {
+    gesture.snapped = [f64::NAN; 2];
+    if mode == 0 || mode == 3 {
+        let [dx, dy] = std::array::from_fn(|i| gesture.pointer[i] - gesture.start[i]);
+        let axis = usize::from(dx.abs() <= dy.abs());
+        for (i, delta) in [dx, dy].into_iter().enumerate() {
+            if !shift || i == axis {
+                gesture.offset[i] += delta;
+            }
+        }
+        if snapping {
+            let bounds =
+                Transform::new(gesture.pivot, gesture.offset, gesture.scale, gesture.angle)
+                    .bounds(gesture.bounds);
+            let guides = unsafe { from_raw_parts(source, x_count + y_count) };
+            let guides = guides.split_at(x_count);
+            let nearby = unsafe {
+                from_raw_parts(source.add(x_count + y_count).cast::<Bounds>(), nearby_count)
+            };
+            for (i, guides) in [guides.0, guides.1].into_iter().enumerate() {
+                if shift && i != axis {
+                    continue;
+                }
+                let [guide, delta] =
+                    snap_layout_axis(bounds, guides, nearby, i, gesture.tolerance[i]);
+                if !guide.is_nan() {
+                    gesture.snapped[i] = guide;
+                    gesture.offset[i] += delta;
+                }
+            }
+        }
+        // Direct bitmap drags use the same integer displacement as the
+        // preview surface. A snapped guide keeps its exact coordinate.
+        if mode == 3 {
+            for (axis, delta) in gesture.offset.iter_mut().enumerate() {
+                if gesture.snapped[axis].is_nan() {
+                    *delta = (*delta * GRID + 0.5).floor() / GRID;
+                }
+            }
+        }
+        return;
+    }
+    let center: Point = std::array::from_fn(|i| gesture.pivot[i] + gesture.offset[i]);
+    let [fx, fy] = std::array::from_fn(|i| gesture.start[i] - center[i]);
+    let [tx, ty] = std::array::from_fn(|i| gesture.pointer[i] - center[i]);
+    if mode == 1 {
+        let factor = tx.hypot(ty) / fx.hypot(fy).max(1e-6);
+        gesture.scale = (gesture.scale * factor).clamp(0.05, 8.0);
+    } else {
+        let mut angle = gesture.angle + (ty.atan2(tx) - fy.atan2(fx)) * 180.0 / PI;
+        if shift {
+            angle = ((angle / 15.0) + 0.5).floor() * 15.0;
+        }
+        gesture.angle = ((angle + 180.0) % 360.0 + 360.0) % 360.0 - 180.0;
+    }
+}
+
+#[no_mangle]
+pub extern "C" fn image_layout_nudge(out: &mut Point, axis: usize, sign: f64, shift: bool) {
+    *out = [0.0; 2];
+    out[axis] = sign * (if shift { 10.0 } else { 1.0 }) / GRID;
+}
+
+#[no_mangle]
+pub extern "C" fn image_layout_guide(value: f64) -> f64 {
+    (value.clamp(0.0, 1.0) * GRID).round() / GRID
+}

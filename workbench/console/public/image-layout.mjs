@@ -1,0 +1,98 @@
+import {drawingLayerPlan} from './image-layer-batch.mjs';
+import {documentFrame} from './image-document-size.mjs';
+import {layerTreeOrder} from './paint-layer-tree.mjs';
+import {identityImageSpace,imagePlacement,imagePlacementDimensions,quadPoints} from './image-warp.mjs';
+import {findSavedLayoutChange,imageLayoutProperties,layoutBoundsCenter,mapLayoutBounds,mapLayoutClip,planImageAlignment,planImageLayoutDamage,planImageLivePatch,
+  unionLayoutBounds} from './uv-selection-geometry.mjs';
+
+// Project updates replace the document snapshot. Avoid sending layer metadata on each pointer move.
+const livePatchPlans=new WeakMap();
+export function imageLivePatchPlan(image){
+  let plan=livePatchPlans.get(image);
+  if(!plan){
+    const {width,height,layers}=image;
+    const {patchable,localEdits,bleed}=planImageLivePatch({width,height,frame:documentFrame(image),
+      layers:layers.map(layer=>({id:layer.id,kind:layer.kind,parentId:layer.parentId,
+        needsStack:Boolean(layer.clipped||layer.warp||layer.maskTransform||layer.maskWarpSteps?.length||layer.edgeDecontaminate),
+        maskFeather:layer.maskFeather,styles:layer.styles}))});
+    plan={patchable,localEdits,layers:new Map(layers.map((layer,index)=>[layer.id,{layer,bleed:bleed[index]}]))};
+    livePatchPlans.set(image,plan);
+  }
+  return plan;
+}
+
+export const layoutKinds=['image','shape','pixel','gradient'];
+export const boundsCenter=layoutBoundsCenter;
+export const unionImageBounds=unionLayoutBounds;
+export const layoutBounds=mapLayoutBounds;
+export function placedImageBounds(layer,assets){
+  if(layer.kind==='gradient'){
+    if(!layer.gradient.clip)return [0,0,1,1];
+    return mapLayoutClip(layer.gradient.clip,layer.gradientTransform??identityImageSpace);
+  }
+  if(!['shape','image'].includes(layer.kind))return null;
+  const placement=imagePlacement(layer,assets);
+  return placement&&unionLayoutBounds(placement.toCanvasPoints(layer.warp?.points??quadPoints),true);
+}
+const placementFields=imageLayoutProperties();
+const layoutSummary=layer=>({id:layer.id,embedded:!!layer.embedded,
+  layout:['shape','image'].includes(layer.kind)?Object.fromEntries(placementFields.map(key=>[key,layer[key]])):null});
+
+// Only patch a saved canvas when the two authoritative stacks establish that
+// every other input is identical. This also works for undo and remote updates.
+export function savedLayerDamage(before,after,assets){
+  if(!before)return null;
+  const change=findSavedLayoutChange(before.layers.map(layoutSummary),after.layers.map(layoutSummary));
+  if(!change)return null;
+  const [index,keys]=change,layer=after.layers[index];
+  const patch=Object.fromEntries(keys.map(key=>[key,layer[key]]));
+  if(!matchesLayerPatch(before,after,index,patch))return null;
+  return layoutDamage(before.layers,assets,{action:'updateLayer',layerId:layer.id,patch});
+}
+
+export function matchesLayerPatch(before,after,index,patch){
+  if(!before||index<0||before.layers.length!==after.layers.length||after.layers.some(l=>l.embedded))return false;
+  // Compare serialized layer contents here to keep saved brush and mask history
+  // out of the WASM heap. The layout planner receives only placement metadata.
+  return after.layers.every((next,i)=>{
+    const old=before.layers[i];
+    return (i!==index&&old===next)||JSON.stringify(i===index?{...old,...patch}:old)===JSON.stringify(next);
+  });
+}
+// Exterior pixels are unchanged when moving independently composited placed layers.
+export function layoutDamage(layers,assets,operation){
+  const placement=layer=>{
+    const dimensions=imagePlacementDimensions(layer,assets);
+    if(!dimensions)return null;
+    const {x,y,scale,stretch,rotation}=layer,{width,height}=dimensions;
+    return {x,y,scale,stretch,rotation,width,height};
+  };
+  const {action}=operation??{};
+  let edit;
+  if(action==='updateLayer'){
+    const {layerId,patch}=operation;
+    const layer=layers.find(item=>item.id===layerId);
+    if(!layer||!['shape','image'].includes(layer.kind))return null;
+    edit={action,layerId,next:placement({...layer,...patch}),properties:Object.keys(patch)};
+  }else if(action==='layoutLayers')edit={action,transforms:operation.transforms};
+  else return null;
+  return planImageLayoutDamage({edit,layers:layers.map(layer=>({id:layer.id,kind:layer.kind,
+    parented:Boolean(layer.parentId),clipped:Boolean(layer.clipped),warped:Boolean(layer.warp),
+    styled:Object.values(layer.styles??{}).some(effect=>effect.enabled),
+    placement:['shape','image'].includes(layer.kind)?placement(layer):null}))});
+}
+function layoutLayers(layers,{targets,roots,masks}){
+  const layer=index=>layers[index];
+  return {targets:targets.map(layer),roots:roots.map(layer),masks:masks.map(layer)};
+}
+export function imageLayoutTargets(layers,ids){
+  return layoutLayers(layers,drawingLayerPlan('layout',layers,ids));
+}
+export function rootLayoutBounds(layers,root,boundsFor){
+  const items=root.kind==='group'?layerTreeOrder(layers,root.id):[root];
+  const bounded=items.filter(layer=>layer.kind!=='gradient'||layer.gradient.clip).map(boundsFor).filter(Boolean);
+  // A full-canvas gradient follows its group without forcing the group's
+  // transform pivot and alignment bounds to the center of the document.
+  return unionImageBounds(bounded.length?bounded:items.map(boundsFor).filter(Boolean));
+}
+export const alignImageBounds=planImageAlignment;

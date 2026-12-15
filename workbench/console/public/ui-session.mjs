@@ -1,0 +1,117 @@
+import {setGesturePlayback} from './ui-gesture.mjs';
+import {playFlow,validateFlow} from './ui-flow.mjs';
+import {controls,recordFlow} from './ui-controls.mjs';
+
+// No local recorder UI. The dedicated agent tab owns a single control session.
+export function connectFlow(context,ticket){
+  const css=document.createElement('link');
+  css.rel='stylesheet';css.href=new URL('./ui-session.css',import.meta.url);document.head.append(css);
+  const status=document.createElement('span');
+  status.className='agent-status';status.setAttribute('role','status');
+  document.querySelector('.workbench-status').prepend(status);
+  const driver=window.arachneTestInput;
+  const host=controls(context,driver);
+  const id=host.snapshot().project,path='/api/projects/'+id+'/ui/';
+  const channel=new EventSource(path+'connect?ticket='+encodeURIComponent(ticket));
+  let record,controller,recovery,currentKey,token,closed=false;
+  function sync(){
+    const state=controller?'playing':record?'recording':token?'ready':'connecting';
+    status.dataset.state=state;
+    status.textContent=({playing:'AI 演示中 · Esc 中止',recording:'● AI 正在记录操作 · Esc 放弃',
+      ready:'AI 已连接',connecting:'AI 连接中'})[state];
+  }
+  function close(){
+    if(closed)return;
+    closed=true;channel.close();controller?.abort(Error('连接已断开'));
+    record?.();record=null;recovery=null;
+    status.remove();css.remove();
+    window.removeEventListener('keydown',stopRecording,true);
+    window.removeEventListener('pagehide',close);
+  }
+  function stopRecording(event){
+    if(!record||event.key!=='Escape')return;
+    record();record=null;sync();
+  }
+  function cancel(event){
+    if(event.key==='Escape'||(!driver&&event.isTrusted)){
+      if(event.key==='Escape'){event.preventDefault();event.stopImmediatePropagation();}
+      controller?.abort(Error('用户已中止回放'));
+    }
+  }
+  async function handle(req){
+    if(controller)throw Error('正在回放');
+    const state=host.snapshot();
+    if(req.action==='query')return {passed:true,...state,controls:host.query(req.prefix)};
+    if(req.action==='stop'){
+      if(!record)throw Error('没有录制中的操作');
+      const result=record();record=null;sync();
+      return {passed:true,...result};
+    }
+    if(record)throw Error('请先停止录制');
+    if(req.action==='record'){
+      record=recordFlow(host);recovery=null;
+      sync();return {passed:true,...state};
+    }
+    if(!['run','resume'].includes(req.action))throw Error('未知请求');
+    let start=0;
+    if(req.action==='resume'){
+      if(!recovery||recovery.project!==state.project||recovery.revision!==state.revision||recovery.workspace!==state.workspace)
+        throw Error('工作区或工程修订已变化，无法继续');
+      start=recovery.start;req=recovery.req;
+    }else if(req.revision!=null&&req.revision!==state.revision)throw Error('工程修订不符');
+    if(context.editing())throw Error('请先完成当前编辑');
+    if(document.hidden||document.querySelector('dialog[open]'))throw Error('请将工作台切至前台并关闭对话框');
+    if(!(req.speed>=.1&&req.speed<=8))throw Error('无效的回放速度');
+    const script=validateFlow(req.script);recovery=null;
+    controller=new AbortController();setGesturePlayback(true);sync();
+    const {signal}=controller;
+    window.addEventListener('keydown',cancel,{capture:true,signal});
+    if(!driver){
+      for(const type of ['pointerdown','wheel'])window.addEventListener(type,cancel,{capture:true,signal,passive:true});
+      document.addEventListener('visibilitychange',()=>{
+        if(document.hidden)controller?.abort(Error('工作台已切至后台'));
+      },{signal});
+    }
+    let show;
+    try{
+      if(req.teach)show=(await import('./ui-presentation.mjs')).presenter(req.speed);
+      const result=await playFlow(script,host,{signal,start,show});
+      if(result.canResume)recovery={req,start:result.step-1,...result.final};
+      return result;
+    }finally{
+      setGesturePlayback(false);show?.dispose();controller.abort();controller=null;sync();
+    }
+  }
+  async function request(req){
+    try{return await handle(req);}
+    catch(error){return {passed:false,error:error.message};}
+  }
+  channel.onerror=()=>{
+    if(closed)return;
+    close();
+    document.getElementById('status').textContent='AI 连接已失效，请用 arachne ui connect 重新获取链接';
+  };
+  channel.onmessage=async event=>{
+    if(closed||host.snapshot().project!==id)return;
+    const message=JSON.parse(event.data);
+    if(message.token){token=message.token;sync();return;}
+    if(message.disconnect){close();return;}
+    if(message.cancel){if(message.cancel===currentKey)controller?.abort(Error('CLI 已取消'));return;}
+    currentKey=message.key;
+    const result=await request(message.request);
+    if(closed)return;
+    currentKey=null;
+    try{
+      const r=await fetch(path+'result',{method:'POST',headers:{'Content-Type':'application/json'},
+        body:JSON.stringify({token,key:message.key,result})});
+      if(!r.ok)throw Error('回执未送达');
+    }catch{
+      close();
+      document.getElementById('status').textContent='AI 回执未送达，请检查工程状态';
+    }
+  };
+  sync();
+  window.addEventListener('pagehide',close);
+  window.addEventListener('keydown',stopRecording,true);
+  return {close,onCommandError(error){controller?.abort(error);}};
+}

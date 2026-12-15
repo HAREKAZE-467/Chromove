@@ -1,0 +1,1067 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Chromove</title>
+<link rel="stylesheet" href="/workspace-theme.css">
+<link rel="stylesheet" href="/paint.css">
+<link rel="stylesheet" href="/paint-select.css">
+<link rel="stylesheet" href="/paint-settings.css">
+<link rel="stylesheet" href="/workspace-range.css"><script type="module" src="/workspace-range.mjs"></script>
+<link rel="stylesheet" href="/image-viewer.css">
+<link rel="stylesheet" href="/paint-metrics.css">
+<link rel="stylesheet" href="/paint-shader-editor.css">
+<link rel="stylesheet" href="/paint-history.css">
+<link rel="stylesheet" href="/area-workspace.css">
+<link rel="stylesheet" href="/paint-library.css">
+<link rel="stylesheet" href="/paint-properties.css">
+<link rel="stylesheet" href="/paint-chrome.css">
+<link rel="stylesheet" href="/paint-dialogs.css">
+<link rel="stylesheet" href="/model-file-browser.css">
+<link rel="stylesheet" href="/paint-color-picker.css">
+<link rel="stylesheet" href="/paint-render-results.css">
+<link rel="stylesheet" href="/render-result-editor.css">
+<link rel="stylesheet" href="/image-documents.css">
+<link rel="stylesheet" href="/paint-responsive.css">
+<link rel="stylesheet" href="/uv-editor.css">
+<link rel="stylesheet" href="/windows-titlebar.css">
+<link rel="stylesheet" href="/paint-welcome.css">
+<link rel="stylesheet" href="/chromove-studio.css">
+<link rel="stylesheet" href="/marking-dialog.css">
+<link rel="stylesheet" href="/arrange-dialog.css">
+<link rel="stylesheet" href="/assign-material.css">
+<script type="module" src="/windows-titlebar.mjs"></script>
+<link rel="preload" as="image" href="/welcome-m01.jpg">
+<link rel="icon" href="/arachne-icon.png" type="image/png">
+<script type="importmap">{"imports":{"three":"/vendor/three/build/three.module.js","three/addons/":"/vendor/three/examples/jsm/","three/examples/jsm/":"/vendor/three/examples/jsm/","three-gpu-pathtracer":"/vendor/three-gpu-pathtracer/build/index.module.js","three-mesh-bvh":"/vendor/three-mesh-bvh/build/index.module.js"}}</script>
+</head>
+<body>
+<div id="chromove-launch" hidden role="status">
+  <div class="welcome-cover">
+    <div class="welcome-brand"><img src="/chromove-lockup.svg" alt="Chromove"></div>
+    <span class="welcome-caption">折面　/　Fold</span>
+  </div>
+  <div class="launch-status">正在准备工作台<progress aria-label="正在准备工作台"></progress></div>
+</div>
+<script type="module" src="/chromove-launch.mjs"></script>
+<header class="paint-menubar">
+  <button id="open-welcome" type="button" aria-label="开始界面" title="Chromove · 开始界面" aria-haspopup="dialog">
+    <img class="paint-menubar-logo" src="/arachne-menubar.svg" alt="" width="22" height="22" draggable="false">
+  </button>
+  <nav class="app-menus" aria-label="应用菜单">
+    <details class="paint-menu" name="paint-menubar-menu"><summary>文件</summary><div class="paint-menu-content">
+      <button id="new" type="button">新建工程…</button>
+      <div class="paint-menu-branch">
+        <button id="file-new-trigger" type="button" aria-haspopup="menu" aria-controls="file-new-options" aria-expanded="false">从模板新建</button>
+        <div id="file-new-options" class="paint-menu-content" role="menu" aria-labelledby="file-new-trigger" hidden>
+          <hr role="separator">
+
+        </div>
+      </div>
+      <button id="design-new" type="button">新建贴图…</button>
+      <button id="design-attach" type="button">添加首个模型…</button>
+      <button id="open-projects" type="button" aria-haspopup="dialog">打开工程</button>
+      <div class="paint-menu-branch">
+        <button id="file-recent-trigger" type="button" aria-haspopup="menu" aria-controls="file-recent-options" aria-expanded="false">打开最近的工程</button>
+        <div id="file-recent-options" class="paint-menu-content" role="menu" aria-labelledby="file-recent-trigger" hidden>
+          <button type="button" role="menuitem" disabled>正在读取工程</button>
+          <hr role="separator">
+          <button id="clear-recent-projects" type="button" role="menuitem" title="只清空最近记录，保留所有工程" disabled>清空最近记录</button>
+        </div>
+      </div>
+      <button id="save-workbench" type="button">保存工程 <kbd data-shortcut="Mod+S" aria-hidden="true">⌘ / Ctrl + S</kbd></button>
+      <button id="open-paint-import" type="button" aria-haspopup="dialog">打开工程文件</button>
+      <button id="update-project-model" type="button" hidden>更新工程模型</button>
+      <input id="updated-glb-file" type="file" accept=".glb,model/gltf-binary" hidden>
+      <button id="open-project-copy" type="button" aria-haspopup="dialog" disabled>另存为工程</button>
+      <button id="work-directory" type="button" hidden>工作目录…</button>
+      <button id="open-project-details" type="button" aria-haspopup="dialog">工程详情</button>
+      <hr>
+      <div class="paint-menu-branch">
+        <button id="file-import-trigger" type="button" aria-haspopup="menu" aria-controls="file-import-options" aria-expanded="false" title="导入模型并新建工程">
+          <svg class="chrome-icon" viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.35" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M10 3v10m-3-3 3 3 3-3M4 11v5h12v-5"/></svg><span>导入模型</span>
+        </button>
+        <div id="file-import-options" class="paint-menu-content" role="menu" aria-labelledby="file-import-trigger" hidden>
+          <button id="import-model-glb" data-model-format="glb" type="button" role="menuitem" aria-haspopup="dialog">GLB</button>
+          <button id="import-model-gltf" data-model-format="gltf" type="button" role="menuitem" aria-haspopup="dialog">glTF</button>
+          <button id="import-model-obj" data-model-format="obj" type="button" role="menuitem" aria-haspopup="dialog">OBJ</button>
+          <button id="import-model-svg" data-model-format="svg" type="button" role="menuitem" aria-haspopup="dialog">SVG 轮廓</button>
+        </div>
+      </div>
+      <button id="open-image-file" type="button" aria-haspopup="dialog" title="将图片导入为素材文档" disabled><svg class="chrome-icon" viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.35" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="3" y="4" width="14" height="12" rx="1.5"/><path d="m3 14 4-4 3 3 2-2 5 4"/><circle cx="12.5" cy="8" r="1"/></svg><span>导入图像</span></button>
+      <button id="open-delivery" type="button" aria-haspopup="dialog" disabled><svg class="chrome-icon" viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.35" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M10 13V3m-3 3 3-3 3 3M4 11v5h12v-5"/></svg><span>导出</span></button>
+      <button id="model-export" type="button" title="导出当前建模修订、原 UV 和源材质" hidden disabled>导出源材质 GLB</button>
+      <button id="create-paint-backup" type="button" disabled><span>导出工程文件 (.arcd)</span></button>
+      <a id="download-paint-backup" hidden><span>下载工程文件</span></a>
+      <a id="paint-backup-log" target="_blank" hidden>查看副本日志</a>
+      <hr>
+    </div></details>
+    <details class="paint-menu" name="paint-menubar-menu"><summary>编辑</summary><div class="paint-menu-content">
+      <button id="undo" type="button">撤销 <kbd data-shortcut="Mod+Z" aria-hidden="true">⌘Z</kbd></button>
+      <button id="redo" type="button">重做 <kbd data-shortcut="Mod+Shift+Z" aria-hidden="true">⇧⌘Z</kbd></button>
+      <button id="open-history" type="button">历史记录</button>
+      <hr>
+      <button id="design-catalog" type="button">素材索引…</button>
+      <button id="design-tile" type="button">无缝纹理…</button>
+      <button id="design-finish" type="button">图层效果与材质…</button>
+      <button id="design-repeat" type="button">沿路径排列…</button>
+      <button id="cut-image-selection" type="button" hidden>剪切选区 <kbd data-shortcut="Mod+X" aria-hidden="true">⌘ / Ctrl + X</kbd></button>
+      <button id="copy-merged-image" type="button" hidden>合并复制 <kbd data-shortcut="Mod+Shift+C" aria-hidden="true">⇧⌘C</kbd></button>
+      <button id="paste-image-in-place" type="button" hidden>原位粘贴 <kbd data-shortcut="Mod+Shift+V" aria-hidden="true">⌘ / Ctrl + Shift + V</kbd></button>
+      <hr>
+      <button id="open-command-favorites" type="button" aria-haspopup="dialog">快速收藏 <kbd aria-hidden="true">Q</kbd></button>
+      <button id="open-command-picker" type="button" aria-haspopup="dialog">搜索命令 <kbd aria-hidden="true">F3</kbd></button>
+    </div></details>
+    <details class="paint-menu" name="paint-menubar-menu"><summary>渲染</summary><div class="paint-menu-content">
+      <button id="open-artboards" type="button" aria-haspopup="dialog">海报与多画板…</button>
+      <button id="open-photo-studio" type="button" aria-haspopup="dialog">摄影棚 · 模型视图…</button>
+      <button id="open-paint-render" type="button" aria-haspopup="dialog" disabled>路径追踪出图</button>
+      <button id="open-render-batch" type="button" aria-haspopup="dialog" disabled>相机批量出图</button>
+      <button id="open-render-results" type="button" disabled>渲染结果</button>
+      <button id="open-task-monitor" type="button" aria-haspopup="dialog" disabled>后台任务</button>
+      <button id="preview" type="button">生成 4K 预览</button>
+      <button id="open-normal-bake" type="button" aria-haspopup="dialog">烘焙高模法线</button>
+      <button id="open-render-settings" type="button">渲染设置</button>
+      <label><input id="auto-preview" type="checkbox">自动预览</label>
+    </div></details>
+    <details id="window-menu" class="paint-menu" name="paint-menubar-menu"><summary>窗口</summary><div class="paint-menu-content">
+      <label><input type="checkbox" data-show-panel="layers">图层</label>
+      <label><input type="checkbox" data-show-panel="properties">属性</label>
+      <label><input type="checkbox" data-show-panel="assets">素材库</label>
+      <button id="open-texture-sets" type="button">贴图组</button>
+      <button id="open-workspace-layouts" type="button" aria-haspopup="dialog" hidden>工作区布局</button>
+      <button id="assistant-menu" type="button">创作助手 <kbd>Alt+Enter</kbd></button>
+      <button id="open-shortcuts" type="button" aria-haspopup="dialog" aria-keyshortcuts="F1">快捷键设置 <kbd>F1</kbd></button>
+      <button id="open-studio-terms" type="button" aria-haspopup="dialog">术语对照</button>
+      <button id="reset-docks" type="button" title="恢复当前区域的默认停靠位置与大小">重置布局</button>
+    </div></details>
+    <button id="open-settings" type="button" aria-haspopup="dialog" title="设置 · ⌘ / Ctrl + ,">设置</button>
+  </nav>
+  <button type="button" data-interface-switch id="interface-mode">简易模式</button>
+  <nav class="area-switch" aria-label="制作区域">
+    <button type="button" data-area-mode="material" title="模型贴图、图层和材质" aria-pressed="false" disabled>创作</button>
+    <button type="button" data-area-mode="drawing" aria-pressed="true" title="独立素材与分层内容编辑" disabled>素材画布</button>
+    <button type="button" data-area-mode="modeling" aria-pressed="false" disabled>建模</button>
+    <button type="button" id="poster-workspace" aria-pressed="false" aria-haspopup="dialog" title="模型渲染、智能处理、海报排版和导出" disabled>海报</button>
+  </nav>
+  <nav id="studio-views" aria-label="创作视图" hidden>
+    <button data-canvas="viewport">3D 模型</button><button data-canvas="uv" title="完整 UV 贴图">2D 贴图</button><button data-canvas="both">双视图</button>
+  </nav>
+  <span class="window-project-title" hidden></span>
+  <div class="project-tools" role="group" aria-label="工程保存">
+    <button id="agent-follow" type="button" aria-pressed="false" aria-label="跟随智能体" disabled>
+      <svg viewBox="0 0 20 20" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"><path d="M7 3H3v4m10-4h4v4M3 13v4h4m10-4v4h-4"/><path d="M8 7v6l5-3Z" fill="currentColor" stroke-width="1"/></svg>
+      <span>跟随智能体</span>
+    </button>
+    <button id="render-background-status" type="button" aria-haspopup="dialog" hidden>
+      <svg viewBox="0 0 20 20" class="chrome-icon" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="2.5" y="5" width="15" height="11" rx="1.5"/><path d="M6 5 7 3.5h6L14 5"/><circle cx="10" cy="10.5" r="3"/></svg>
+      <span></span>
+    </button>
+    <div class="project-save-settings">
+      <label class="project-autosave" title="定时写入正式工程。关闭后，编辑仅写入恢复草稿。"><input id="project-autosave" type="checkbox" checked>自动保存</label>
+      <details class="paint-menu project-save-menu" name="paint-menubar-menu">
+        <summary aria-label="自动保存间隔" title="自动保存间隔">
+          <span id="project-autosave-interval">5 分钟</span>
+          <svg class="chrome-icon" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="m4 6 4 4 4-4"/></svg>
+        </summary>
+        <div class="paint-menu-content">
+          <button type="button" data-autosave-minutes="1" aria-pressed="false">1 分钟</button>
+          <button type="button" data-autosave-minutes="3" aria-pressed="false">3 分钟</button>
+          <button type="button" data-autosave-minutes="5" aria-pressed="true">5 分钟</button>
+          <button type="button" data-autosave-minutes="10" aria-pressed="false">10 分钟</button>
+          <button type="button" data-autosave-minutes="15" aria-pressed="false">15 分钟</button>
+        </div>
+      </details>
+    </div>
+    <div class="project-save-action">
+      <button id="project-save-button" type="button" aria-label="保存工程" title="保存工程 · ⌘ / Ctrl + S" disabled>
+        <svg class="chrome-icon" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M3 2.5h8.5l2 2V13a.5.5 0 0 1-.5.5H3a.5.5 0 0 1-.5-.5V3a.5.5 0 0 1 .5-.5Z M5 2.5V6h5V2.5 M5 13.5v-4h6v4"/></svg>
+      </button>
+      <button id="project-history-button" class="project-save-readout" type="button" aria-label="历史记录" title="历史记录" aria-haspopup="dialog" popovertarget="history-dialog" disabled>
+        <time id="project-last-save" aria-label="上次保存">—</time>
+        <output id="project-save-state" aria-label="工程保存状态" aria-live="polite"></output>
+        <svg class="chrome-icon" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.4" aria-hidden="true"><path d="m4 6 4 4 4-4"/></svg>
+      </button>
+    </div>
+
+    <button id="studio-export" disabled aria-haspopup="dialog" title="导出设置 · Ctrl+Shift+E">导出</button>
+  </div>
+</header>
+<section id="history-dialog" popover="auto" role="dialog" aria-labelledby="history-title">
+  <h2 id="history-title">历史记录</h2>
+  <div class="history-states"></div>
+  <output id="history-error" role="alert"></output>
+</section>
+<main id="workspace" data-work-area="drawing" hidden>
+  <aside class="tool-rail" aria-label="制作工具">
+    <button id="uv-select-tool" data-drawing-only type="button" title="矩形选区 · M · Shift 框选正方形" aria-label="矩形选区" aria-pressed="false">⬚</button>
+    <button id="uv-lasso-tool" data-drawing-only type="button" title="套索 · L" aria-label="套索" aria-pressed="false">◌</button>
+    <button id="uv-transform-tool" data-drawing-only type="button" title="自由变换 · V / ⌘T · Shift 限制拖动方向" aria-label="自由变换" aria-pressed="false" disabled>✥</button>
+    <button id="uv-text-tool" data-drawing-only type="button" title="文字工具 · T" aria-label="文字工具" aria-pressed="false">T</button>
+    <button id="uv-zoom-tool" data-drawing-only type="button" title="缩放工具 · Z · Option 单击缩小 · 双击工具以实际尺寸显示" aria-label="缩放工具" aria-pressed="false">⌕</button>
+    <div id="paint-color-controls" data-drawing-only role="group" aria-label="前景色和背景色" title="前景色与背景色 · X 交换 · D 恢复黑白">
+      <label class="foreground-swatch" title="前景色"><input id="foreground-color" type="color" aria-label="前景色" value="#000000"></label>
+      <label class="background-swatch" title="背景色"><input id="background-color" type="color" aria-label="背景色" value="#ffffff"></label>
+      <button id="swap-paint-colors" type="button" aria-label="交换前景色和背景色" title="交换前景色和背景色 · X"><svg viewBox="0 0 16 16" aria-hidden="true"><path d="M3 5h9l-3-3m3 3L9 8M13 11H4l3 3m-3-3 3-3"/></svg></button>
+      <button id="reset-paint-colors" type="button" aria-label="恢复黑白" title="前景黑色、背景白色 · D"><span></span></button>
+    </div>
+    <div id="surface-tool-buttons">
+        <button id="surface-orbit" type="button" aria-pressed="true" title="抓手 · H" aria-label="抓手">抓手</button>
+        <button id="surface-paint" type="button" aria-pressed="false" title="画笔 · B · Shift 拖动直线" aria-label="画笔">画笔</button>
+        <button id="surface-sample" type="button" aria-pressed="false" aria-label="取样" title="从模型表面取样 · I" hidden>取样</button>
+        <button id="surface-mask" aria-label="蒙版画笔" title="蒙版画笔 · Shift 拖动直线" type="button" aria-pressed="false">蒙版</button>
+        <button id="surface-fill" type="button" data-material-only aria-pressed="false" title="按面填蒙版 · 4">蒙版填充</button>
+      <button id="uv-eraser-tool" data-drawing-only type="button" title="橡皮擦 · E · Shift 拖动直线" aria-label="橡皮擦" aria-pressed="false">◇</button>
+    </div>
+    <button id="fill" title="新建填充层" aria-label="新建填充层">▧</button>
+    <button id="marking" title="新建参数化图形" type="button" aria-label="新建参数化图形" aria-haspopup="dialog"></button>
+    <button id="paint-layer" title="新建材质绘制层" aria-label="新建材质绘制层">＋</button>
+    <button id="decal" data-material-only title="在机体上放置贴花" aria-label="新建贴花层">▣</button>
+    <button id="projection" data-material-only title="编辑历史顶视贴花" aria-label="编辑历史顶视贴花" aria-pressed="false">✥</button>
+  </aside>
+  <div id="left-dock" class="dock-zone" data-area="left" aria-label="左侧停靠区" hidden></div>
+  <div id="left-splitter" class="dock-splitter" role="separator" aria-label="左侧停靠区宽度" aria-orientation="vertical" aria-controls="left-dock" tabindex="0" hidden></div>
+  <div class="work-area">
+  <section class="center">
+    <div class="bar view-tools">
+      <div id="canvas-document-tab" data-drawing-only role="group" aria-label="当前贴图文档"><span class="canvas-document-icon" aria-hidden="true"></span><strong id="canvas-document-name"></strong><span id="canvas-document-channel"></span></div>
+      <nav class="workspace-switch" data-outside-drawing aria-label="视图布局">
+        <button id="three" type="button" title="三维视图 · 1" aria-pressed="false" disabled>三维</button>
+        <button id="uv" type="button" title="UV 视图 · 2" aria-pressed="true" disabled>UV 检查</button>
+        <button id="split" type="button" title="三维与 UV · 3" aria-pressed="false" disabled>三维＋UV</button>
+      </nav>
+      <button id="fit">适应</button>
+      <div class="bar model-view-tools" role="group" aria-label="建模工具">
+        <select id="model-mode" aria-label="建模模式" title="切换物体与编辑模式 · Tab">
+          <option value="object">物体模式</option><option value="edit">编辑模式</option>
+        </select>
+        <div id="model-elements" class="bar model-tools-group" role="group" aria-label="选择类型" hidden>
+          <button type="button" data-model-element="vertex" aria-pressed="true" title="选择顶点 · 1">点</button>
+          <button type="button" data-model-element="edge" aria-pressed="false" title="选择边 · 2">边</button>
+          <button type="button" data-model-element="face" aria-pressed="false" title="选择面 · 3">面</button>
+        </div>
+        <button id="model-box-select" type="button" aria-label="框选物体或元素" aria-pressed="false"
+          title="框选穿透 · B · Shift 添加 · Alt 移除">框选</button>
+        <div class="bar model-tools-group" role="group" aria-label="变换">
+          <button type="button" data-model-tool="translate" aria-pressed="true" title="移动 · G">移动</button>
+          <button type="button" data-model-tool="rotate" aria-pressed="false" title="旋转 · R">旋转</button>
+          <button type="button" data-model-tool="scale" aria-pressed="false" title="缩放 · S">缩放</button>
+        </div>
+        <button id="model-wireframe" type="button" aria-pressed="false">线框</button>
+        <button id="model-ortho" type="button" aria-pressed="false">正交</button>
+        <button id="model-frame-selection" type="button" title="聚焦所选物体或元素 · ." disabled>聚焦所选</button>
+        <button id="model-local-view" type="button" aria-pressed="false" title="隔离所选物体 · /" disabled>局部视图</button>
+        <button id="model-outliner-toggle" type="button" aria-controls="model-outliner" aria-expanded="false">大纲</button>
+      </div>
+      <select id="source" aria-label="贴图对照"><option value="live">实时制作</option><option value="preview">烘焙预览</option><option value="original">原贴图</option></select>
+      <select id="channel" aria-label="预览贴图"><option value="color">颜色</option><option value="metallic">金属度</option><option value="roughness">粗糙度</option><option value="normal">法线</option><option value="height">高度</option><option value="emission">自发光</option><option value="alpha">不透明度</option><option value="ao">环境遮蔽</option><option value="coverage">写入诊断</option></select>
+      <select id="compare-preview" aria-label="贴图版本对照"><option value="">版本对照</option></select>
+      <button id="inspect-channel" data-outside-drawing aria-pressed="false" title="将所选贴图显示在三维模型上">模型贴图预览</button>
+      <button id="uv-locate" data-material-only type="button" aria-label="从模型定位 UV" aria-pressed="false" title="在模型上点选，定位对应的 UV">定位 UV</button>
+      <button id="focus-views" type="button" aria-label="视口专注模式" aria-pressed="false" title="视口专注模式 · Tab">⛶</button>
+    </div>
+      <div id="surface-tools" class="bar" role="group" aria-label="绘制工具">
+        <strong id="canvas-active-tool" data-drawing-only>抓手</strong>
+        <div id="canvas-navigation-options" class="bar" data-drawing-only>
+          <span id="canvas-zoom-directions" role="group" aria-label="缩放方向" hidden><button id="canvas-zoom-in-mode" type="button" aria-label="放大模式" aria-pressed="true">＋</button><button id="canvas-zoom-out-mode" type="button" aria-label="缩小模式" aria-pressed="false">−</button></span>
+          <button id="canvas-fit" type="button" title="适合屏幕 · ⌘0">适合屏幕</button><button id="canvas-actual" type="button" title="原 UV 比例 · ⌘1 · 停笔后自动提升至 4K">100%</button>
+          <span id="canvas-navigation-hint">空格拖动画布</span>
+        </div>
+        <form id="uv-transform-options" class="bar" data-drawing-only hidden>
+          <label>位移 X <input type="number" data-transform-field="x" min="-8192" max="8192" step="any"> px</label>
+          <label>位移 Y <input type="number" data-transform-field="y" min="-8192" max="8192" step="any"> px</label>
+          <label>宽度 <input type="number" data-transform-field="sx" min="5" max="800" step="any"> %</label>
+          <label>高度 <input type="number" data-transform-field="sy" min="5" max="800" step="any"> %</label>
+          <label>旋转 <input type="number" data-transform-field="angle" min="-360" max="360" step="any"> °</label>
+          <button id="uv-flip-x" type="button" aria-pressed="false">水平翻转</button>
+          <button id="uv-flip-y" type="button" aria-pressed="false">垂直翻转</button>
+          <label title="保留选区原位置的笔触"><input id="uv-transform-copy" type="checkbox">保留原件</label>
+          <button type="submit">应用</button><button id="uv-transform-cancel" type="button">取消</button>
+        </form>
+        <div id="uv-selection-options" class="bar" data-drawing-only hidden>
+          <output id="uv-selection-size"></output>
+          <button id="uv-transform-start" type="button" title="自由变换 · ⌘T">自由变换</button>
+          <button id="uv-selection-fill-material" type="button" title="用当前画笔材质填充选区 · Alt+Delete">填充材质</button>
+          <select id="uv-selection-mask-value" aria-label="选区蒙版值"><option value="0">遮盖</option><option value="1">恢复</option></select>
+          <button id="uv-selection-fill-mask" type="button" title="使用左侧蒙版值填充选区">填充蒙版</button>
+          <button id="uv-selection-erase" type="button" title="清除当前绘画图层在选区内的内容 · Delete">清除内容</button>
+          <button id="uv-selection-clear" type="button" title="取消选区 · ⌘D">取消选区</button>
+        </div>
+        <span id="surface-brush" hidden>
+          <select id="brush-preset" aria-label="画笔预设"><option value="">画笔预设</option><option value="hard">硬边</option><option value="soft">软边</option><option value="scuff">轻磨痕</option></select>
+          <label data-material-only title="模型单位 · [ 缩小 · ] 放大">半径 <input id="brush-radius" type="range" min=".02" max=".65" step=".01" value=".22"></label>
+          <label data-drawing-only title="4K 贴图像素 · [ 缩小 · ] 放大">半径 <input id="brush-uv-radius" type="range" min="2" max="256" step="1" value="48"><output id="brush-uv-size">48 px</output></label>
+          <label>硬度 <input id="brush-hardness" type="range" min="0" max="1" step=".05" value=".75"></label>
+          <label>强度 <input id="brush-opacity" type="range" min="0" max="1" step=".05" value="1"></label>
+          <label title="数位笔压力影响画笔、橡皮擦和蒙版画笔的强度"><input id="brush-uv-pressure" type="checkbox" checked>压感强度</label>
+          <button id="brush-mirror" type="button" data-material-only aria-pressed="false" title="沿 示例模型 中线镜像笔触 · L">左右镜像</button>
+        </span>
+        <span id="surface-material" hidden>
+          <input id="brush-ink-color" type="color" aria-label="画笔颜色" title="画笔颜色">
+          <label><input id="brush-color" type="checkbox" checked>颜色</label>
+          <label><input id="brush-metallic" type="checkbox">金属</label>
+          <label><input id="brush-roughness" type="checkbox" checked>粗糙</label>
+          <label><input id="brush-normal" type="checkbox" checked>法线</label>
+          <label><input id="brush-height" type="checkbox" checked>高度</label>
+          <label><input id="brush-emission" type="checkbox" checked>发光</label>
+          <label><input id="brush-alpha" type="checkbox" checked>透明</label>
+          <label><input id="brush-ao" type="checkbox" checked>AO</label>
+          <label data-material-only><input id="brush-erase" type="checkbox" title="橡皮擦 · E">擦除</label>
+        </span>
+        <label id="surface-mask-ink" hidden>蒙版 <select id="brush-ink"><option value="0">黑色（遮盖）</option><option value="1">白色（恢复）</option><option value="custom" hidden>当前灰度</option></select></label>
+        <label id="surface-fill-region" data-material-only hidden>范围 <select id="fill-region" aria-label="蒙版填充范围"><option value="polygon">多边形</option><option value="triangle">三角面</option><option value="mesh">连通网格</option><option value="island">UV 岛</option></select></label>
+        <span id="surface-hint" role="status"></span>
+      </div>
+    <div class="view-panes">
+    <div id="viewport" aria-label="真实 示例模型 3D 视图" hidden>
+      <div class="vp-axis" data-axis-space="blender" aria-hidden="true"></div>
+      <aside id="display-sidebar" aria-label="3D 视图显示">
+        <button id="display-toggle" type="button" aria-controls="display-options" aria-expanded="false" aria-label="展开视口显示侧栏" title="视口显示 · N">
+          <svg viewBox="0 0 12 12" aria-hidden="true" focusable="false"><path d="m7.5 2.5-3.5 3.5 3.5 3.5"/></svg>
+          <span aria-hidden="true">显示</span>
+        </button>
+        <section id="display-options" aria-label="视口显示" inert>
+          <details class="display-section" open>
+            <summary>灯光</summary>
+            <div class="display-fields">
+              <label>环境 <select data-scene="environment"><option value="studio">棚拍</option><option value="soft">柔光</option><option value="daylight">日光</option></select></label>
+              <label>旋转 <span><input type="range" data-scene="rotation" min="0" max="360" step="1"><output></output></span></label>
+              <label>曝光 <span><input type="range" data-scene="exposure" min="-4" max="4" step=".1"><output></output></span></label>
+              <label>环境反射 <span><input type="range" data-scene="environmentStrength" min="0" max="3" step=".05"><output></output></span></label>
+            </div>
+          </details>
+          <details class="display-section" open>
+            <summary>场景</summary>
+            <div class="display-fields">
+              <label>背景 <select data-scene="background"><option value="gradient">渐变</option><option value="solid">纯色</option><option value="transparent">棋盘格</option></select></label>
+              <div class="bar"><label><input type="checkbox" data-scene="grid">网格</label><label><input type="checkbox" data-scene="ground">地面阴影</label></div>
+            </div>
+          </details>
+          <button id="reset-display" type="button">重置显示</button>
+        </section>
+      </aside>
+      <span id="brush-cursor" class="brush-cursor" aria-hidden="true" hidden></span>
+      <span id="mirror-cursor" class="brush-cursor" aria-hidden="true" hidden></span>
+      <span id="model-marquee" aria-hidden="true" hidden></span>
+      <div id="projector-gizmo" role="group" aria-label="三维贴花变换" hidden>
+        <button data-project-tool="move" title="拖动贴花位置">移动</button>
+        <button data-project-tool="aim" title="拖动调整投影方向">方向</button>
+        <button data-project-tool="scale" title="拖动缩放">缩放</button>
+        <button data-project-tool="rotate" title="拖动旋转">旋转</button>
+      </div>
+    </div>
+    <div id="view-splitter" class="dock-splitter" role="separator" aria-label="3D 视图宽度" aria-orientation="vertical" aria-controls="viewport" tabindex="0" hidden></div>
+    <div id="uv-view" aria-label="贴图画布" tabindex="-1">
+      <img id="texture" alt="UV 贴图" draggable="false">
+      <canvas id="live-uv" aria-label="实时 UV 贴图" width="256" height="256" hidden></canvas>
+      <canvas id="uv-guide" aria-hidden="true" width="256" height="256" hidden></canvas>
+      <svg id="uv-selection-overlay" aria-hidden="true" hidden><polygon id="uv-selection-border"></polygon><path id="uv-lasso-border"></path><g id="uv-selection-handles"></g></svg>
+      <span id="uv-brush-cursor" class="brush-cursor" aria-hidden="true" hidden></span>
+      <div id="uv-wipe-overlay" hidden><img id="uv-wipe-texture" alt="当前 UV 贴图" draggable="false"></div>
+      <span id="uv-pin" aria-hidden="true" hidden></span>
+      <label id="uv-wipe-control" hidden>版本分割 <input id="uv-wipe" type="range" min="0" max="100" value="50"></label><p id="uv-unavailable" hidden>此来源没有所选贴图。</p>
+      <output id="uv-version"></output>
+      <div class="uv-controls" aria-label="UV 导航">
+        <button id="uv-pin-edit" type="button" title="在二维素材画布打开定位点" hidden>到素材画布</button>
+        <button id="uv-pin-clear" type="button" aria-label="清除 UV 定位" title="清除 UV 定位" hidden>清除定位</button>
+        <button id="uv-guide-toggle" type="button" aria-pressed="true" title="显示可绘制 UV 区域轮廓">轮廓</button>
+        <button id="uv-out" aria-label="缩小 UV">−</button>
+        <button id="uv-reset" title="适应 UV 视图">100%</button>
+        <button id="uv-in" aria-label="放大 UV">＋</button>
+      </div>
+    </div>
+    <div id="projection-view" hidden><div class="projection-tools" role="group" aria-label="投影变换">
+        <button data-transform="move" aria-pressed="true">移动</button>
+        <button data-transform="scale" aria-pressed="false">缩放</button>
+        <button data-transform="rotate" aria-pressed="false">旋转</button>
+        <select id="projection-guide" aria-label="投影参考"><option value="silhouette">机体轮廓</option><option value="receiver">接收范围</option><option value="protected">保护区</option><option value="">无参考</option></select>
+      </div><div id="projection-frame"><img id="projection-reference" alt="" draggable="false"><img id="projection-art" alt="当前贴花" draggable="false" hidden></div><p>拖入素材创建贴花，拖动贴花调整投影</p></div>
+    </div>
+    <div class="view-status"><div id="canvas-status" data-drawing-only><label title="按 4096px 原 UV 计算比例；绘制时快速预览，停笔后自动合成 4K"><input id="canvas-zoom-percent" type="number" aria-label="画布缩放比例" min="1" max="1600" step="any" value="100"> %</label><span title="工程贴图规格">文档 4096 × 4096 px</span><output id="canvas-pointer" aria-label="画布像素坐标"></output></div><p id="viewport-status"></p><output id="live-resolution" aria-label="实际预览分辨率" hidden></output><button id="retry-live-detail" type="button" hidden>重试 4K</button><output id="model-status" title="建模修改随工程自动保存，可在材质区继续涂装">点击模型选择物体</output><button id="exit-mask-inspection" type="button" hidden>退出蒙版检查</button><button id="exit-layer-isolation" type="button" hidden>退出独显</button><output id="preview-state"></output><output id="model-geometry-status" role="status" hidden></output><button id="model-geometry-retry" type="button" hidden>重试表面准备</button><a id="model-geometry-log" target="_blank" hidden>建模日志</a></div>
+  </section>
+  <dialog class="image-organizer" id="shelf-properties" aria-labelledby="shelf-heading">
+    <form>
+      <strong id="shelf-heading">整理图片</strong>
+      <label>显示名称<input id="shelf-alias" maxlength="80" autocomplete="off"></label>
+      <label>分类<input id="shelf-category" maxlength="21" autocomplete="off"></label>
+      <div id="shelf-choices"></div>
+      <label class="shelf-check"><input id="shelf-remove-group" type="checkbox">移除分类</label>
+      <div id="shelf-tag-mode" hidden role="group" aria-label="标签操作">
+        <button type="button" data-mode="append">追加</button><button type="button" data-mode="remove">移除指定标签</button><button type="button" data-mode="replace">替换全部标签</button>
+      </div>
+      <label><span id="shelf-tag-label">标签</span><input id="shelf-tags" maxlength="300" placeholder="用逗号分隔，例如 长门，白无垢"></label>
+      <small id="shelf-explain">整理信息按项目保存在本机，原始图片和文件名保持不变。</small>
+      <output role="alert" id="shelf-error"></output>
+      <footer><button type="button" id="shelf-cancel">取消</button><button type="submit">保存</button></footer>
+    </form>
+  </dialog>
+  <dialog class="image-organizer" id="shelf-uses" aria-label="定位贴花">
+    <strong>选择要定位的贴花图层</strong><section></section>
+    <form method="dialog"><footer><button>关闭</button></footer></form>
+  </dialog>
+  <div id="bottom-splitter" class="dock-splitter" role="separator" aria-label="底部停靠区高度" aria-orientation="horizontal" aria-controls="bottom-dock" tabindex="0"></div>
+  <div id="bottom-dock" class="dock-zone" data-area="bottom" aria-label="底部停靠区">
+  <section class="dock-panel asset-shelf" data-panel="assets" aria-label="素材库">
+    <div class="dock-title"></div>
+    <div class="dock-content">
+    <div id="paint-library"></div>
+    <div id="image-library">
+    <div class="shelf-header">
+      <select id="shelf-filter" aria-label="筛选项目图片"><option value="all">全部图片</option></select>
+      <input id="asset-search" class="editor-search-field" type="search" placeholder="名称、分类或标签" aria-label="搜索素材">
+      <button id="shelf-clear" type="button" title="清空搜索与筛选" hidden>重置</button>
+      <div class="shelf-actions" id="shelf-actions">
+        <button id="asset-view" type="button" title="查看素材大图" aria-label="查看素材大图" disabled>查看</button>
+        <button id="uv-add-image" data-drawing-only type="button" disabled>置入素材文档</button>
+        <select id="asset-role" aria-label="素材用途"></select><button id="apply-asset" type="button">应用到图层</button>
+        <label class="upload">＋ 导入图片<input id="upload" type="file" accept="image/png,image/jpeg,image/webp" multiple></label>
+      </div>
+    </div>
+    <div id="shelf-tools">
+      <button id="shelf-more" type="button" aria-expanded="false" title="贴图用途、灰度蒙版、排序和整理">更多操作</button>
+      <button id="shelf-multi" type="button" title="多选图片，也可用 Ctrl 或 Shift 点击">多选</button>
+      <button id="shelf-all" type="button" hidden>全选</button>
+      <button id="shelf-star" type="button" disabled aria-label="收藏图片"></button>
+      <button id="shelf-catalog" type="button">索引</button>
+      <button id="shelf-edit" type="button" title="设置分类、名称和标签" disabled>整理</button>
+      <select id="shelf-sort" aria-label="项目图片排序"><option value="default">默认顺序</option><option value="name">按名称</option><option value="stars">收藏优先</option><option value="size">大图优先</option></select>
+      <output id="shelf-count" aria-live="polite"></output>
+      <button type="button" id="shelf-source" hidden>找原图</button>
+      <button id="shelf-find" type="button" hidden>定位贴花</button>
+      <div class="chromove-asset-actions" id="model-asset-actions" hidden>
+      <button type="button" id="model-place" title="选择图片，按 Enter 后点选落点，也可直接拖放">放置贴花</button>
+      <button type="button" id="model-directed" title="点选中心，再点选横向，Alt 加保护面">两点定向</button>
+      <button type="button" id="model-compare" title="按住查看选中的图片，松开恢复当前贴花">按住对比</button>
+      <button type="button" id="model-replace" title="保留位置、角度、图层顺序和蒙版">原位替换</button>
+      <button type="button" id="asset-quick" title="对所选素材进行镜像、裁切或独立缩放">快速修图</button>
+      <button type="button" id="asset-draw" title="在素材画布编辑所选图片的分层副本">分层编辑</button>
+      <output id="model-asset-info"></output>
+    </div>
+    </div>
+    <output id="shelf-message" hidden role="status"></output>
+    <div id="assets"></div>
+    </div>
+    </div>
+  </section>
+  </div>
+  <section id="shader-editor" aria-label="着色器编辑器"></section>
+  </div>
+  <div id="inspector-splitter" class="dock-splitter" role="separator" aria-label="右侧停靠区宽度" aria-orientation="vertical" aria-controls="paint-inspector" tabindex="0"></div>
+  <div class="dock-zone" data-area="right" id="paint-inspector" aria-label="右侧停靠区">
+    <section class="dock-panel layer-stack" data-panel="layers" aria-label="图层列表">
+      <div class="dock-title"></div>
+      <div id="drawing-layer-actions" data-drawing-only role="group" aria-label="图层列表工具栏"><button id="add-layer-effect" type="button" aria-label="添加蒙版效果" title="添加效果（生成器 / 色阶 / 反相）" disabled>效果</button><button id="add-layer-mask" type="button" aria-label="添加蒙版" title="添加或管理蒙版（黑色 / 白色 / 反相 / 清空）" disabled>蒙版</button><button id="delete-material-layer" type="button" aria-label="删除所选" title="删除当前选中的效果、蒙版或图层 · Delete" disabled>删除</button></div>
+      <div class="dock-content">
+      <div class="material"><div><small>贴图组</small><strong>示例模型</strong></div><span>表面涂装</span></div>
+      <div class="layer-heading"><button id="add-folder" type="button" title="新建图层组 · ⌘G">＋ 图层组</button>
+        <div class="layer-heading-actions">
+          <button id="toggle-layer-search" type="button" aria-label="搜索图层" aria-controls="layer-search" aria-expanded="false" title="按图层名称搜索">搜索图层</button>
+          <select id="layer-channel" aria-label="图层的贴图类型">
+            <option value="">全部贴图</option><option value="color">颜色</option><option value="metallic">金属度</option><option value="roughness">粗糙度</option><option value="normal">法线</option><option value="height">高度</option><option value="emission">自发光</option><option value="alpha">不透明度</option><option value="ao">环境遮蔽</option>
+          </select>
+        </div>
+      </div>
+      <div id="drawing-layer-settings" data-drawing-only>
+        <button id="studio-lock" type="button" disabled aria-label="锁定图层"></button>
+        <select id="drawing-layer-blend" aria-label="图层混合模式"><option value="normal">正常</option><option value="multiply">正片叠底</option><option value="screen">滤色</option><option value="overlay">叠加</option></select>
+        <label><span id="drawing-opacity-label">不透明度</span> <input id="drawing-layer-opacity" data-scrub-default="100" type="number" aria-label="图层不透明度" min="0" max="100" step="1" value="100"> %</label>
+      </div>
+      <input id="layer-search" class="editor-search-field" type="search" aria-label="图层名称" placeholder="图层名称" autocomplete="off" hidden>
+      <p id="layer-search-empty" role="status" hidden>没有匹配图层</p>
+      <div id="layers"></div><div class="material-stack-blank"></div>
+      </div>
+    </section>
+    <section class="dock-panel" data-panel="properties" aria-label="属性">
+      <div class="dock-title"></div>
+      <div class="dock-content"><form id="properties"></form></div>
+    </section>
+  </div>
+  <aside id="model-outliner" aria-label="模型结构" hidden>
+    <header><strong>模型结构</strong><output aria-label="对象数量"></output><button id="model-show-all" type="button" aria-label="显示全部物体" title="显示全部物体 · Alt+H" disabled></button><button id="model-outliner-close" type="button" aria-label="收起模型结构">×</button></header>
+    <input type="search" aria-label="搜索物体" placeholder="搜索物体">
+    <ul aria-label="物体列表"></ul>
+    <p>正在载入场景…</p>
+    <form id="model-numeric" aria-label="数值变换">
+      <div class="model-numeric-heading"><strong>数值变换</strong><small>世界坐标</small></div>
+      <fieldset disabled>
+        <legend>移动增量</legend>
+        <div class="model-numeric-axes">
+          <label>X <input type="number" step="any" value="0" required></label>
+          <label>Y <input type="number" step="any" value="0" required></label>
+          <label>Z <input type="number" step="any" value="0" required></label>
+        </div>
+        <div class="model-numeric-footer"><output aria-live="polite"></output><button type="submit">应用</button></div>
+      </fieldset>
+    </form>
+  </aside>
+  <div id="dock-guide" aria-hidden="true" hidden></div>
+</main>
+<main id="empty" class="project-welcome" aria-labelledby="welcome-title" hidden>
+  <section id="welcome-card">
+    <div class="welcome-cover">
+      <h1 id="welcome-title" class="welcome-brand"><img src="/chromove-lockup.svg" alt="Chromove" draggable="false"></h1>
+      <span id="welcome-version"></span>
+      <span class="welcome-caption">折面　/　Fold</span>
+    </div>
+    <div class="welcome-body">
+      <div class="welcome-columns">
+        <div>
+          <h2>新建工程<button type="button" data-interface-switch id="welcome-mode" data-icon="material"><span>简易模式</span></button></h2>
+          <button id="welcome-design" type="button" data-icon="image">新建贴图</button>
+          <div id="welcome-templates"></div>
+        </div>
+        <div id="welcome-recent">
+          <h2>最近的工程</h2>
+          <ul id="welcome-recent-items"></ul>
+          <p id="welcome-none" hidden>暂无最近的工程</p>
+          <button id="welcome-open" type="button" data-icon="search" title="搜索全部工程">全部工程</button>
+        </div>
+      </div>
+      <div class="welcome-columns welcome-footer">
+        <div>
+          <button id="welcome-import" type="button" data-icon="folder">打开工程文件</button>
+          <button id="welcome-resume" type="button" data-icon="history" hidden><span>继续上次会话</span></button>
+        </div>
+        <div>
+          <button id="welcome-model" type="button" data-icon="meshObject">导入模型</button>
+          <button id="welcome-settings" type="button" data-icon="settings">设置</button>
+        </div>
+      </div>
+      <p id="welcome-error" role="alert"></p>
+    </div>
+  </section>
+</main>
+<dialog id="welcome-dialog" aria-labelledby="welcome-title"></dialog>
+<dialog id="settings-dialog" aria-labelledby="settings-title">
+  <header><div><strong id="settings-title">设置</strong><small>Chromove工作台 · <a href="/license" target="_blank" rel="noopener">GPL-3.0-only</a></small></div><button id="close-settings" type="button" aria-label="关闭设置">✕</button></header>
+  <div class="settings-search"><input id="settings-search" type="search" role="combobox" aria-label="搜索设置或快捷键" aria-controls="settings-results" aria-autocomplete="list" aria-expanded="false" placeholder="搜索设置或快捷键"><div id="settings-results" role="listbox" hidden></div><span id="settings-search-message" role="status"></span></div>
+  <div class="settings-body">
+    <nav role="tablist" aria-label="设置分类" aria-orientation="vertical">
+      <button id="settings-tab-interface" type="button" role="tab" data-settings-tab="interface" aria-controls="settings-interface" aria-selected="true">界面</button>
+      <button id="settings-tab-saving" type="button" role="tab" data-settings-tab="saving" aria-controls="settings-saving" aria-selected="false" tabindex="-1">编辑与保存</button>
+      <button id="settings-tab-input" type="button" role="tab" data-settings-tab="input" aria-controls="settings-input" aria-selected="false" tabindex="-1">输入与导航</button>
+      <button id="settings-tab-preview" type="button" role="tab" data-settings-tab="preview" aria-controls="settings-preview" aria-selected="false" tabindex="-1">性能与预览</button>
+      <button id="settings-tab-storage" type="button" role="tab" data-settings-tab="storage" aria-controls="settings-storage" aria-selected="false" tabindex="-1">缓存与暂存盘</button>
+      <button id="settings-tab-shortcuts" type="button" role="tab" data-settings-tab="shortcuts" aria-controls="settings-shortcuts" aria-selected="false" tabindex="-1">快捷键</button>
+      <div class="settings-transfer"><button id="import-settings" type="button">导入设置…</button><button id="export-settings" type="button">导出设置</button><input id="settings-file" type="file" accept=".json,application/json" aria-label="导入设置文件" hidden></div>
+    </nav>
+    <form id="settings-form">
+      <section id="settings-interface" role="tabpanel" aria-labelledby="settings-tab-interface" data-settings-section="interface">
+        <h2>界面</h2><p class="settings-hint">调整工作台的间距、动态效果和启动工作区。</p>
+        <label>界面密度<select data-group="preferences" data-setting="density" aria-label="界面密度"><option value="compact">紧凑</option><option value="comfortable">舒适</option></select></label>
+        <label>动态效果<select data-group="preferences" data-setting="motion" aria-label="动态效果"><option value="system">跟随系统</option><option value="full">开启</option><option value="reduced">关闭</option></select></label>
+        <label>启动工作区<select data-group="preferences" data-setting="startupArea" aria-label="启动工作区"><option value="last">上次使用的工作区</option><option value="modeling">建模</option><option value="material">创作</option><option value="drawing">素材画布</option></select></label>
+      </section>
+      <section id="settings-saving" role="tabpanel" aria-labelledby="settings-tab-saving" data-settings-section="saving" hidden>
+        <h2>编辑与保存</h2>
+        <label class="settings-check"><input type="checkbox" data-group="autoSave" data-setting="enabled" aria-label="自动保存正式工程">自动保存正式工程</label>
+        <label>自动保存间隔<select data-group="autoSave" data-setting="minutes" aria-label="自动保存间隔"></select></label>
+        <p class="settings-hint">关闭自动保存后，编辑仍会写入恢复草稿。</p>
+        <label>历史记录上限<input type="number" min="5" max="1000" step="1" required data-group="preferences" data-setting="historyLimit" aria-label="历史记录上限" aria-describedby="history-limit-hint"></label>
+        <p id="history-limit-hint" class="settings-hint">每个工程可保留 5–1000 步。调低后，下次编辑或查看工程历史时会清除超出的记录，优先保留最近的撤销步骤。</p>
+        <p id="settings-history-usage" class="settings-hint" role="status"></p>
+      </section>
+      <section id="settings-input" role="tabpanel" aria-labelledby="settings-tab-input" data-settings-section="input" hidden>
+        <h2>输入与导航</h2>
+        <label class="settings-check"><input type="checkbox" data-group="preferences" data-setting="invertZoom">反转3D 视图缩放方向</label>
+        <label class="settings-check"><input type="checkbox" data-group="preferences" data-setting="orbitSelection">绕选中物体旋转</label>
+        <label class="settings-check"><input type="checkbox" data-group="preferences" data-setting="laptopViews">无小键盘视图快捷键</label>
+        <p class="settings-hint">启用后可在「快捷键」中设置前视、右视和顶视的组合键。单按数字仍可切换点、边、面。</p>
+      </section>
+      <section id="settings-preview" role="tabpanel" aria-labelledby="settings-tab-preview" data-settings-section="preview" hidden>
+        <h2>性能与预览</h2>
+        <label class="settings-check"><input id="settings-auto-detail" data-group="preferences" data-setting="autoDetail" type="checkbox">素材画布高清预览</label>
+        <label>素材画布停笔等待<span><input id="settings-detail-delay" data-group="preferences" data-setting="detailDelay" aria-label="素材画布停笔等待时间" type="range" min="300" max="5000" step="100"><output></output></span></label>
+        <p class="settings-hint">模型按贴图组分辨率预览。此处仅调整二维画布的预览。</p>
+      </section>
+      <section id="settings-storage" role="tabpanel" aria-labelledby="settings-tab-storage" hidden data-settings-section="storage" style="overflow-wrap:anywhere">
+        <h2>贴图预览缓存</h2>
+        <p id="storage-usage" class="settings-hint"></p>
+        <button type="button" id="storage-clear">清理预览缓存</button>
+        <div id="storage-fields" hidden>
+          <p id="storage-cache"></p>
+          <button type="button" id="storage-pick">选择缓存目录…</button> <button type="button" id="storage-reset">使用默认目录</button>
+          <label>缓存上限（GiB）<select id="storage-limit"><option>1</option><option>2</option><option>4</option><option>8</option><option>16</option><option>32</option><option>64</option></select></label>
+          <h2>暂存盘</h2>
+          <p class="settings-hint">渲染、导出和模型转换按顺序尝试可用目录。工程与撤销记录保留原位。</p>
+          <div id="storage-list"></div><p id="storage-fallback" class="settings-hint"></p>
+          <button type="button" id="storage-add">添加暂存目录…</button>
+          <label>最低保留空间（GiB）<input id="storage-reserve" inputmode="numeric" maxlength="3" size="4"></label>
+        </div>
+        <p id="storage-status" role="status" class="settings-hint"></p>
+      </section>
+      <section id="settings-shortcuts" role="tabpanel" aria-labelledby="settings-tab-shortcuts" data-settings-section="shortcuts" hidden>
+        <h2>快捷键</h2><p class="settings-hint">可按命令名称或按键搜索。</p>
+        <dl class="settings-shortcuts"><dt>快捷键设置</dt><dd>F1</dd><dt>素材库／图层／属性／模型结构</dt><dd>F6 / F7 / F8 / F9</dd><dt>取消选区／重新选择</dt><dd>Mod+D / Mod+Shift+D</dd><dt>钢笔／建立选区</dt><dd>P / Mod+Enter</dd><dt>渐变与油漆桶</dt><dd>G / Shift+G</dd><dt>选择并导出</dt><dd>Mod+Shift+E</dd><dt>快速导出游戏涂装</dt><dd>Mod+E</dd><dt>打开设置</dt><dd>Mod+,</dd><dt>搜索命令</dt><dd>F3 / Mod+K</dd><dt>快速收藏</dt><dd>Q</dd><dt>切换工作区</dt><dd>Ctrl+PageUp / PageDown</dd><dt>重置参数</dt><dd>悬停后按 Backspace</dd><dt>打开工程</dt><dd>Mod+O</dd><dt>矩形选区／套索</dt><dd>M / L</dd><dt>自由变换</dt><dd>Mod+T</dd><dt>交换颜色／恢复黑白</dt><dd>X / D</dd><dt>取样／缩放</dt><dd>I / Z</dd><dt>调整笔刷大小</dt><dd>[ / ]</dd><dt>临时抓手</dt><dd>空格 + 拖动</dd><dt>适应画布／实际大小</dt><dd>Mod+0 / Mod+1</dd><dt>撤销／重做</dt><dd>Mod+Z / Mod+Shift+Z</dd><dt>物体／编辑模式</dt><dd>Tab</dd><dt>点／边／面</dt><dd>1 / 2 / 3</dd><dt>移动／旋转／缩放</dt><dd>G / R / S</dd><dt>约束轴／切换坐标</dt><dd>X / Y / Z；重复按同一轴</dd><dt>平面约束</dt><dd>Shift + X / Y / Z</dd><dt>确认／取消变换</dt><dd>Enter / Esc；左键 / 右键</dd><dt>精调／增量吸附</dt><dd>Shift / Ctrl</dd><dt>输入下一数值分量</dt><dd>Tab</dd><dt>前／右／顶视</dt><dd>小键盘 1 / 3 / 7</dd><dt>建模视口侧栏</dt><dd>N</dd></dl>
+      </section>
+    </form>
+  </div>
+  <label id="settings-import-tools" hidden><input type="checkbox">同时应用旧备份中的画笔和视口参数</label>
+  <p id="settings-error" role="alert"></p>
+  <footer><button id="reset-settings" type="button">恢复默认</button><output id="settings-save-state">设置保存在此浏览器</output><button id="cancel-settings" type="button">取消</button><button id="save-settings" type="submit" form="settings-form" class="primary">保存设置</button></footer>
+</dialog>
+<dialog id="task-monitor" class="workbench-picker" aria-labelledby="task-monitor-title">
+  <header><strong id="task-monitor-title">后台任务</strong><button id="close-task-monitor" type="button">关闭</button></header>
+  <div class="task-monitor-filters" role="group" aria-label="筛选任务">
+    <button type="button" data-task-filter="all" aria-pressed="true">全部</button>
+    <button type="button" data-task-filter="active" aria-pressed="false">进行中</button>
+    <button type="button" data-task-filter="completed" aria-pressed="false">已完成</button>
+    <button type="button" data-task-filter="stopped" aria-pressed="false">已中止</button>
+  </div>
+  <ul id="task-monitor-list" class="task-monitor-list" aria-label="任务列表"></ul>
+  <p id="task-monitor-empty" class="picker-message" role="status"></p>
+  <section id="task-monitor-detail" class="task-monitor-detail" aria-label="所选任务详情" hidden>
+    <p id="task-monitor-stage" role="status"></p>
+    <progress id="task-monitor-progress" aria-label="采样进度" hidden></progress>
+    <details id="task-monitor-log">
+      <summary>运行日志</summary>
+      <div><button id="task-monitor-refresh-log" type="button">刷新日志</button><output id="task-monitor-log-status"></output></div>
+      <pre id="task-monitor-log-text"></pre>
+    </details>
+  </section>
+  <footer>
+    <p id="task-monitor-error" role="alert"></p>
+    <a id="task-monitor-download" class="task-download" hidden>下载产物</a>
+    <button id="task-monitor-cancel" type="button" hidden>取消任务</button>
+    <button id="task-monitor-retry" type="button" hidden>重试任务</button>
+  </footer>
+</dialog>
+<dialog id="workspace-layouts" class="workbench-picker" aria-labelledby="workspace-layouts-title">
+  <header><strong id="workspace-layouts-title">工作区布局</strong><button id="close-workspace-layouts" type="button">关闭</button></header>
+  <div class="workspace-layout-body">
+    <p id="workspace-layout-source">当前布局</p>
+    <div id="workspace-layout-previews" class="workspace-layout-previews"></div>
+  </div>
+  <footer>
+    <p id="workspace-layout-error" role="alert"></p>
+    <input id="workspace-layout-file" type="file" accept=".json,application/json" aria-label="工作区布局文件" hidden>
+    <button id="export-workspace-layouts" type="button">导出当前布局</button>
+    <button id="import-workspace-layouts" type="button">选择布局文件…</button>
+    <button id="apply-workspace-layouts" class="primary" type="button" hidden>应用布局</button>
+  </footer>
+</dialog>
+<dialog id="command-picker" class="workbench-picker" aria-labelledby="command-picker-title">
+  <header><strong id="command-picker-title">搜索命令</strong><button id="close-command-picker" type="button">关闭</button></header>
+  <div class="picker-search">
+    <svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.3" aria-hidden="true"><circle cx="6.8" cy="6.8" r="4"/><path d="m10 10 3.4 3.4"/></svg>
+    <input id="command-search" type="search" role="combobox" aria-label="搜索命令" aria-autocomplete="list" aria-controls="command-results" aria-expanded="false" placeholder="输入命令名称" autocomplete="off" autofocus>
+  </div>
+  <div id="command-results" class="picker-results" role="listbox" aria-label="可用命令" hidden></div>
+  <p class="picker-message" id="command-results-message" role="status"></p>
+  <small id="command-hint"></small>
+</dialog>
+<dialog id="open-project-dialog" class="workbench-picker" aria-labelledby="open-project-title">
+  <header><strong id="open-project-title">打开工程</strong><button id="cancel-open-project" type="button">关闭</button></header>
+  <div class="picker-search">
+    <svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.3" aria-hidden="true"><circle cx="6.8" cy="6.8" r="4"/><path d="m10 10 3.4 3.4"/></svg>
+    <input id="project-search" type="search" role="combobox" aria-label="搜索工程" aria-autocomplete="list" aria-controls="project-results" aria-expanded="false" placeholder="搜索工程名称或 ID" autocomplete="off" autofocus>
+  </div>
+  <div id="project-results" class="picker-results" role="listbox" aria-label="涂装工程" hidden></div>
+  <p class="picker-message" id="project-results-message" role="status"></p>
+  <footer><p id="open-project-error" role="alert"></p><button id="confirm-open-project" class="primary" type="button" disabled>打开工程</button></footer>
+</dialog>
+<dialog id="project-dialog" aria-labelledby="project-dialog-title">
+  <header><strong id="project-dialog-title">工程详情</strong><button id="close-project-dialog" type="button">关闭</button></header>
+  <section class="project-dialog-content">
+    <dl>
+      <dt>名称</dt><dd id="project-detail-name">未打开工程</dd>
+      <dt>修订</dt><dd id="revision"></dd>
+      <dt>工程 ID</dt><dd id="project-detail-id"></dd>
+      <dt>工作色彩空间</dt><dd id="project-detail-color"></dd>
+      <dt>保存时间</dt><dd id="project-detail-updated"></dd>
+    </dl>
+  </section>
+</dialog>
+<dialog id="legacy-model-dialog" aria-labelledby="legacy-model-title">
+  <header><strong id="legacy-model-title">旧模型兼容性</strong></header>
+  <section class="project-dialog-content"><p id="legacy-model-message"></p></section>
+  <form method="dialog" class="legacy-model-actions"><button autofocus>知道了</button></form>
+</dialog>
+<dialog id="paint-render-dialog" aria-labelledby="paint-render-title">
+  <header><strong id="paint-render-title">路径追踪出图</strong><button id="close-paint-render" type="button" autofocus>关闭</button></header>
+  <div class="paint-render-body">
+    <section class="paint-render-image" aria-label="渲染结果">
+      <img id="paint-render-image" alt="渲染结果" decoding="async" hidden>
+      <p id="paint-render-placeholder">还没有渲染结果</p>
+    </section>
+    <section class="paint-render-tasks" aria-label="渲染任务">
+      <div id="paint-render-info" role="status"></div>
+      <progress id="paint-render-samples" aria-label="实际采样进度" hidden></progress>
+      <p id="paint-render-error" role="alert"></p>
+      <div class="paint-render-actions">
+        <button id="cancel-paint-render" type="button" hidden>取消渲染</button>
+        <button id="retry-paint-render" type="button" hidden>重试此修订</button>
+        <a id="paint-render-log" target="_blank" rel="noopener" hidden>查看日志</a>
+      </div>
+      <div id="paint-render-list" aria-label="最近的出图任务"></div>
+    </section>
+  </div>
+  <footer>
+    <div>
+      <label>输出 <select id="paint-render-format" aria-label="出图格式">
+        <option value="png">PNG 8 位</option><option value="png16">PNG 16 位</option>
+        <option value="exr16">OpenEXR 16 位浮点</option>
+        <option value="exr32">OpenEXR 32 位浮点</option>
+      </select></label>
+      <label>色彩空间<select id="paint-render-png-space" aria-label="出图 PNG 色彩空间"></select></label>
+      <label hidden>色彩空间 <select id="paint-render-space" aria-label="出图 EXR 色彩空间"></select></label>
+      <small id="paint-render-summary"></small>
+    </div>
+    <div class="paint-render-actions">
+      <a id="paint-render-download" hidden>下载 PNG</a>
+      <a id="paint-render-passes" hidden>下载渲染通道 EXR</a>
+      <a id="paint-render-report" target="_blank" rel="noopener" hidden>校验报告</a>
+      <button id="paint-render-settings" type="button">设置</button>
+      <button id="start-paint-render" class="primary" type="button">渲染当前修订</button>
+    </div>
+  </footer>
+</dialog>
+<dialog id="studio-terms" aria-labelledby="terms-title">
+  <form method="dialog"><strong id="terms-title">术语对照</strong><button>关闭</button></form>
+  <input type="search" autocomplete="off" aria-label="搜索术语" placeholder="搜索功能、旧名称或缩写，如 材质、通道、UV">
+  <dl></dl>
+</dialog>
+<dialog id="delivery-dialog" aria-labelledby="delivery-title">
+  <header><strong id="delivery-title">导出</strong><small id="delivery-revision"></small><button id="close-delivery" type="button" autofocus>关闭</button></header>
+  <nav id="export-types" aria-label="导出内容">
+    <button data-export="image">图像</button>
+    <button data-export="maps">所选贴图</button>
+    <button data-export="pbr">PBR 材质</button>
+    <button data-export="boards">展示图</button>
+    <button data-export="game" aria-pressed="true">游戏涂装</button>
+    <button data-export="texture">引擎预设</button>
+    <button data-export="model">带贴图 GLB</button>
+    <button data-export="render">渲染图片</button>
+    <button data-export="package">完整交付</button>
+    <button data-export="project">工程文件</button>
+  </nav>
+  <section class="delivery-content">
+    <h2 id="export-heading"></h2>
+    <p id="export-note"></p>
+    <section id="purpose-options" hidden></section>
+    <section id="project-transfer" hidden>
+      <div class="bar">
+        <label><input type="radio" name="transfer" id="transfer-share" checked> 对外分享 · ARCD</label>
+        <label><input type="radio" name="transfer" id="transfer-personal"> 个人迁移 · ZIP</label>
+      </div>
+      <p id="transfer-note"></p>
+      <p id="transfer-inventory"></p>
+      <p id="transfer-status" role="status"></p>
+      <a id="migration-download" hidden>重新下载个人迁移包</a>
+    </section>
+    <div id="export-project-links">
+      <a id="export-project-download" hidden></a><a id="export-project-log" target="_blank" hidden>错误日志</a>
+    </div>
+    <div class="delivery-overview">
+      <div><h2>4K 贴图预览</h2><p id="delivery-preview"></p></div>
+      <button id="delivery-preview-button" type="button">生成 4K 预览</button>
+    </div>
+    <label class="delivery-preview-slot" hidden>选择贴图组<select id="delivery-preview-slot" aria-label="选择贴图组"></select></label>
+    <details id="export-reports"><summary>贴图预览与校验报告</summary>
+    <div id="delivery-channels" class="delivery-channels"></div>
+    <p id="diagnostics"></p>
+    <div id="delivery-reference" class="bar"></div>
+    </details>
+    <section id="wt-skin">
+      <div data-wt="scope" hidden>
+        <div class="wt-row"><label><input type="checkbox" data-wt="all"> 合并多个贴图组</label>
+          <small>勾选要导出的贴图组，点击名称切换设置。通道预览只显示当前一组。</small>
+        </div>
+        <div data-wt="list" hidden></div>
+      </div>
+      <div class="wt-row">
+        <label>贴图名称 <input data-wt="name" type="text" placeholder="例如 demo（不含 _c）" maxlength="102" autocomplete="off"></label>
+        <label><input type="checkbox" data-wt="material" checked> 包含材质贴图 _n</label>
+      </div>
+      <small>名称需与游戏模板匹配。颜色取自已合成的设计层，导出前请隐藏参考底图。</small>
+      <details data-wt="options"><summary>材质贴图设置（_n）</summary>
+        <div class="wt-row">
+          <span>写入 _n</span>
+          <label><input type="checkbox" data-wt="smooth" checked> 光滑度</label>
+          <label><input type="checkbox" data-wt="metal" checked> 金属度</label>
+          <label><input type="checkbox" data-wt="normal" checked> 法线</label>
+          <label><input type="checkbox" data-wt="flip"> 翻转 Y</label>
+          <label>高度强度 <input data-wt="height" type="number" min="-16" max="16" step="0.1" value="0"></label>
+        </div>
+        <label data-wt="keep" hidden>未勾选的通道沿用原 _n（BGRA8、RGBA8、DXT5）
+          <input data-wt="base" type="file" accept=".dds"><span data-wt="original"></span>
+        </label>
+      </details>
+      <details data-wt="advanced">
+        <summary>特殊映射与 BLK 模板</summary>
+        <div class="wt-row">
+          <label><input type="checkbox" data-wt="fixed"> 颜色使用 set_tex</label>
+          <label><input type="checkbox" data-wt="damage"> 损毁后缀 _dmg</label>
+        </div>
+        <div class="wt-row">
+          <label>原颜色贴图名 <input type="text" data-wt="colorFrom" list="wt-sources" placeholder="默认 主名_c*"></label>
+          <label data-wt="normalLine">原材质贴图名 <input type="text" data-wt="normalFrom" list="wt-sources" placeholder="默认 主名_n*"></label>
+          <datalist id="wt-sources"></datalist>
+        </div>
+        <small>以下设置用于整个包。匹配到的模板条目优先保留原指令和目标主名，TGA 引用统一改为 DDS。</small>
+        <div class="wt-row">
+          <label>包名 <input data-wt="bundle" type="text" placeholder="默认首套主名"></label>
+          <label>导入 BLK <input data-wt="import" type="file" accept=".blk"></label>
+        </div>
+        <div data-wt="conflicts"></div>
+        <div class="wt-row">
+          <label>回贴颜色 DDS <input data-wt="readback" type="file" accept=".dds"></label>
+          <small>选取 4K 颜色贴图，在当前贴图组新增可撤销的填充层。若已载入 BLK，将核对文件映射。</small>
+        </div>
+        <textarea data-wt="template" rows="4" spellcheck="false" aria-label="BLK 模板副本" placeholder="可粘贴或修改模板副本，不写回原文件"></textarea>
+        <div class="wt-row">
+          <label>补充 DDS <input data-wt="extras" type="file" multiple accept=".dds"></label>
+          <label><input data-wt="omit" type="checkbox"> 排除其余未匹配项</label>
+        </div>
+      </details>
+      <details class="wt-manifest">
+        <summary data-wt="summary"></summary><pre data-wt="manifest"></pre>
+      </details>
+      <div data-wt="tiles"></div>
+      <output data-wt="status" role="status"></output>
+      <div class="wt-row" id="wt-actions">
+        <button type="button" data-wt="inspect" disabled>预览 DDS 通道</button>
+        <button type="button" class="primary" data-wt="save" disabled>导出 DDS + BLK</button>
+        <button type="button" data-wt="cancel" hidden>取消导出</button>
+      </div>
+    </section>
+    <div class="delivery-texture-options">
+      <label>通用工程贴图<select id="delivery-texture-preset" aria-label="贴图输出预设" aria-describedby="delivery-texture-hint"></select></label>
+      <small id="delivery-texture-hint"></small>
+      <small id="delivery-set-scope" hidden></small>
+    </div>
+    <fieldset class="delivery-render-options">
+      <legend>成品预览</legend>
+      <label>构图<select id="delivery-framing" aria-label="交付构图"><option value="auto">完整模型</option><option value="viewport">当前三维视角</option><option value="saved" disabled>工程渲染相机</option></select></label>
+      <label>尺寸<select id="delivery-size" aria-label="交付尺寸"><option value="960x720">960 × 720</option><option value="1440x1080">1440 × 1080</option><option value="1920x1080">1920 × 1080</option><option value="1080x1440">1080 × 1440</option><option value="3840x2160">3840 × 2160 (4K)</option><option value="2160x3840">2160 × 3840 (4K)</option><option value="custom" hidden>自定义尺寸</option></select></label>
+      <label>质量<select id="delivery-quality" aria-label="交付质量"><option value="fast">快速</option><option value="standard" selected>标准</option><option value="high">精细</option><option value="custom" hidden>自定义采样</option></select></label>
+      <label>格式<select id="delivery-format" aria-label="交付渲染格式"><option value="png">PNG · 8 位</option><option value="png16">PNG · 16 位</option><option value="exr16">OpenEXR · 16 位浮点</option><option value="exr32">OpenEXR · 32 位浮点</option></select></label>
+      <label>色彩空间<select id="delivery-png-space" aria-label="交付 PNG 色彩空间"></select></label>
+      <label hidden>色彩空间<select id="delivery-exr-space" aria-label="交付 EXR 色彩空间"></select></label>
+      <small id="delivery-render-hint"></small>
+    </fieldset>
+    <section class="delivery-task" aria-label="任务状态">
+      <p id="task" role="status"></p>
+      <div class="bar"><button id="retry-preview" type="button" hidden>重试预览</button><button id="retry-export" type="button" title="使用已确认的修订和输出设置" hidden>重试此导出</button><button id="cancel" type="button" hidden>取消任务</button><a id="log" hidden>查看日志</a></div>
+      <p id="delivery-error" role="alert"></p>
+    </section>
+    <details id="export-recent"><summary>最近的导出</summary><div id="downloads"></div></details>
+  </section>
+  <div class="delivery-footer">
+    <label><input type="checkbox" id="approved" disabled>我已检查当前 4K 预览和三维结果</label>
+    <button id="export-project" class="primary" type="button">导出工程文件</button>
+    <button id="purpose-save" type="button" class="primary" hidden>导出所选内容</button>
+    <button id="export-render" class="primary" type="button">设置渲染图片…</button>
+    <button id="export-textures" type="button" class="primary" disabled>导出工程与贴图</button>
+    <button id="export-glb" class="primary" type="button" disabled>导出 GLB</button>
+    <button id="delivery" class="primary" type="button" disabled>导出交付 ZIP</button>
+  </div>
+</dialog>
+<dialog id="mask-editor" aria-labelledby="mask-title">
+  <header><strong id="mask-title">编辑蒙版</strong><small id="mask-space"></small><button id="mask-close" type="button">取消</button></header>
+  <div class="mask-toolbar">
+    <button id="mask-hide" type="button" aria-pressed="true">遮盖</button>
+    <button id="mask-reveal" type="button" aria-pressed="false">恢复</button>
+    <label>画笔大小 <input id="mask-size" type="range" min="1" max="30" value="8"></label>
+    <label>硬度 <input id="mask-hardness" type="range" min="0" max="100" value="70"></label>
+    <button id="mask-undo" type="button" title="撤销笔触 · ⌘Z">撤销</button>
+    <button id="mask-redo" type="button" title="重做笔触 · ⇧⌘Z">重做</button>
+    <button id="mask-white" type="button">填白</button><button id="mask-black" type="button">填黑</button>
+  </div>
+  <div class="mask-area"><canvas id="mask-canvas" aria-label="灰度蒙版画布"></canvas></div>
+  <div class="mask-footer"><span id="mask-status" role="status"></span><button id="mask-save" class="primary" type="button">保存蒙版</button></div>
+</dialog>
+<dialog id="normal-bake-dialog" class="paint-form-dialog" aria-labelledby="normal-bake-title">
+  <form>
+    <header><h2 id="normal-bake-title">烘焙高模法线</h2><button type="button" data-close>关闭</button></header>
+    <div class="paint-form-content">
+      <p data-low></p>
+      <label>高模 GLB<input type="file" name="high" accept=".glb" required></label>
+      <label>贴图尺寸<select name="resolution"><option>512</option><option selected>1024</option><option>2048</option><option>4096</option></select></label>
+      <label>向外距离（模型单位）<input name="front" type="number" value="0.05" min="0" step="any" required></label>
+      <label>向内距离（模型单位）<input name="rear" type="number" value="0.05" min="0" step="any" required></label>
+      <label><input name="createLayer" type="checkbox" checked>为低模材质新建法线填充图层</label>
+      <img data-preview alt="烘焙的切线空间法线" hidden>
+    </div>
+    <footer class="paint-form-footer"><output role="status"></output><button class="primary" type="submit">烘焙</button></footer>
+  </form>
+</dialog>
+<dialog id="mesh-map-dialog" class="paint-form-dialog" aria-labelledby="mesh-map-title">
+  <form>
+    <header><h2 id="mesh-map-title">网格贴图</h2><button type="button" data-close>关闭</button></header>
+    <div class="paint-form-content">
+      <div class="mesh-bake-settings">
+        <label>贴图类型<select name="only"><option value="">AO、曲率和 ID</option><option value="all">全部六张</option>
+          <option value="ao">环境遮蔽 AO</option><option value="curvature">曲率</option><option value="id">颜色 ID</option>
+          <option value="position">位置</option><option value="worldNormal">世界空间法线</option><option value="thickness">厚度</option>
+        </select></label>
+        <label>烘焙分辨率<select name="resolution"><option>512</option><option selected>1024</option><option>2048</option></select></label>
+      </div>
+      <label data-replace-map hidden>替换引用（当前纹理集）<select name="replaceImage"></select></label>
+      <label>ID 来源<select name="idSource"><option value="material">材质槽</option><option value="object">物体</option><option value="vertex">顶点色 COLOR_0</option></select></label>
+      <button type="button" data-bake>烘焙 AO、曲率和 ID</button>
+      <label>提取范围<select name="mode"><option value="cavity">积灰（AO 暗部）</option><option value="convex">露漆（凸边）</option><option value="concave">凹槽（凹边）</option><option value="id">分色（颜色 ID）</option><option value="texture">纹理填充（灰度）</option></select></label>
+      <label>来源贴图<select name="image"></select></label>
+      <div class="mesh-id-images">
+        <img data-preview alt="网格贴图预览" hidden>
+        <canvas hidden width="256" height="256" aria-label="所选 ID 蒙版预览"></canvas>
+      </div>
+      <div data-pick hidden>
+        <div class="mesh-id-controls">
+          <label>ID 颜色<input type="color" name="pick" value="#ffffff" title="选择颜色后点添加"></label>
+          <button type="button" data-add-id>添加</button>
+          <label>容差<input name="tolerance" type="range" min="0" max="255" value="0"></label>
+          <button type="button" data-clear-id>清空</button>
+        </div>
+        <div data-swatches aria-label="已选 ID 颜色"></div>
+        <label class="id-editable"><input type="checkbox" name="keepId" checked>保留可编辑的 ID 选色</label>
+        <small>点击左图累加取色，点色块移除。右图白色为选中区域。</small>
+      </div>
+    </div>
+    <footer class="paint-form-footer"><output role="status"></output><button class="primary" type="submit">应用到蒙版</button></footer>
+  </form>
+</dialog>
+<dialog id="project-copy-dialog" class="paint-form-dialog" aria-labelledby="project-copy-title">
+  <form id="project-copy-form">
+    <header><strong id="project-copy-title">另存为工程</strong><button id="close-project-copy" type="button">关闭</button></header>
+    <div class="paint-form-content">
+      <label>工程名称 <input id="project-copy-name" type="text" required maxlength="100" autocomplete="off"></label>
+      <p id="project-copy-source" class="project-copy-source"></p>
+    </div>
+    <footer class="paint-form-footer"><p id="project-copy-error" role="alert"></p><button id="save-project-copy" class="primary" type="submit">另存并打开</button></footer>
+  </form>
+</dialog>
+<dialog id="new-paint-dialog" class="paint-form-dialog" aria-labelledby="new-paint-title">
+  <form id="new-paint-form">
+    <header><h2 id="new-paint-title">新建工程</h2><button id="new-paint-close" type="button">关闭</button></header>
+    <div class="model-import-body">
+    <section id="model-file-browser" aria-label="模型文件浏览器" hidden></section>
+    <div class="paint-form-content">
+      <strong class="model-options-title" hidden>导入选项</strong>
+      <label>工程名称<input id="new-paint-name" type="text" maxlength="100" required autofocus></label>
+      <label>工作色彩空间<select id="new-paint-working-space" aria-label="工程工作色彩空间"></select></label>
+      <label class="new-paint-template-row">工程模板<select id="new-paint-template" aria-label="工程模板"></select></label>
+      <small id="new-template-hint"></small>
+      <label hidden>画布宽度（px）<input id="new-canvas-width" type="number" min="1" max="4096" required></label>
+      <label hidden>画布高度（px）<input id="new-canvas-height" type="number" min="1" max="4096" required></label>
+      <div id="new-paint-model-drop" class="project-file-drop" role="group" aria-label="模型来源">
+        <div><strong id="new-paint-model-label">导入自有模型</strong><small id="new-paint-model-size">拖入 GLB、glTF、OBJ 或 SVG 轮廓</small></div>
+        <button type="button" id="model-folder-pick" title="查找文件夹及子文件夹内的模型和配套文件">选择文件夹</button>
+        <input type="file" id="model-folder-input" multiple webkitdirectory hidden>
+        <button id="choose-new-paint-model" type="button">模型或 ZIP…</button>
+        <button id="clear-new-paint-model" type="button" hidden>使用模板</button>
+        <input id="new-paint-model" type="file" accept=".zip,.svg,.glb,.gltf,.obj,.bin,.mtl,.png,.jpg,.jpeg,.webp" aria-label="选择模型与配套文件" multiple hidden>
+      </div>
+      <fieldset id="new-profile-options" hidden><legend>轮廓建模</legend>
+        <label>部件<select id="new-profile-part" aria-label="挤出部件"></select></label>
+        <canvas id="profile-preview" aria-label="轮廓试装预览"></canvas>
+        <div class="profile-source"><label><input id="profile-isolate" type="checkbox">仅看当前部件</label><small>拖动旋转，滚轮缩放</small></div>
+        <div class="profile-values">
+          <label>造型<select id="new-profile-form" aria-label="轮廓造型"><option value="extrude">平顶挤出</option><option value="dome">圆壳</option></select></label>
+          <label>俯仰角 °<input type="number" data-profile="pitch" step="any" aria-label="俯仰角"></label>
+          <label>底部高度<input type="number" data-profile="base" step="any" aria-label="底部高度"></label>
+          <label>厚度<input type="number" data-profile="depth" step="any" aria-label="厚度"></label>
+          <label>倒角<input type="number" data-profile="bevel" step="any" aria-label="倒角"></label>
+          <label>金属度<input type="number" data-profile="metalness" step="any" aria-label="金属度"></label>
+          <label>粗糙度<input type="number" data-profile="roughness" step="any" aria-label="粗糙度"></label>
+        </div>
+        <div class="profile-source"><small>高度、厚度和倒角使用 SVG 单位</small><button id="save-profile-source" type="button">保存轮廓设置…</button></div>
+      </fieldset>
+      <div id="obj-repair" hidden>
+        <p>模型缺少可用 UV。可在工程副本中逐面展开，仅适合自由绘制。需要匹配游戏贴图时，请改用带原始 UV 的模型。</p>
+        <button type="button" id="obj-unwrap">在副本展开 UV</button>
+      </div>
+      <div id="model-check" hidden>
+        <label class="new-paint-material-row">游戏模板 · 锁定原 UV<input type="checkbox" id="game-template"></label>
+        <button type="button" id="model-check-info">检查模型…</button>
+        <button type="button" id="model-check-copy" hidden>在副本展开 UV</button>
+      </div>
+      <label class="new-paint-material-row" hidden>绘制目标（材质槽）<select id="new-paint-material" aria-label="绘制目标（材质槽）"></select></label>
+      <label class="new-paint-material-row" hidden>向上轴<select id="new-paint-up-axis" aria-label="向上轴"><option value="y">Y 向上</option><option value="z">Z 向上</option></select></label>
+      <label class="new-paint-material-row" hidden>UV 纵向平移<select id="new-paint-shift-v" aria-label="UV 纵向平移" title="仅平移导入副本，适用于整张 UV 在相邻格的 OBJ"><option value="0">保持原位</option><option value="1">V +1 格（原范围 −1 至 0）</option><option value="-1">V −1 格（原范围 1 至 2）</option></select></label>
+      <label class="new-paint-material-row" hidden>保留源贴图<input id="new-paint-source-textures" type="checkbox" checked title="将源贴图导入为可编辑填充图层"></label>
+      <p class="project-copy-source" id="new-paint-sidecar-hint" hidden></p>
+    </div>
+    </div>
+    <div class="paint-form-footer"><span id="new-paint-state" role="status"></span><span id="new-paint-error" role="alert"></span><button id="new-paint-submit" type="submit" class="primary">创建</button></div>
+  </form>
+</dialog>
+<dialog id="render-batch-dialog" class="paint-form-dialog" aria-labelledby="render-batch-title">
+  <form>
+    <header><h2 id="render-batch-title">相机批量出图</h2><button id="close-render-batch" type="button">关闭</button></header>
+    <div class="paint-form-content">
+      <p id="render-batch-summary"></p>
+      <label class="render-batch-all"><input type="checkbox" id="render-batch-all">全选相机书签</label>
+      <div id="render-batch-cameras" role="group" aria-label="相机书签"></div>
+    </div>
+    <div class="paint-form-footer">
+      <span id="render-batch-error" role="alert"></span>
+      <button id="submit-render-batch" type="submit" class="primary">加入队列</button>
+    </div>
+  </form>
+</dialog>
+<dialog id="paint-import-dialog" class="paint-form-dialog" aria-labelledby="paint-import-title">
+  <form>
+    <header><h2 id="paint-import-title">打开工程文件</h2><button id="paint-import-close" type="button">关闭</button></header>
+    <div class="paint-form-content">
+      <div id="paint-import-drop" class="project-file-drop" role="group" aria-label="工程文件">
+        <div><strong id="paint-import-label">拖入 .arcd 或 .zip 文件</strong><small id="paint-import-size">工程副本、个人迁移包或交付包</small></div>
+        <button id="choose-paint-import" type="button">选择文件…</button>
+        <input id="paint-import-file" type="file" accept=".arcd,.zip,application/zip" aria-label="选择工程文件" hidden>
+      </div>
+      <div id="archive-preview" role="status" hidden><img alt="工程模型预览" hidden><div><strong></strong><p></p><small></small></div></div>
+    </div>
+    <div class="paint-form-footer"><span id="paint-import-error" role="alert"></span><button id="paint-import-submit" type="submit" class="primary" disabled>打开副本</button></div>
+  </form>
+</dialog>
+<dialog id="paint-text-dialog" class="paint-form-dialog" aria-labelledby="paint-text-title">
+  <form>
+    <header><h2 id="paint-text-title">添加文字</h2><button type="button" data-close-text>关闭</button></header>
+    <fieldset class="paint-form-content">
+      <label>文字<textarea name="content" rows="4" maxlength="480" required placeholder="输入编号或标记"></textarea></label>
+      <div class="paint-text-fields">
+        <label>字体<select name="font" aria-label="字体" data-searchable="true"></select></label>
+        <label>字号（px）<input name="fontSize" type="number" min="16" max="512" step="1" required></label>
+        <label>字重<select name="weight" aria-label="字重"><option value="400">常规</option><option value="700">粗体</option></select></label>
+        <label>对齐<select name="align" aria-label="对齐"><option value="left">左对齐</option><option value="center">居中</option><option value="right">右对齐</option></select></label>
+        <label>颜色<input name="color" type="color"></label>
+      </div>
+      <div class="paint-text-fields">
+        <label>字距（px）<input name="tracking" type="number" min="-64" max="256" step="1" required></label>
+        <label>行距（0 为自动）<input name="leading" type="number" min="0" max="1024" step="1" required></label>
+        <label>段落宽（px）<input name="boxWidth" type="number" min="16" max="4096" step="1"></label>
+        <label>段落高（px）<input name="boxHeight" type="number" min="16" max="4096" step="1"></label>
+      </div>
+      <label>添加工程字体<input type="file" name="fontFile" accept=".ttf,.otf" aria-label="添加工程字体"></label>
+      <div class="paint-text-effects"></div>
+      <div class="paint-text-sample" aria-hidden="true"></div>
+    </fieldset>
+    <div class="paint-form-footer"><span role="alert"></span><button type="submit" class="primary">应用</button></div>
+  </form>
+</dialog>
+<footer class="workbench-status">
+  <nav id="studio-docks" aria-label="工作台面板"></nav>
+  <div class="status-hints" data-stat="hints" aria-label="操作提示"></div>
+  <span id="status" role="status"></span>
+  <div id="cli-material-notice" hidden>
+    <output aria-live="polite"></output>
+    <button type="button" data-locate>定位图层</button>
+    <button type="button" data-undo>撤销此修改</button>
+    <details><summary>核对结果</summary><span></span></details>
+    <button type="button" data-dismiss aria-label="关闭修改提示">×</button>
+  </div>
+  <button id="status-job" type="button" hidden aria-haspopup="dialog" title="查看后台任务"><span></span><progress hidden aria-label="后台任务进度"></progress></button>
+  <div class="status-stats" title="右键设置状态栏">
+    <span data-stat="project"></span><span data-stat="selection"></span><span data-stat="triangles"></span><span data-stat="resources"></span><span data-stat="version"></span>
+  </div>
+    <div id="assistant-tools" hidden>
+      <select id="assistant-mode" aria-label="创作模式"><option value="manual">手动</option><option value="collaborative">协同</option><option value="autonomous">自主</option></select>
+      <button id="assistant-open" type="button" aria-label="创作助手" title="创作助手 · Alt+Enter">AI 助手</button><button id="assistant-pause" type="button" hidden>暂停</button>
+    </div>
+</footer>
+<link rel="stylesheet" href="/chromove-design.css">
+<link rel="stylesheet" href="/chromove-interface.css">
+<script type="module" src="/paint-ui.mjs"></script>
+</body>
+</html>

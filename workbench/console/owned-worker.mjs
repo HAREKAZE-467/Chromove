@@ -1,0 +1,24 @@
+import {spawn} from 'node:child_process';
+import {paintToolsExecutable} from './paint-tools.mjs';
+
+function spawnSupervisor(args,{cwd,env,stdio=['pipe','pipe','pipe']}={}){
+  // Keep the owner pipe open so the Rust supervisor can reap its worker
+  // even if Windows terminates the service before it releases a cache lease.
+  const worker=spawn(paintToolsExecutable(),args,
+    {cwd,env,stdio,detached:process.platform==='win32',windowsHide:true,shell:false});
+  worker.stdin.on('error',()=>{});
+  return worker;
+}
+
+export function spawnOwnedWorker(executable,args,options){
+  return spawnSupervisor(['run-owned',executable,...args],options);
+}
+
+export function spawnViewportWorker(log,{baseline,modelSha256,out}){
+  const cwd=import.meta.dirname,stdio=['pipe','ignore','pipe'];
+  return spawnSupervisor(['run-viewport-topology',log,baseline,modelSha256,out],{cwd,stdio});
+}
+
+export function stopOwnedWorker(worker){
+  worker.stdin.end();
+}

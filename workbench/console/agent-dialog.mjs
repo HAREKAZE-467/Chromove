@@ -1,0 +1,148 @@
+// SPDX-License-Identifier: GPL-3.0-only
+import {randomUUID} from 'node:crypto';
+import {check} from './task-record.mjs';
+
+// The client never specifies a provider, thread, tool or turn. Each ticket
+// binds the displayed text to this in-memory session and conversation.
+const fields={read:[],preview:['text','model','effort'],send:['ticket','acceptUsage'],reject:['ticket'],interrupt:['id']};
+const restricted=/(?:\b(?:sk-|gh[pousr]_|github_pat_|AKIA)[\w-]{12,}|-----BEGIN [^-\n]*PRIVATE KEY-----|(?:api[_ -]?key|password|authorization|access[_ -]?token|密钥|密码)\s*[:=：]|Bearer\s+\S{8,}|(?:[a-z]:[\\/]|\\\\[^\\\s]+\\|\/(?:Users|home|root)\/))/i;
+export function checkOutboundText(text){
+  check(typeof text==='string'&&text.trim()&&text.length<=2048&&
+    !/[\u0000-\u0008\u000b-\u001f\u007f\u202a-\u202e\u2066-\u2069]/.test(text),'invalid_text');
+  check(!restricted.test(text.normalize('NFKC')),'sensitive_text');
+}
+export function selectModel(models,{model,effort}){
+  if(model===undefined&&effort===undefined)return {};
+  const found=models.find(x=>x.model===model);
+  check(found&&(!effort||found.levels.includes(effort)),'invalid_model');
+  return {model,...(effort?{effort}:{})};
+}
+export function createDialog(pipe,model,{now=Date.now,deadline=120000,provider='codex',usage,models=[]}={}){
+  let draft=null,running=null,closed=false,blocked=false;
+  const rounds=[],finished=new Set();
+  const session=randomUUID();
+  const state=()=>({session,provider,model,rounds:structuredClone(rounds),draft:draft&&{...draft},blocked});
+  function dispose(){
+    closed=true;
+    if(running)finish('unknown');
+    clearTimeout(running?.timer);
+    draft=running=null;
+    rounds.length=0;
+  }
+  function finish(status){
+    const {row,turnId,timer}=running;
+    clearTimeout(timer);
+    if(turnId)finished.add(turnId);
+    row.status=status;
+    usage?.finish(running.charge,status,row.tokens);
+    running=null;
+  }
+  function abort(){
+    if(!running)return;
+    blocked=true;
+    finish('unknown');
+    pipe.close();
+  }
+  function event(method,data){
+    const run=running;
+    if(!run||closed||!data)return;
+    const id=data.turnId??data.turn?.id;
+    if(!id||finished.has(id))return;
+    if(!run.turnId){
+      // Some providers emit notifications before acknowledging turn/start.
+      if(!['item/agentMessage/delta','item/completed','thread/tokenUsage/updated','turn/completed'].includes(method))return;
+      if(run.queue.length>=256||(run.queued+=JSON.stringify(data).length)>131072)return abort();
+      run.queue.push([method,data]);return;
+    }
+    if(id!==run.turnId)return;
+    const row=run.row;
+    if(method==='turn/completed'){
+      const status=data.turn?.status;
+      if(row.status==='stopping'||status==='interrupted'){
+        if(status!=='interrupted')blocked=true;
+        finish(status==='interrupted'?'interrupted':'unknown');
+      }else if(status==='completed'&&row.reply.trim()){
+        finish('completed');
+      }else{
+        blocked=true;
+        finish('failed');
+      }
+      return;
+    }
+    if(method==='thread/tokenUsage/updated'){
+      const usage=data.tokenUsage?.last;
+      if(usage&&['inputTokens','outputTokens'].every(k=>Number.isSafeInteger(usage[k])&&usage[k]>=0))
+        row.tokens={input:usage.inputTokens,output:usage.outputTokens};
+      return;
+    }
+    if(row.status==='stopping')return;
+    const full=method==='item/completed'&&data.item?.type==='agentMessage';
+    if(!full&&method!=='item/agentMessage/delta')return;
+    const text=full?data.item.text:data.delta;
+    const item=full?data.item.id:data.itemId;
+    if(typeof text!=='string'||typeof item!=='string')return;
+    if(run.items.size>=32&&!run.items.has(item))return abort();
+    run.items.set(item,full?text:(run.items.get(item)??'')+text);
+    const value=[...run.items.values()].join('\n\n');
+    if(value.length>16384)return abort();
+    row.reply=value;
+    row.status='responding';
+  }
+  async function stop(run){
+    if(!run.turnId||running!==run||run.interruptSent)return;
+    run.interruptSent=true;
+    try{await pipe.interrupt(run.turnId);}
+    catch{if(running===run)abort();}
+  }
+  async function begin(run){
+    try{
+      const id=await pipe.turn(run.row.text,run.row.selection);
+      if(running!==run)return;
+      if(!id||finished.has(id))return abort();
+      run.turnId=id;
+      for(const args of run.queue.splice(0))event(...args);
+      if(run.row.status==='stopping')void stop(run);
+    }catch{if(running===run)abort();}
+  }
+  function handle(q){
+    check(!closed&&q?.session===session,'session_changed',409);
+    check(Object.hasOwn(fields,q.action)&&Object.keys(q).every(k=>
+      ['action','owner','session',...fields[q.action]].includes(k)),'invalid_request');
+    if(draft&&draft.expires<=now())draft=null;
+    if(q.action==='read')return state();
+    if(q.action==='interrupt'){
+      check(running&&q.id===running.row.id,'turn_changed',409);
+      if(running.row.status!=='stopping'){
+        running.row.status='stopping';
+        clearTimeout(running.timer);
+        running.timer=setTimeout(abort,12000);
+        running.timer.unref();
+        void stop(running);
+      }
+      return state();
+    }
+    check(!running&&!blocked,'dialog_busy',409);
+    if(q.action==='preview'){
+      check(!draft,'pending_review',409);
+      check(rounds.length<8,'turn_limit');
+      checkOutboundText(q.text);
+      const budget=usage?.quote(provider,'chat');
+      draft={selection:selectModel(models,q),text:q.text,ticket:randomUUID(),expires:now()+60000,budget};
+    }else{
+      check(draft&&q.ticket===draft.ticket,'review_expired',409);
+      if(q.action==='send'){
+        check(q.acceptUsage===true,'usage_required');
+        const row={selection:draft.selection,id:randomUUID(),text:draft.text,reply:'',status:'sending',tokens:null};
+        const {budget}=draft;
+        draft=null;
+        const charge=usage?.start({provider,kind:'chat',chars:row.text.length,budget});
+        rounds.push(row);
+        running={row,charge,timer:setTimeout(abort,deadline),queue:[],queued:0,items:new Map()};
+        running.timer.unref();
+        void begin(running);
+      }else draft=null;
+    }
+    return state();
+  }
+  return {session,event,handle,dispose};
+}

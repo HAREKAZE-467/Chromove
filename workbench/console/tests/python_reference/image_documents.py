@@ -1,0 +1,1061 @@
+"""Independent RGBA document compositor; shares only the UV raster/transform kernel.
+
+No geometry, protection atlas or PBR layer state is used to edit a document.
+"""
+import math
+import hashlib
+import json
+from collections import OrderedDict
+from itertools import groupby
+import numpy as np
+from tests.python_reference.paint_surface import Surface, iter_strokes
+from tests.python_reference.paint_kernel import (adjustment_kernels, affine_sampling_kernel, bicubic_resize_kernel, brush_png_kernel,
+                          composite_tile_kernel,
+                          document_encoding_kernel, document_geometry_kernel, document_raster_kernel, document_stack_kernel, drawing_scratch_kernel,
+                          document_png_kernels, drawing_source_kernel, guided_selection_kernel,
+                          framed_document_kernel, image_gradient_kernel, image_placement_kernel, image_warp_tiles_kernel,
+                          feathered_mask_kernels, rgba_decoding_kernel, warp_setup_kernel,
+                          opacity_planes_kernel, preview_wire_kernel, raster_selection_kernel, selection_morphology_kernel,
+                          document_mask_kernel, shape_kernels, spatial_filter_kernel,
+                          composite_layer_style_kernel, styled_source_kernel)
+from tests.python_reference.image_filters import alpha_bounds, gaussian_box
+from tests.python_reference.image_raster_tools import flood_layer, clone_layer
+
+
+from tests.python_reference.image_color_spaces import (GRAY_SPACES, PROFILED_SPACES, convert_pixels, decode, profile_bytes)
+
+
+class ImageSurface(Surface):
+    # Amortize expansion of the sparse pixel arrays when replaying many small
+    # strokes. Large fills still flush promptly to bound the sampled pixels.
+    paint_batch_size = 128
+    paint_batch_pixels = 1024 * 1024
+
+    def __init__(self,size,assets=None,window=None):
+        self.uv_shape=(size,size)
+        self.window=window
+        if window:
+            x,y,side=window
+            self.uv_window=(4096,x,4096-y-side)
+        self.nominal_size=4096 if window else size
+        self.allowed=np.broadcast_to(True,(size*size,))
+        self.live=False
+        self.uv_selection_cache=None
+        self.assets=assets or {}
+        self.selection_image=None
+        self.brush_images={}
+
+    def _texel_uv(self, ids):
+        if not self.window:
+            return super()._texel_uv(ids)
+        size = self.uv_shape[0]
+        raster,x,y = self.uv_window
+        return (ids%size+x+.5)/raster, 1-(ids//size+y+.5)/raster
+
+    def brush_image(self,key,tip):
+        cache_key = key,tip
+        if cache_key not in self.brush_images:
+            coverage = brush_png_kernel()(self.assets[key],tip)
+            if len(self.brush_images) >= 8:
+                self.brush_images.pop(next(iter(self.brush_images)))
+            self.brush_images[cache_key] = coverage
+        return self.brush_images[cache_key]
+
+    def stroke_at(self, stroke, ids):
+        if 'rect' in stroke:
+            weight = self._selection_weights(ids, stroke['rect'], stroke)
+            inside = weight>0
+            if weight.dtype == np.bool_:
+                return ids[inside], np.full(np.count_nonzero(inside), stroke['opacity'], dtype=np.float64)
+            return ids[inside], weight[inside]*stroke['opacity']
+        affected, weight = self.stroke(stroke)
+        pos = np.searchsorted(affected, ids[0])
+        if pos<len(affected) and affected[pos]==ids[0]:
+            return affected[pos:pos+1], weight[pos:pos+1]
+        return affected[:0], weight[:0]
+
+    def _selection_source(self, source):
+        if self.selection_image is None or self.selection_image[0]!=source:
+            native = document_png_kernels()
+            if native is None:
+                raise RuntimeError('读取选区覆盖图需要新版 Rust 内核，请重新构建工作台')
+            file = self.assets[source]
+            if self.window:
+                x,y,side = self.window
+                pixels = native[1](file,4096,(x,y,side,side))
+            else:
+                pixels = native[1](file,4096,resize=self.uv_shape[0])
+            self.selection_image = source,pixels[::-1]
+        return self.selection_image[1]
+
+
+def converted(stroke):
+    if 'transformUV' in stroke or 'clearUV' in stroke:
+        return stroke
+    return {**{k:v for k,v in stroke.items() if k!='color'},'channels':{'color':True},'values':{'color':stroke['color']}}
+
+
+IDENTITY_MASK = (1,0,0,1,0,0)
+
+
+def mask_grid(size,window):
+    if window:
+        left,top,size=window
+        return size,4096,left,4096-top-size
+    return size,size,0,0
+
+
+def mask_gradient_stops(gradient, base):
+    return tuple(int(ink[1:3],16)/255*a+base*(1-a) for ink,a in zip(gradient['colors'],gradient['alpha']))
+
+
+def require_feathered_mask():
+    kernels = feathered_mask_kernels()
+    if kernels is None:
+        raise RuntimeError('绘制蒙版羽化需要新版 Rust 内核，请重新构建工作台')
+    return kernels
+
+
+def feather_stroke_mask(mask, size, base, half, edge):
+    prepare,_,_ = require_feathered_mask()
+    grid = (size,size,0,0)
+    shift = (0,0)
+    return prepare(grid,shift,[(mask,grid,shift)],base,half,edge)
+
+
+def feather_translated_mask(layer, surface, masks, half, edge):
+    prepare,_,_ = require_feathered_mask()
+    size = surface.uv_shape[0]
+    current = layer.get('maskTransform',IDENTITY_MASK)
+    sources = [(mask,mask_grid(size,window),space[4:]) for (space,_),mask,window in masks]
+    return prepare(mask_grid(size,surface.window),tuple(current[4:]),sources,layer.get('maskBase',1),half,edge,True)
+
+
+def translated_mask_surface(surface,current,authored):
+    if not surface.window or authored==current:
+        return surface
+    _,_,authored_window = require_feathered_mask()
+    window = authored_window(mask_grid(surface.uv_shape[0],surface.window),current[4:],authored[4:])
+    return ImageSurface(window[2],surface.assets,window)
+
+
+def image_mask(layer, surface):
+    density = layer.get('maskDensity', 1)
+    if not density:
+        return None
+    strokes = layer.get('maskStrokes', [])
+    current=tuple(layer.get('maskTransform',IDENTITY_MASK))
+    steps=layer.get('maskWarpSteps',[])
+    feather = layer.get('maskFeather',0)
+    gradient=layer.get('maskGradient')
+    base=layer.get('maskBase',1)
+    size=surface.uv_shape[0]
+    grid=mask_grid(size,surface.window)
+    blur=gaussian_box(feather*surface.nominal_size/4096) if feather else None
+
+    def space_of(edit):
+        return tuple(edit.get('maskSpace',IDENTITY_MASK)),edit.get('maskWarpIndex',0)
+
+    transformed = 'maskTransform' in layer or bool(steps)
+    if blur is not None and transformed and not steps and not gradient and len(strokes)==1:
+        stroke = strokes[0]
+        authored,_ = space_of(stroke)
+        if (current!=authored and current[:4]==authored[:4]==IDENTITY_MASK[:4] and stroke.get('opacity') and
+                'rect' in stroke and not stroke.keys()-{'rect','uv','value','opacity','maskSpace','maskWarpIndex'}):
+            _,rectangle,_ = require_feathered_mask()
+            sample = rectangle(grid,current[4:],authored[4:],stroke,base,blur)
+            if sample is not None:
+                return sample.set_density(density)
+    if transformed:
+        masks=[]
+        for authored,group in groupby(iter_strokes(strokes),key=space_of):
+            source=translated_mask_surface(surface,current,authored[0])
+            mask=source.mask(list(group))
+            if mask is not None and len(mask[0]):
+                masks.append((authored,mask,source.window))
+    else:
+        mask=surface.mask(strokes)
+        masks=[((IDENTITY_MASK,0),mask,surface.window)] if mask is not None and len(mask[0]) else []
+    if not (masks or gradient):
+        if base==1:
+            return None
+        blur = None
+    if blur is not None and not gradient and not transformed:
+        sample = feather_stroke_mask(masks[0][1],size,base,*blur)
+    elif (blur is not None and not gradient and not steps and current[:4]==IDENTITY_MASK[:4] and
+          all(authored[:4]==IDENTITY_MASK[:4] for (authored,_),_,_ in masks)):
+        sample = feather_translated_mask(layer,surface,masks,*blur)
+    else:
+        native = document_mask_kernel()
+        if native is None:
+            raise RuntimeError('绘制蒙版需要新版 Rust 内核，请重新构建工作台')
+        parameters = [(step['space'],step['placement'],packed_warp(step['to'],True),packed_warp(step['from'],False))
+                      for step in steps]
+        ramp = None
+        if gradient:
+            clip = gradient.get('clip')
+            selection = (clip,surface._selection_mask(clip,gradient)) if clip is not None else None
+            ramp = gradient,space_of(gradient),mask_gradient_stops(gradient,base),selection
+        sources = [(authored,mask_grid(size,window),mask) for authored,mask,window in masks]
+        sample = native(grid,current,parameters,sources,ramp,base,blur)
+    return sample.set_density(density)
+
+
+def packed_warp(warp,inverse):
+    prepare = warp_setup_kernel()
+    if prepare is None:
+        raise RuntimeError('图层变形需要新版 Rust 内核，请重新构建工作台')
+    return prepare(warp,inverse)
+
+
+def warped_layer_tiles(surface,layer,raw=None,shape=None):
+    bind = image_warp_tiles_kernel()
+    if bind is None:
+        raise RuntimeError('图层变形需要新版 Rust 内核，请重新构建工作台')
+    grid = mask_grid(surface.uv_shape[0],surface.window)
+    (row0,row1,col0,col1),sample = bind(layer,grid,raw,shape)
+    if row0>=row1 or col0>=col1:
+        return
+    budget = 32768 if layer['warp']['mode']=='smooth' else 131072
+    step = max(1,budget//(col1-col0))
+    for start in range(row0,row1,step):
+        ids,pixels = sample(start,min(start+step,row1),col0,col1)
+        if len(ids):
+            yield ids,pixels
+
+
+def premultiplied_rgba(pixels, transfer):
+    native = rgba_decoding_kernel()
+    if native is None:
+        raise RuntimeError('图像像素解码需要新版 Rust 内核，请重新构建工作台')
+    result = native(pixels,transfer)
+    if result is None:
+        raise ValueError('图像像素格式无效')
+    return result
+
+
+def read_document_png(file, size, space, window=None, *, authored=False, straight=False):
+    native = document_raster_kernel()
+    if native is None:
+        raise RuntimeError('读取图像 PNG 需要新版 Rust 内核，请重新构建工作台')
+    result = native(file,size,space,window,authored=authored,straight=straight)
+    if result is None:
+        raise ValueError('无法读取图像 PNG，请重新导入图片或恢复像素快照')
+    return result
+
+
+def read_placed_image(file, space, authored=False):
+    return read_document_png(file,None,space,authored=authored)
+
+
+def placed_layer_pixels(layer, assets, space):
+    source = layer.get('embedded')
+    if source:
+        return assets[(source['documentId'],source['width'],source['height'],space)]
+    return read_placed_image(assets[layer['asset']],space,authored=bool(layer.get('text')))
+
+
+def embedded_image_assets(layers, documents, files, space='srgb'):
+    if not any(layer.get('embedded') for layer in layers):
+        return files
+    assets = dict(files)
+    def resolve(layers, target):
+        for layer in layers:
+            source = layer.get('embedded')
+            if not source:
+                continue
+            key = (source['documentId'],source['width'],source['height'],target)
+            if key in assets:
+                continue
+            child = documents[key[0]]
+            child_space = child['colorSpace']
+            resolve(child['layers'],child_space)
+            pixels = document_pixels(child,assets,4096)
+            transfer = child_space
+            if (pixels.shape[1],pixels.shape[0]) != key[1:3]:
+                pixels = resize_document_bytes(pixels,key[1:3])
+            if child_space != target and (child_space in PROFILED_SPACES or target in PROFILED_SPACES):
+                source_profile = 'linear-srgb' if child_space == 'linear' else child_space
+                transfer = 'linear-srgb' if target == 'linear' else target
+                pixels = convert_pixels(pixels,profile_bytes(source_profile),profile_bytes(transfer))
+            assets[key] = premultiplied_rgba(pixels,transfer)
+    resolve(layers,space)
+    return assets
+
+
+def is_untransformed_image(layer, width, height, size):
+    return (width==height==size and layer['rotation']==0 and layer['scale']==1
+            and tuple(layer['stretch'])==(1,1) and layer['x']==layer['y']==.5)
+
+
+def image_placement(layer, source, size, extent, **options):
+    native = image_placement_kernel()
+    if native is None:
+        raise RuntimeError('置入图层变换需要新版 Rust 内核，请重新构建工作台')
+    return native(layer,source,size,extent,**options)
+
+
+def image_affine_sampler():
+    native = affine_sampling_kernel()
+    if native is None:
+        raise RuntimeError('图像图层采样需要新版 Rust 内核，请重新构建工作台')
+    return native
+
+
+def image_pixels(layer,assets,size,space,sample=None,window=None,raw=None):
+    if raw is None:
+        raw = placed_layer_pixels(layer,assets,space)
+    h,w=raw.shape[:2]
+    raster=4096 if window else size
+    left=top=0
+    if window:
+        left,top,width,*height = window
+        extent = (width,height[0] if height else width)
+    else:
+        extent = (size,size)
+    if is_untransformed_image(layer,w,h,raster):
+        if sample is not None:
+            y,x = divmod(sample,size)
+            return raw[size-1-y,x].reshape(1,4)
+        if window:
+            raw=raw[top:top+extent[1],left:left+extent[0]]
+        return raw[::-1].reshape(-1,4)
+    point = (0,0)
+    if sample is not None:
+        row,x = divmod(sample,size)
+        point = (x,size-1-row)
+        extent = (1,1)
+    affine,_ = image_placement(layer,(w,h),raster,extent,point=point,origin=(left,top))
+    return image_affine_sampler()(raw,extent,affine)
+
+
+def raster_pixels(file, size, space, window=None):
+    return read_document_png(file,size,space,window).reshape(-1,4)
+
+
+def gradient_tiles(surface, gradient, color, transform=None):
+    native = image_gradient_kernel()
+    if native is None:
+        raise RuntimeError('绘制渐变需要新版 Rust 内核，请重新构建工作台')
+    project,shade = native
+    size = surface.uv_shape[0]
+    clip = gradient.get('clip')
+    rect = clip if clip is not None else (0,0,1,1)
+    shaped = 'polygon' in gradient or 'regions' in gradient or 'coverage' in gradient or gradient.get('feather')
+    authored = surface._selection_bounds(rect,gradient) if clip is not None or (transform is None and shaped) else None
+    row0,row1,col0,col1 = project(size,authored,transform)
+    if row0>=row1 or col0>=col1:
+        return
+    selection = None
+    if (transform is None and shaped) or (transform is not None and clip is not None):
+        selection = surface._selection_mask(rect,gradient)
+    sample = shade(mask_grid(size,surface.window),gradient,[color(ink) for ink in gradient['colors']],transform,selection)
+    step = max(1,131072//(col1-col0))
+    for start in range(row0,row1,step):
+        yield sample((start,min(start+step,row1),col0,col1))
+
+
+def require_shape_kernels():
+    kernels = shape_kernels()
+    if kernels is None:
+        raise RuntimeError('图层形状需要新版 Rust 内核，请重新构建工作台')
+    return kernels
+
+
+def composite_flat_rectangle(result, surface, layer, color):
+    shape = layer['shape']
+    if (shape['kind']!='rectangle' or not shape['fill'] or shape['cornerRadius'] or
+            shape['stroke'] and shape['strokeWidth'] or layer['rotation'] or layer.get('warp')):
+        return False
+    prepare,_,composite = require_shape_kernels()
+    grid = mask_grid(surface.uv_shape[0],surface.window)
+    placed,bounds = prepare(grid,layer,color(shape['fill']),None)
+    row0,row1,col0,col1 = bounds
+    if row0<row1 and col0<col1:
+        composite(placed,result,bounds,layer['opacity'])
+    return True
+
+
+def shape_tiles(surface, layer, color):
+    shape = layer['shape']
+    fill = color(shape['fill']) if shape['fill'] else None
+    stroke = color(shape['stroke']) if shape['stroke'] and shape['strokeWidth'] else None
+    if fill is None and stroke is None:
+        return
+    prepare,tile,_ = require_shape_kernels()
+    grid = mask_grid(surface.uv_shape[0],surface.window)
+    placed,(row0,row1,col0,col1) = prepare(grid,layer,fill,stroke)
+    if layer.get('warp'):
+        yield from warped_layer_tiles(surface,layer,shape=placed)
+    elif row0<row1 and col0<col1:
+        step = max(1,131072//(col1-col0))
+        for start in range(row0,row1,step):
+            yield tile(placed,start,min(start+step,row1),col0,col1)
+
+
+def apply_adjustment(result, layer, surface, space, clipped=False):
+    params = layer['adjustment']
+    if params['type'] in ('gaussianBlur', 'unsharpMask'):
+        apply_spatial_filter(result, layer, surface, space, clipped)
+        return
+    native = adjustment_kernels()
+    if native is None:
+        raise RuntimeError('绘制调色层需要新版 Rust 内核，请重新构建工作台')
+    _,apply = native
+    prepare_mask = lambda: image_mask(layer,surface)
+    apply(result,params,layer['blend'],space,layer['opacity'],prepare_mask if layer['maskEnabled'] else None)
+
+
+def apply_spatial_filter(result, layer, surface, space, clipped):
+    native = spatial_filter_kernel()
+    if native is None:
+        raise RuntimeError('空间滤镜需要新版 Rust 内核，请重新构建工作台')
+    canvas = result.reshape(*surface.uv_shape,4)
+    apply = native(canvas,layer['adjustment'],layer['blend'],space,clipped,layer['opacity'])
+    if apply is None:
+        return
+    mask = image_mask(layer, surface) if layer['maskEnabled'] else None
+    apply(mask)
+
+
+def placed_image_tiles(layer, surface, raw):
+    size = surface.uv_shape[0]
+    height,width = raw.shape[:2]
+    native = image_affine_sampler()
+    origin = surface.window[:2] if surface.window else (0,0)
+    affine,(bottom,top) = image_placement(layer,(width,height),surface.nominal_size,(size,size),
+                                         origin=origin,sparse=True)
+    if bottom>=top:
+        return
+    raw = np.require(raw,np.float32,('C','A'))
+    step = max(1,131072//size)
+    for start in range(bottom,top,step):
+        ids,pixels = native(raw,(size,size),affine,start,min(step,top-start),occupied=True)
+        if len(ids):
+            yield ids,pixels
+
+
+def point_tiles(tiles, sample):
+    for ids, pixels in tiles:
+        if len(ids) and ids[0] <= sample <= ids[-1]:
+            pos = np.searchsorted(ids, sample)
+            if ids[pos] == sample:
+                yield ids[pos:pos+1], pixels[pos:pos+1]
+                return
+
+
+def composite_tile(result, ids, pixels, opacity, mode, clipped=False, blend_if=None, space='srgb',
+                   sample=None, *, mask=None, treatment=None):
+    if not len(ids):
+        return
+    native = composite_tile_kernel()
+    if native is None:
+        raise RuntimeError('绘制图层混合需要新版 Rust 内核，请重新构建工作台')
+    return native(result,ids,pixels,opacity,mode,clipped,blend_if,space,sample,
+                  mask=mask,treatment=treatment)
+
+
+def layer_blend_settings(layer, group_base):
+    return (1,'normal',None) if group_base else (layer['opacity'],layer['blend'],layer.get('blendIf'))
+
+
+def composite_styled_layer(result, buffer, surface, layer, space, clipped=False, group_base=False, pick=None):
+    native = composite_layer_style_kernel()
+    if native is None:
+        raise RuntimeError('图层样式需要新版 Rust 内核，请重新构建工作台')
+    opacity,mode,tone = layer_blend_settings(layer,group_base)
+    sample,local = (pick[0],pick[2]) if pick else (-1,False)
+    coverage = native(result,buffer,surface.uv_shape[0],surface.nominal_size,layer['styles'],space,
+                      opacity,mode,clipped,tone,sample,local)
+    if coverage:
+        pick[1].append((layer['id'],coverage))
+
+
+def edge_treatment(layer, mask, color):
+    treatment = layer.get('edgeDecontaminate') if mask is not None else None
+    return (*color(treatment['color']),treatment['amount']) if treatment else None
+
+
+def composite_layer(result, layer, surface, assets, space, color, clipped=False, group_base=False, pick=None):
+    if not layer['visible'] or not layer['opacity']:
+        return
+    if layer['kind']=='adjustment':
+        apply_adjustment(result, layer, surface, space, clipped)
+        return
+    styles = layer.get('styles',{})
+    styled = any(value['enabled'] for value in styles.values())
+    source = None
+    if layer['kind']=='pixel':
+        snapshots = {}
+        def raster_edit(ids, paint, stroke):
+            if 'clone' in stroke:
+                spec = stroke['clone']
+                repair = bool(spec.get('kind'))
+                sources = [(spec[key],repair) if spec.get(key) else None for key in ('asset','backdrop')]
+                for key in list(snapshots):
+                    if key not in sources:
+                        del snapshots[key]
+                for key in sources:
+                    if key and key not in snapshots:
+                        file = assets[key[0]]
+                        snapshots[key] = (read_document_png(file,None,space,straight=True) if repair
+                                          else raster_pixels(file,surface.uv_shape[0],space))
+                source,backdrop = (snapshots.get(key) for key in sources)
+                return clone_layer(surface, ids, paint, stroke, source, backdrop=backdrop)
+            return flood_layer(surface, ids, paint, stroke, color, space)
+        strokes = layer.get('strokes', [])
+        paint_surface = surface
+        translated = surface.window and translated_fill_bounds(layer,ImageSurface.paint_batch_pixels)
+        if translated:
+            left,top,side = surface.window
+            if (translated[0]>=left+side or translated[2]<=left or
+                translated[1]>=top+side or translated[3]<=top):
+                return
+            # Replay only this layer's sparse paint on the native coordinate
+            # grid. Its source can be far outside the current compositing tile.
+            paint_surface = ImageSurface(surface.nominal_size,assets)
+        backing = None
+        sampler = None
+        if pick and pick[2] and not styled and not layer.get('raster'):
+            strokes = list(iter_strokes(strokes))
+            if not any('transformUV' in stroke or 'flood' in stroke or 'clone' in stroke for stroke in strokes):
+                sample_ids = np.array([pick[0]], dtype=np.int32)
+                sampler = lambda stroke: surface.stroke_at(stroke,sample_ids)
+        if layer.get('raster'):
+            backing = raster_pixels(assets[layer['raster']], surface.uv_shape[0], space, surface.window)
+        if backing is not None and not strokes:
+            source = (backing.reshape(*surface.uv_shape,4),False)
+        else:
+            initial = None
+            if backing is not None:
+                initial = drawing_source_kernel()[1](backing)
+                del backing
+            ids, paint = paint_surface.paint(strokes, {'color':True}, color, sampler=sampler, raster_edit=raster_edit,
+                                             convert=converted, initial=initial)
+            if 'color' not in paint:
+                return
+            alpha, premult = paint['color']
+            source = (ids,alpha,premult,(*surface.uv_window,side) if translated else None)
+    elif layer['kind']=='gradient':
+        ranges = gradient_tiles(surface, layer['gradient'], color, layer.get('gradientTransform'))
+    elif layer['kind']=='shape':
+        if (layer['blend']=='normal' and
+                not (styled or layer['maskEnabled'] or layer.get('blendIf') or clipped or group_base or pick) and
+                composite_flat_rectangle(result,surface,layer,color)):
+            return
+        ranges = shape_tiles(surface, layer, color)
+    elif layer.get('warp'):
+        ranges = warped_layer_tiles(surface,layer,placed_layer_pixels(layer,assets,space))
+    else:
+        raw = placed_layer_pixels(layer,assets,space)
+        height,width = raw.shape[:2]
+        if is_untransformed_image(layer,width,height,surface.nominal_size):
+            if surface.window:
+                x,y,side = surface.window
+                raw = raw[y:y+side,x:x+side]
+            source = (raw,True)
+        elif pick and pick[2] and not styled:
+            ranges = [(np.array([pick[0]]),image_pixels(layer,assets,surface.uv_shape[0],space,pick[0],raw=raw))]
+        else:
+            ranges = placed_image_tiles(layer,surface,raw)
+    mask = image_mask(layer, surface) if layer['maskEnabled'] else None
+    if styled:
+        treatment = edge_treatment(layer,mask,color)
+        with drawing_scratch(result) as buffer:
+            if source is not None:
+                drawing_source_kernel()[0](buffer,source,mask=mask,treatment=treatment,store=True)
+            else:
+                prepare = styled_source_kernel()
+                if prepare is None:
+                    raise RuntimeError('图层样式需要新版 Rust 内核，请重新构建工作台')
+                prepare(buffer,ranges,mask,treatment)
+            composite_styled_layer(result,buffer,surface,layer,space,clipped,group_base,pick)
+    elif source is not None:
+        opacity,mode,tone = layer_blend_settings(layer,group_base)
+        sample,local = (pick[0],pick[2]) if pick else (None,False)
+        coverage = drawing_source_kernel()[0](result,source,opacity,mode,clipped,tone,space,sample,local,
+                                              mask=mask,treatment=edge_treatment(layer,mask,color))
+        if coverage:
+            pick[1].append((layer['id'],coverage))
+    else:
+        blend_image_tiles(result,layer,ranges,mask,space,clipped,group_base,pick,color)
+
+
+def blend_image_tiles(result, layer, ranges, mask, space, clipped=False, group_base=False, pick=None, color=None):
+    sample = pick[0] if pick else None
+    if pick and pick[2]:
+        ranges = point_tiles(ranges, sample)
+    opacity,mode,tone = layer_blend_settings(layer,group_base)
+    treatment = edge_treatment(layer,mask,color)
+    for ids, pixels in ranges:
+        coverage = composite_tile(result,ids,pixels,opacity,mode,clipped,tone,space,sample,
+                                  mask=mask,treatment=treatment)
+        if coverage:
+            pick[1].append((layer['id'],coverage))
+
+
+def drawing_scratch(template):
+    allocate = drawing_scratch_kernel()
+    if allocate is None:
+        raise RuntimeError('绘制临时缓冲区需要新版 Rust 内核，请重新构建工作台')
+    return allocate(template)
+
+
+def composite_stack(result, layers, surface, assets, space, color, pick=None):
+    render = document_stack_kernel()
+    if render is None:
+        raise RuntimeError('绘制图层组需要新版 Rust 内核，请重新构建工作台')
+
+    def draw(layer,target,clipped,group_base,sample,local):
+        contributions = []
+        selected = (sample,contributions,local) if sample>=0 else None
+        composite_layer(target,layer,surface,assets,space,color,clipped,group_base,selected)
+        return contributions[-1][1] if contributions else 0
+
+    return render(result,layers,surface.uv_shape[0],surface.nominal_size,space,draw,
+                  lambda group: image_mask(group,surface),pick)
+
+
+def stroke_window_padding(document):
+    # Operations that sample the rest of the document still use the ordinary
+    # preview. A window shares the 4K brush and blend math for everything else.
+    padding = 0
+    for layer in document['layers']:
+        sparse_translation = translated_fill_bounds(layer,ImageSurface.paint_batch_pixels)
+        active = {key:effect for key,effect in layer.get('styles',{}).items() if effect['enabled']}
+        transform = layer.get('maskTransform')
+        if transform and (tuple(transform[:4])!=IDENTITY_MASK[:4] or layer.get('maskGradient')):
+            return None
+        if layer.get('maskWarpSteps') or layer.get('gradientTransform') or 'gradient' in active:
+            return None
+        if layer.get('kind') == 'adjustment' and layer['adjustment']['type'] in ('gaussianBlur','unsharpMask'):
+            return None
+        if layer.get('gradient',{}).get('feather') or layer.get('maskGradient',{}).get('feather'):
+            return None
+        for key in ('strokes','maskStrokes'):
+            for stroke in iter_strokes(layer.get(key) or []):
+                if transform and key=='maskStrokes' and tuple(stroke.get('maskSpace',IDENTITY_MASK)[:4])!=IDENTITY_MASK[:4]:
+                    return None
+                if stroke.get('feather') or 'clone' in stroke or 'flood' in stroke:
+                    return None
+                if 'transformUV' in stroke:
+                    t = stroke['transformUV']
+                    if (key!='strokes' or t['scale']!=[1,1] or t['angle'] or t.get('coverage') or t.get('feather')):
+                        return None
+                    # Replay prior moves with enough source pixels for inverse sampling.
+                    if not sparse_translation:
+                        padding += math.ceil(max(map(abs,t['offset']))*4096)+1
+        padding += active.get('outline',{}).get('width',0)
+        if 'shadow' in active:
+            shadow = active['shadow']
+            padding += max(abs(shadow['x']),abs(shadow['y']))+3*shadow['blur']+2
+        if layer.get('maskFeather'):
+            half,_ = gaussian_box(layer['maskFeather'])
+            padding += 3*(half+1)
+    return padding
+
+
+def translated_fill_bounds(layer,max_pixels=None):
+    # A moved selection fill may be far outside the requested tile. Track a
+    # conservative pixel box for this sparse history, including bilinear taps.
+    if layer.get('kind')!='pixel' or layer.get('raster'):
+        return None
+    box = None
+    moved = False
+    for stroke in iter_strokes(layer.get('strokes', [])):
+        transform = stroke.get('transformUV')
+        if transform:
+            if (box is None or tuple(transform['rect'])!=(0,0,1,1) or
+                    set(transform)-{'rect','pivot','offset','scale','angle','interpolation'} or
+                    transform['scale']!=[1,1] or transform['angle']):
+                return None
+            dx,dy = (d*4096 for d in transform['offset'])
+            box = [box[0]+dx-2,box[1]+dy-2,box[2]+dx+2,box[3]+dy+2]
+            moved = True
+        elif 'rect' in stroke and 'flood' not in stroke and 'clone' not in stroke and not stroke.get('feather'):
+            rect = [v*4096 for v in stroke['rect']]
+            box = rect if box is None else [min(box[0],rect[0]),min(box[1],rect[1]),
+                                              max(box[2],rect[2]),max(box[3],rect[3])]
+        else:
+            return None
+        if max_pixels is not None and (box[2]-box[0])*(box[3]-box[1])>max_pixels:
+            return None
+    return box if moved else None
+
+
+def exact_stroke_window(document,assets,window,inspect_mask):
+    padding = stroke_window_padding(document)
+    if padding is None:
+        return None
+    x,y,side = window
+    wide = side+2*padding
+    if wide>2048:
+        # Large translated histories still use neighbourhood padding. Omit
+        # them only when their final coverage is outside the whole tile.
+        layers = document['layers']
+        boxes = [translated_fill_bounds(layer) for layer in layers]
+        if not any(boxes):
+            return None
+        trimmed = [{**layer,'strokes':[]} if box else layer for layer,box in zip(layers,boxes)]
+        document = {**document,'layers':trimmed}
+        margin = stroke_window_padding(document)
+        if margin is None or side+2*margin>2048:
+            return None
+        for i,box in enumerate(boxes):
+            if box and box[0]<=x+side+margin and box[2]>=x-margin and box[1]<=y+side+margin and box[3]>=y-margin:
+                trimmed[i] = layers[i]
+        padding = stroke_window_padding(document)
+        wide = side+2*padding
+        if wide>2048:
+            return None
+    left,top = (max(0,min(4096-wide,k-padding)) for k in (x,y))
+    padded = (left,top,wide)
+    if inspect_mask:
+        pixels = composite_document(document,assets,wide,inspect_mask,window=padded)
+        return pixels[y-top:y-top+side,x-left:x-left+side]
+    layout,finish = document_output_kernel()
+    frame = layout((wide,wide),(side,side),(x,y,side,side),window=padded)
+    pixels = document_plane(document,assets,ImageSurface(wide,assets,padded))
+    return finish(pixels,wide,frame,document['colorSpace'])
+
+
+def brush_tile(document, assets, tile):
+    """Prepare the active layer and its neighbours once, in linear premultiplied RGBA."""
+    x,y,side = tile['window']
+    layers = document['layers']
+    active = next((i for i,l in enumerate(layers) if l['id']==tile['layerId']), None)
+    if active is None:
+        return b''
+    layer = layers[active]
+    if (layer['kind'] in ('group','adjustment') or layer['blend']!='normal' or layer.get('blendIf')
+            or any(e['enabled'] for e in layer.get('styles',{}).values()) or layer.get('edgeDecontaminate')
+            or any(l.get('parentId') or l.get('clipped') for l in layers)
+            or any(l['blend']!='normal' or l.get('blendIf') or l['kind']=='adjustment' for l in layers[active+1:])):
+        return b''
+    padding = stroke_window_padding(document)
+    if padding is None or side+2*padding>1024:
+        return b''
+    size = side+2*padding
+    left,top = (max(0,min(4096-size,k-padding)) for k in (x,y))
+    surface = ImageSurface(size,assets,(left,top,size))
+    space = document['colorSpace']
+    def color(text):
+        return decode(np.array(list(bytes.fromhex(text[1:])),dtype=np.float32)/255,space)
+    planes = {0:[{**layer,'maskEnabled':False,'opacity':1}],1:layers[:active],2:layers[active+1:]}
+    flags = sum(flag for flag,items in planes.items() if items)
+    feather,mask = 0,None
+    if layer.get('maskEnabled'):
+        flags |= 4
+        mask = image_mask({**layer,'maskDensity':1,'maskFeather':0},surface)
+        feather = layer.get('maskFeather',0)
+        if feather:
+            flags |= 8
+
+    def flatten(plane,out):
+        composite_stack(out,planes[plane],surface,assets,space,color)
+
+    return preview_wire_kernel()[0](size,x-left,y-top,side,flags,feather,mask,flatten)
+
+
+def composite_document(document,assets,size=4096,inspect_mask=None,window=None):
+    surface = ImageSurface(size,assets,window)
+    if inspect_mask:
+        layer = next((item for item in document['layers'] if item['id']==inspect_mask),None)
+        # Mask coverage is data. Quantize it once, independent of the document's color profile.
+        pixels = np.full((size*size,4),255 if layer is not None else 0,np.uint8)
+        mask = image_mask(layer,surface) if layer is not None else None
+        if mask is not None:
+            mask.bytes(pixels)
+        return pixels.reshape(size,size,4)[::-1]
+    result = document_plane(document,assets,surface)
+    return encode_document_pixels(result,document['colorSpace']).reshape(size,size,4)[::-1]
+
+
+def draw_document(result,layers,surface,assets,space):
+    def color(text):
+        c = np.array(list(bytes.fromhex(text[1:])),dtype=np.float32)/255
+        return decode(c,space)
+    composite_stack(result,layers,surface,assets,space,color)
+
+
+def document_plane(document,assets,surface):
+    result = np.zeros((len(surface.allowed),4),dtype=np.float32)
+    draw_document(result,document['layers'],surface,assets,document['colorSpace'])
+    return result
+
+
+def opacity_preview(document, assets, planes):
+    encode = opacity_planes_kernel()
+    if encode is None:
+        raise RuntimeError('不透明度预览需要新版 Rust 内核，请重新构建工作台')
+    by_id = {layer['id']: layer for layer in document['layers']}
+
+    # Ordinary planes include their layer opacities. An invert plane sends
+    # its mask coverage separately, or only the opacity for a uniform effect.
+    def render(index):
+        plane = planes[index]
+        layers = [by_id[layer_id] for layer_id in plane['ids'] if layer_id in by_id]
+        if not layers:
+            return None
+        if plane['mode']=='invert':
+            surface = ImageSurface(4096, assets)
+            layer, = layers
+            mask = image_mask(layer, surface) if layer['maskEnabled'] else None
+            if mask is None:
+                return plane['opacity']
+            return 0,0,mask.bytes().reshape(4096,4096)[::-1]
+
+        source = {**document,'layers':[{**layer,'parentId':None,'blend':'normal'} for layer in layers]}
+        if plane.get('bounds'):
+            left,top,right,bottom = plane['bounds']
+            left,top = (max(0,math.floor(v*4096)-2) for v in (left,top))
+            right,bottom = (min(4096,math.ceil(v*4096)+2) for v in (right,bottom))
+            side = max(right-left,bottom-top)
+            if 0<side<=2048:
+                x,y = min(4096-side,left),min(4096-side,top)
+                pixels = exact_stroke_window(source,assets,(x,y,side),None)
+                if pixels is not None:
+                    return x,y,pixels
+        return 0,0,composite_document(source,assets)
+
+    return encode(len(planes),render)
+
+
+def encode_document_pixels(result,space):
+    native = document_encoding_kernel()
+    if native is None:
+        raise RuntimeError('图像像素输出需要新版 Rust 内核，请重新构建工作台')
+    return native(np.require(result,np.float32,('C','A')),space)
+
+
+def layout_probe(document, assets, size, probe):
+    surface = ImageSurface(size,assets)
+    space = document['colorSpace']
+    result = np.zeros((size*size,4), dtype=np.float32)
+    by_id = {layer['id']: layer for layer in document['layers']}
+    def color(text):
+        values = np.array(list(bytes.fromhex(text[1:])), dtype=np.float32)/255
+        return decode(values,space)
+    point = probe.get('point')
+    if point is not None:
+        x, y = (min(size-1, int(n*size)) for n in point)
+        local = not any(layer.get('adjustment',{}).get('type') in ('gaussianBlur','unsharpMask')
+                        for layer in document['layers'])
+        hit = composite_stack(result,document['layers'],surface,assets,space,color,((size-1-y)*size+x,local))
+        return {'hit': hit}
+    def layer_bounds(layer, surface, result):
+        size = surface.uv_shape[0]
+        result.fill(0)
+        composite_layer(result, layer, surface, assets, space, color)
+        alpha = result[:,3].reshape(size,size)[::-1]
+        rows = np.flatnonzero(np.any(alpha > 1/255, axis=1))
+        if not len(rows):
+            return None
+        cols = np.flatnonzero(np.any(alpha > 1/255, axis=0))
+        return [int(cols[0])/size, int(rows[0])/size, int(cols[-1]+1)/size, int(rows[-1]+1)/size]
+    bounds = {}
+    detail_surface = detail_result = None
+    for key in probe['layerIds']:
+        layer = {**by_id[key], 'visible': True, 'blend': 'normal', 'opacity': 1, 'maskEnabled': False}
+        bounds[key] = layer_bounds(layer, surface, result)
+        if bounds[key] is None:
+            if detail_surface is None:
+                detail_surface = ImageSurface(1024, assets)
+                detail_result = np.empty((1024*1024,4), dtype=np.float32)
+            bounds[key] = layer_bounds(layer, detail_surface, detail_result)
+    return {'bounds': bounds}
+
+
+def clipboard_png(pixels, region, color_space, assets=None):
+    height, width = pixels.shape[:2]
+    surface = ImageSurface(width,assets)
+    native = document_png_kernels()
+    if native is None:
+        raise RuntimeError('复制选区需要新版 Rust 内核，请重新构建工作台')
+    mask,(col0,col1,row0,row1),weighted = surface._selection_mask(region['rect'],region)
+    return native[2](pixels[height-row1:height-row0,col0:col1], color_space,
+                     mask[::-1] if mask is not None else None,weighted)
+
+
+def selection_tile(surface, shape):
+    size = surface.uv_shape[0]
+    rect = shape['rect']
+    _,y1,x0,_ = surface._selection_bounds(rect,shape)
+    tile = surface._feathered_selection(rect,shape) if shape.get('feather') else surface._selection_bytes(rect,shape)
+    return tile[::-1],(x0,size-y1)
+
+
+def grow_selection(pixels, radius, expand):
+    morph = selection_morphology_kernel()
+    if morph is None:
+        raise RuntimeError('选区扩展和收缩需要新版 Rust 内核，请重新构建工作台')
+    return morph(pixels,radius,expand)
+
+
+def edge_pixels(document,assets,size):
+    layer = document['layers'][0]
+    if layer['kind']=='image' and not layer.get('warp') and size==4096:
+        space = document['colorSpace']
+        raw = placed_layer_pixels(layer,assets,space)
+        def render(x,y,w,h):
+            pixels = image_pixels(layer,assets,size,space,window=(x,y,w,h),raw=raw)
+            return encode_document_pixels(pixels,space).reshape(h,w,4)[::-1]
+        return render
+    rgba = composite_document(document,assets,size)
+    return lambda x,y,w,h: rgba[y:y+h,x:x+w]
+
+
+def document_geometry():
+    native = document_geometry_kernel()
+    if native is None:
+        raise RuntimeError('图像画布坐标需要新版 Rust 内核，请重新构建工作台')
+    return native
+
+
+def document_frame(document):
+    if 'frame' in document:
+        return document['frame']
+    return document_geometry()[0](document.get('width',4096),document.get('height',4096))
+
+
+def image_selection_sample(document,assets,options,size):
+    source = options['source']
+    frame = document_frame(document)
+    if source=='refine':
+        refine = guided_selection_kernel()
+        if refine is None:
+            raise RuntimeError('颜色引导修边需要新版 Rust 内核，请重新构建工作台')
+        return refine(size,frame,options['previous'],options['edge'],assets,edge_pixels(document,assets,size))
+    native = raster_selection_kernel()
+    if native is None:
+        raise RuntimeError('缺少图像选区原生内核，请重新构建工作台')
+    sample,sample_alpha,sample_mask = native
+    if source in ('alpha','visibleAlpha'):
+        spec = options.get('alphaInput',{})
+        base,ancestors = spec.get('base'),spec.get('ancestors',[])
+        surface = ImageSurface(size,assets)
+
+        def render(is_base,result):
+            layers = base if is_base else document['layers']
+            draw_document(result,layers,surface,assets,document['colorSpace'])
+
+        return sample_alpha(size,frame,options,assets,base is not None,ancestors,render,
+                            lambda index: image_mask(ancestors[index],surface))
+    if source=='mask':
+        layer = next((item for item in document['layers'] if item['id']==options['maskId']),None)
+        mask = image_mask(layer,ImageSurface(size,assets)) if layer is not None else None
+        return sample_mask(size,frame,options,assets,layer is not None,mask)
+    return sample(composite_document(document,assets,size),frame,options,assets)
+
+
+def image_edge_view(document,assets,size,options):
+    native = document_png_kernels()
+    if native is None:
+        raise RuntimeError('边缘检查需要新版 Rust 内核，请重新构建工作台')
+    view = options['view']
+    selection = options.get('selection')
+    tile = selection_tile(ImageSurface(size,assets),selection) if selection and view!='original' else None
+    pixels = composite_document(document,assets,size) if view!='coverage' else None
+    space = document['colorSpace']
+    if view=='overlay' and space in GRAY_SPACES:
+        pixels = convert_pixels(pixels,profile_bytes(space),profile_bytes('srgb'))
+        space = 'srgb'
+    dimensions = document.get('width',4096),document.get('height',4096)
+    return native[3](pixels,size,dimensions,document_frame(document),tile,view,space)
+
+
+def png_bytes(pixels, color_space=None, output_space=None):
+    native = document_png_kernels()
+    if native is None:
+        raise RuntimeError('写入图像 PNG 需要新版 Rust 内核，请重新构建工作台')
+    if pixels.dtype != np.uint8:
+        raise ValueError('PNG 像素格式无效')
+    return native[0](pixels,color_space,output_space)
+
+
+def resize_document_bytes(pixels, target, box=None):
+    native = bicubic_resize_kernel()
+    if native is None:
+        raise RuntimeError('图像缩放需要新版 Rust 内核，请重新构建工作台')
+    result = native(pixels,target,box)
+    if result is None:
+        raise ValueError('图像缩放范围或像素格式无效')
+    return result
+
+
+def document_output_kernel():
+    native = framed_document_kernel()
+    if native is None:
+        raise RuntimeError('图像画布输出需要新版 Rust 内核，请重新构建工作台')
+    return native
+
+
+def framed_pixels(pixels, document, limit=None, target=None, window=None):
+    layout,_ = document_output_kernel()
+    frame = layout(pixels.shape[:2][::-1],(document.get('width',4096),document.get('height',4096)),
+                   document_frame(document),limit,target,window)
+    left,top = frame.origin
+    width,height = frame.shape
+    cropped = pixels[top:top+height,left:left+width]
+    if frame.resize:
+        return resize_document_bytes(cropped,tuple(frame.target),tuple(frame.region))
+    return cropped
+
+
+def finish_document(document,assets,size,target=None,*,limit=None,png=False,output_space=None):
+    layout,finish = document_output_kernel()
+    if target is None and limit is None:
+        frame = layout((size,size),(size,size),(0,0,4096,4096))
+    else:
+        dimensions = document.get('width',4096),document.get('height',4096)
+        frame = layout((size,size),dimensions,document_frame(document),limit,target)
+    pixels = document_plane(document,assets,ImageSurface(size,assets))
+    return finish(pixels,size,frame,document['colorSpace'],png,output_space)
+
+
+def document_pixel(document, assets, point):
+    """Sample the export pixel, including the current canvas crop and resampling."""
+    x,y = point
+    left,top,w,h = document_frame(document)
+    size = (document.get('width',4096),document.get('height',4096))
+    if (w,h)==size and float(left).is_integer() and float(top).is_integer():
+        pixels = exact_stroke_window(document,assets,(int(left)+x,int(top)+y,1),None)
+        if pixels is not None:
+            return pixels
+    return framed_composite(document,assets,size,resolution=4096)[y:y+1,x:x+1]
+
+
+def framed_composite(document, assets, target, inspect_mask=None, resolution=None, *, png=False, output_space=None):
+    resolution,window = document_geometry()[1](document_frame(document),target,resolution)
+    if window is not None:
+        pixels = exact_stroke_window(document,assets,window,inspect_mask)
+        if pixels is not None:
+            framed = framed_pixels(pixels,document,target=target,window=window)
+            return png_bytes(framed,document['colorSpace'],output_space) if png else framed
+    if inspect_mask:
+        framed = framed_pixels(composite_document(document,assets,resolution,inspect_mask),document,target=target)
+        return png_bytes(framed,document['colorSpace'],output_space) if png else framed
+    return finish_document(document,assets,resolution,target,png=png,output_space=output_space)
+
+
+_cache=OrderedDict()
+def document_pixels(document,assets,size):
+    # A parent can have the same layer records while its source pixels change.
+    shared=any(layer.get('embedded') for layer in document['layers'])
+    key=None if shared else hashlib.sha256(json.dumps([document,size],sort_keys=True).encode()).hexdigest()
+    if key not in _cache:
+        width,height = document.get('width',4096),document.get('height',4096)
+        frame = document_frame(document)
+        target,resolution = document_geometry()[2](frame,(width,height),size)
+        if resolution==4096:
+            pixels=framed_composite(document,assets,target,resolution=resolution)
+        else:
+            pixels=finish_document(document,assets,resolution,limit=size)
+        if shared:
+            return pixels
+        # A crop may still own its entire editing grid through a NumPy view.
+        if isinstance(pixels.base,np.ndarray) and pixels.base.nbytes>pixels.nbytes:
+            pixels=pixels.copy()
+        _cache[key]=pixels
+        while len(_cache)>1:_cache.popitem(last=False)
+    return _cache[key]
