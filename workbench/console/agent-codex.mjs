@@ -16,7 +16,7 @@ export function openCodex(file,cwd,{visual=false,launch,timeout=15000,onClose=()
   return {
     close,
     async initialize(){
-      const info=await request('initialize',{capabilities:{experimentalApi:true},clientInfo:{name:'chromove',title:'Chromove',version:'0.1.1'}});
+      const info=await request('initialize',{capabilities:{experimentalApi:true},clientInfo:{name:'chromove',title:'Chromove',version:'0.1.2'}});
       if(typeof info.userAgent!=='string')throw Error('protocol_error');
       send({method:'initialized'});
       const version=info.userAgent.match(/\b\d+\.\d+\.\d+\b/)?.[0]??null;
