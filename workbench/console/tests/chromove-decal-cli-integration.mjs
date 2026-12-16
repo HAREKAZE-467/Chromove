@@ -163,6 +163,10 @@ try{
     const {checkImages}=await import('./chromove-images-workbench.mjs');
     await checkImages({page,until,api,route,doc,fixture:imageServer,base});
     assert.deepEqual(errors,[]);
+  }else if(process.argv.includes('--assistant-scene')){
+    const {checkScene}=await import('./chromove-assistant-scene.mjs');
+    await checkScene({page,base,api,until,data});
+    assert.deepEqual(errors,[]);
   }else if(process.argv.includes('--assistant-textures')){
     const {checkAssistantTextures}=await import('./chromove-assistant-textures.mjs');
     await checkAssistantTextures({page,base,api,until,data,png});

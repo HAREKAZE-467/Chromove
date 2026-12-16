@@ -125,10 +125,11 @@ export function copyMaterialUsers(doc,copies=[]){
   }
 }
 
-export async function registerMeshEdit(doc,revision,input,scratch,weldStart,transfer,copies,materialCopies){
+export async function registerMeshEdit(doc,revision,input,scratch,weldStart,transfer,copies,materialCopies,firstColor){
   if(doc.paint.gameTemplate)throw Error('游戏模板已锁定原 UV');
   return updateRegistration(doc,revision,input,scratch,{authoredTopology:true,weldStart,
     editPaint:(next,registered)=>{
+      if(firstColor)next.paint.base={...next.paint.base,color:firstColor,roughness:.55,metallic:0};
       if(transfer)for(const t of Array.isArray(transfer)?transfer:[transfer])bindUVLayout(next,t);
       if(materialCopies?.length)copyMaterialUsers(next,materialCopies);
       retainObjectSettings(next.paint,doc.source.files[doc.source.reviewSource],registered.files[registered.reviewSource],copies);

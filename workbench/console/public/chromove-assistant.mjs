@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: GPL-3.0-only
 import {textureIntent,loadSurfaceTargets} from './chromove-texture-intent.mjs';
+import {workbenchBridge} from './chromove-workbench.mjs';
 import {installCandidates} from './chromove-agent-candidates.mjs';
 import {attachmentInput} from './chromove-composer.mjs';
 import {installBrief} from './chromove-brief.mjs';
@@ -56,7 +57,10 @@ export function installAssistant(hooks){
   const candidates=installCandidates({...hooks,autonomous,
     busy:()=>images.phase!=='idle',blocked:()=>blocked(),visible:()=>tab==='home'&&!root.hidden,
     stage:q=>images.stage(q)});
-  const dialog=installDialog(tree,{projectId:()=>project,candidates,
+  const workbench=workbenchBridge({...hooks,autonomous,mode:()=>mode,blocked:()=>blocked()||images.phase!=='idle',
+    enabled:()=>!!hooks.execute&&connected()?.toolsReady,visible:()=>tab==='home'&&!root.hidden,
+    limit:()=>$('writes').checkValidity()?Number($('writes').value):0});
+  const dialog=installDialog(tree,{workbench,projectId:()=>project,candidates,
     sent:goal=>{if(goal?.file&&goal.file===attach.file)attach.clear();},
     settings(){page('prefs');$('agents').open=true;},
     adopt(command){
@@ -279,6 +283,7 @@ export function installAssistant(hooks){
           if(input.value.trim()!==text||file!==attach.file)throw Error('输入已变化，请重新核对');
         }
         const goal=candidates.snap(file,text);
+        workbench.bind(goal);
         goal.auto=!!goal.surface&&autonomous()&&connected().toolsReady;
         if(!connected().toolsReady&&file)throw Error('当前版本未启用对话工具，请从 ＋ 选择「修改图片」或「分析图片」。');
         await dialog.preview(text,goal);return;

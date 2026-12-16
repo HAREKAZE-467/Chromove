@@ -70,7 +70,9 @@ test('bridge permits only scoped tool RPC; disables inherited MCP and verifies a
   await bridge.start();await bridge.verifyIsolation();
   const [first,second]=requests.filter(q=>q.method==='thread/start');
   assert.equal(first.params.config.features.image_generation,false);
-  assert.equal(first.params.dynamicTools.length,3);
+  assert.deepEqual(first.params.dynamicTools.map(t=>t.name).sort(),[
+    'chromove_build','chromove_context','chromove_decal','chromove_image','chromove_layer',
+    'chromove_mesh','chromove_paint','chromove_pattern','chromove_scene','chromove_transform']);
   assert.deepEqual(second.params.config.mcp_servers,{configured:{enabled:false},dummy:{enabled:false,command:'chromove-disabled'}});
   for(const threadId of ['t1','t2'])emit({id:'x',method:'item/tool/call',params:{threadId}});
   assert.equal(calls,1);

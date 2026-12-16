@@ -7,6 +7,7 @@ import {deletionStep,deleteMeshParts} from './mesh-delete.mjs';
 import {assemblyTypes,assemblyStep,assembleMesh} from './mesh-assembly.mjs';
 import {editMesh} from './mesh-operators.mjs';
 import {combinePrimitives,subtractMesh} from './mesh-boolean.mjs';
+import {validAction} from './public/chromove-workbench-tools.mjs';
 import {primitiveGlb} from './primitive-model.mjs';
 
 import {prepareScenePrimitives,appendScenePrimitive,primitiveKey} from './mesh-primitives.mjs';
@@ -42,6 +43,17 @@ export function meshHistory(bytes){return recipe(unpack(bytes))?.steps??[];}
 function changeSteps(previous,request,nextNode){
   const steps=structuredClone(previous),{operation,index}=request;
   if(index==null&&steps.length>=100)throw Error('操作已达 100 步');
+  if(operation?.type==='buildParts'){
+    const {type,...assembly}=operation;
+    if(index!=null||request.preview||request.beforeModifiers||!validAction('chromove_build',assembly)||
+       steps.length+assembly.parts.length>100||assembly.replaceStarter&&(nextNode!==1||steps.length))
+      throw Error('部件参数或操作栈无效，请检查尺寸和数量');
+    for(const [i,design] of assembly.parts.entries()){
+      const starter=assembly.replaceStarter&&i===0;
+      steps.push({type:'addPrimitive',node:starter?0:nextNode++,shape:design.shape,position:design.position,uvLayout:3,design,starter});
+    }
+    return steps;
+  }
   if(assemblyTypes.has(operation?.type)){
     steps.push(assemblyStep(request,nextNode));
     return steps;

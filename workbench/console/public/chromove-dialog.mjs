@@ -11,12 +11,12 @@ const failures={...usageErrors,session_changed:'会话已结束，请重新连�
 const status={sending:'等待回复',responding:'正在回复',stopping:'正在停止',interrupted:'已停止',
   failed:'未收到有效回复，请重新连接',unknown:'等待超时或连接中断，结果未确认。请核对用量后重新连接',completed:'已回复'};
 const busy=row=>['sending','responding','stopping'].includes(row?.status);
-export function installDialog(tree,{adopt,settings,projectId,candidates,sent}){
+export function installDialog(tree,{adopt,settings,projectId,candidates,sent,workbench}){
   const $=id=>tree.getElementById(id),input=$('question'),history=$('answers'),hint=$('dialog-status');
   let key,owner,timer,sequence=0,snapshot,pending=false,warning='';
   const nodes=new Map();
   let draftTarget=null,submitted=null;
-  const targetNames={model:'整个模型的可绘贴图',uv:'当前贴图',region:'选区外接矩形',decal:'所选贴花',library:'工程素材库'};
+  const targetNames={scene:'建模场景',model:'整个模型的可绘贴图',uv:'当前贴图',region:'选区外接矩形',decal:'所选贴花',library:'工程素材库'};
   function connect(next,id){
     if(key===next)return;
     const interrupted=busy(snapshot?.rounds.at(-1))||pending;
@@ -45,6 +45,10 @@ export function installDialog(tree,{adopt,settings,projectId,candidates,sent}){
     if(draft&&draftTarget?.surface&&connected()?.toolsReady)
       $('service-note').textContent+=' 本机目标为'+surfaceName(draftTarget.surface)+'。每张贴图使用同一幅图，'+
         (draftTarget.auto?'自动新增可撤销图层。':'写入前由你确认。');
+    if(draft?.context?.workbench&&draftTarget){
+      $('service-note').textContent+=' 允许读取工作区、匿名节点和贴图对应关系、图层与素材数量、修订号及可编辑状态。'+
+        (draftTarget.autoWork?'可自动建模和编辑贴图，最多写入 '+draftTarget.limit+' 次。':'建模和贴图操作逐步确认，最多写入 '+draftTarget.limit+' 次。');
+    }
     $('review-text').hidden=!draft;
     $('outbound').textContent=draft?.text??'';
     $('chat-budget').textContent=draft?[draft.selection?.model,draft.selection?.effort].filter(Boolean).join(' · ')+'　'+draft.text.length+' 字符 · 无附件　'+usageLine(draft.budget):'';
@@ -58,7 +62,7 @@ export function installDialog(tree,{adopt,settings,projectId,candidates,sent}){
     $('interrupt-text').disabled=last?.status==='stopping';
     $('dialog-reload').hidden=!warning||!key;
     const seconds=active?Math.max(0,Math.floor((Date.now()-last.startedAt)/1000)):0;
-    const stage=last?.status==='stopping'?status.stopping:({working:'正在调用工作台工具',pattern:'正在准备本地纹样',image:'正在准备图像要求'})[last?.stage]||status[last?.status];
+    const stage=last?.status==='stopping'?status.stopping:({workbench:'工作台执行中',working:'正在调用工作台工具',pattern:'正在准备本地纹样',image:'正在准备图像要求'})[last?.stage]||status[last?.status];
     $('dialog-progress').textContent=active?' · '+seconds+' 秒':'';
     $('turn-status').hidden=!active;
     $('turn-status').textContent=active?stage+' · '+seconds+' 秒'+(seconds>=60?' · 可停止，请勿重复发送':''):'';
@@ -91,9 +95,10 @@ export function installDialog(tree,{adopt,settings,projectId,candidates,sent}){
       if(answer.textContent!==row.reply)answer.textContent=row.reply;
       detail.textContent=(row.selection?.model?row.selection.model+' · ':'')+status[row.status]+(row.tokens?'　输入 '+row.tokens.input+' · 输出 '+row.tokens.output+' tokens':
         busy(row)?'':'　用量未返回');
-      if(busy(row)&&row.status!=='stopping'&&row.stage)detail.textContent=({working:'正在调用工作台工具…',pattern:'正在准备本地纹样…',image:'正在准备图像要求…'})[row.stage]||detail.textContent;
+      if(busy(row)&&row.status!=='stopping'&&row.stage)detail.textContent=({workbench:'工作台执行中',working:'正在调用工作台工具…',pattern:'正在准备本地纹样…',image:'正在准备图像要求…'})[row.stage]||detail.textContent;
       if(Number.isFinite(row.elapsedMs))detail.textContent+=' · '+(row.elapsedMs/1000).toFixed(1)+' 秒';
-      if(row.status==='completed'&&row.context&&!row.proposal)detail.textContent+=' · 仅文字，未执行图像操作';
+      if(row.status==='completed'&&row.actions?.length)detail.textContent+=' · 工作台操作 '+row.actions.length+' 次';
+      else if(row.status==='completed'&&row.context&&!row.proposal)detail.textContent+=' · 仅文字，未执行图像操作';
       if(row.status==='completed'&&row.proposal&&!node.card){
         const card=node.card=document.createElement('div');card.className='agent-result';entry.append(card);
         if(node.goal){
@@ -109,12 +114,24 @@ export function installDialog(tree,{adopt,settings,projectId,candidates,sent}){
     }
     if(!$('codex').hidden&&(draft||nearEnd&&last))scroll.scrollTop=scroll.scrollHeight;
   }
-  async function call(action,extra={}){
+  async function dispatchWork(work){
+    const node=nodes.get(work.id),session=key;
+    if(!node||!session)return;
+    const live=()=>key===session&&snapshot?.work?.token===work.token&&snapshot.rounds.at(-1)?.status!=='stopping';
+    // A lost HTTP response can replay the same receipt, never the edit.
+    if(node.job?.token!==work.token){
+      node.job={token:work.token,result:workbench.execute(node.goal,work,node.entry,live,async()=>await call('read',{},true)&&live())};
+    }
+    const result=await node.job.result;
+    if(live())await call('receipt',{id:work.id,token:work.token,result});
+  }
+  async function call(action,extra={},checking=false){
     if(!key||pending&&action!=='interrupt')return;
     if(action==='send'&&draftTarget)submitted={index:snapshot.rounds.length,goal:draftTarget};
     const token=++sequence;
     clearTimeout(timer);
     pending=true;warning='';
+    if(action==='interrupt'&&snapshot?.work)delete snapshot.work;
     if(action!=='read')draw();
     try{
       if(action==='preview'){
@@ -139,7 +156,9 @@ export function installDialog(tree,{adopt,settings,projectId,candidates,sent}){
         if(action==='send'||action==='read'&&data.rounds.length>(snapshot?.rounds.length??0))input.value='';
         snapshot=data;
         if(!data.draft)draftTarget=null;
-        if(busy(data.rounds.at(-1)))timer=setTimeout(()=>void call('read'),data.rounds.at(-1).status==='sending'?850:350);
+        if(data.work){if(!checking)queueMicrotask(()=>void dispatchWork(data.work));}
+        else if(busy(data.rounds.at(-1)))timer=setTimeout(()=>void call('read'),data.rounds.at(-1).status==='sending'?850:350);
+        return true;
       }
     }catch{
       if(token===sequence){

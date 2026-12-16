@@ -5226,6 +5226,19 @@ for(const id of ['channel','layer-channel'])enhanceSelectMenu($(id),{menuIcon:ch
 document.querySelectorAll('select:not(#assistant-mode)').forEach(enhanceSelectMenu);
 
 const assistant=installAssistant({
+  area:()=>areaSystem?.areas.name??workArea,
+  async execute(id,revision,{route,body}){
+    if(!['mesh-edit','model','commands'].includes(route))throw Error('未知操作');
+    const error={textContent:''};
+    let receipt;
+    const ok=await run(async()=>{
+      if(doc?.id!==id||doc.revision!==revision)throw Error('工程已变化');
+      receipt=await api('/api/projects/'+id+'/paint/'+route,{revision,...body});
+      return receipt;
+    },error);
+    if(!ok)throw Error(error.textContent||'操作未完成，请核对工程');
+    return receipt;
+  },
   poster:assignment=>openStudio(null,false,false,assignment),
   async change({id,revision,item,patch}){
     const error={textContent:''};

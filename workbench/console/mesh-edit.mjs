@@ -2,6 +2,7 @@ import fs from 'node:fs/promises';
 import path from 'node:path';
 import readline from 'node:readline';
 import {spawn} from 'node:child_process';
+import {isStarter,validAction} from './public/chromove-workbench-tools.mjs';
 import {DATA} from './store.mjs';
 import {registeredViewportModel} from './viewport.mjs';
 import {writeModelGlb} from './paint.mjs';
@@ -107,6 +108,15 @@ export async function editProjectMesh(doc,request){
   if(request.revision!==doc.revision)throw Object.assign(Error('工程修订已变化，请重新选择'),{status:409});
   if(doc.source?.format!=='glb'||doc.source.preservedSurface)throw Error('网格编辑需要原生 GLB 涂装工程');
   if(doc.paint.gameTemplate&&!request.preview&&!request.history)throw Error('游戏模板已锁定原 UV，不能修改网格');
+  let firstColor;
+  if(request.operation?.type==='buildParts'){
+    const {type,...spec}=request.operation;
+    if(!validAction('chromove_build',spec)||request.history||request.preview||request.useCurrentMesh)
+      throw Error('组合部件参数无效');
+    if(spec.replaceStarter&&!isStarter(doc))throw Error('只能替换未编辑的初始立方体');
+    if(spec.replaceStarter||/[\\/]builtin-empty-[a-f0-9]{64}[\\/]model\.glb$/i.test(doc.source.reviewSource))
+      firstColor=spec.parts[0].color;
+  }
   const {weldStart}=request;
   if(weldStart!=null&&(request.operation?.type!=='weld'||!Number.isSafeInteger(weldStart)||weldStart<0||
     (request.index==null?weldStart!==doc.revision:weldStart>=doc.revision)))throw Error('焊接会话与当前操作不一致');
@@ -133,7 +143,7 @@ export async function editProjectMesh(doc,request){
     if(weldStart!=null&&!result.selection)return {revision:doc.revision,mergedCount:0};
     if(weldStart!=null&&request.index!=null&&result.index!==request.index)throw Error('只能调整最后一次焊接');
     const saved=await registerMeshEdit(doc,doc.revision,output,dir,weldStart,
-      result.transfer&&{...result.transfer,material:request.operation.material},result.copies,result.materialCopies);
+      result.transfer&&{...result.transfer,material:request.operation.material},result.copies,result.materialCopies,firstColor);
     return {...saved,meshSelection:result.selection,mergedCount:result.mergedCount,meshStepIndex:result.index};
   }finally{if(dir)await fs.rm(dir,{recursive:true,force:true});}
 }

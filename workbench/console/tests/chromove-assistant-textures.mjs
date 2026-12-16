@@ -49,7 +49,7 @@ export async function checkAssistantTextures({page,base,api,until,data,png}){
     await ui('#interrupt-text').waitFor();
     const tool=(tool,args)=>callbacks.onTool({turnId:'t1',callId:tool,tool,arguments:args});
     const context=await tool('chromove_context',{});
-    assert.deepEqual(JSON.parse(context.contentItems[0].text),{target:'model',reference:false});
+    assert.deepEqual(JSON.parse(context.contentItems[0].text),{target:'model',reference:false,workbench:true});
     assert.ok((await tool('chromove_image',{operation:'generate',prompt:'mock texture'})).success);
     callbacks.onEvent('turn/completed',{turn:{id:'t1',status:'completed'}});
     await ui('#image-accept').waitFor();

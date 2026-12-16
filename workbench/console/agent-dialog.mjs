@@ -1,11 +1,12 @@
 // SPDX-License-Identifier: GPL-3.0-only
 import {validateContext,stage,toolReply} from './agent-studio.mjs';
+import {workbenchTool,validAction} from './public/chromove-workbench-tools.mjs';
 import {randomUUID} from 'node:crypto';
 import {check} from './task-record.mjs';
 
 // The client never specifies a provider, thread, tool or turn. Each ticket
 // binds the displayed text to this in-memory session and conversation.
-const fields={read:[],preview:['text','model','effort','context'],send:['ticket','acceptUsage'],reject:['ticket'],interrupt:['id']};
+const fields={receipt:['id','token','result'],read:[],preview:['text','model','effort','context'],send:['ticket','acceptUsage'],reject:['ticket'],interrupt:['id']};
 const restricted=/(?:\b(?:sk-|gh[pousr]_|github_pat_|AKIA)[\w-]{12,}|-----BEGIN [^-\n]*PRIVATE KEY-----|(?:api[_ -]?key|password|authorization|access[_ -]?token|密钥|密码)\s*[:=：]|Bearer\s+\S{8,}|(?:[a-z]:[\\/]|\\\\[^\\\s]+\\|\/(?:Users|home|root)\/))/i;
 export function checkOutboundText(text){
   check(typeof text==='string'&&text.trim()&&text.length<=2048&&
@@ -18,11 +19,20 @@ export function selectModel(models,{model,effort}){
   check(found&&(!effort||found.levels.includes(effort)),'invalid_model');
   return {model,...(effort?{effort}:{})};
 }
+function validReport(r){
+  const int=n=>Number.isSafeInteger(n)&&n>=0&&n<=1e8;
+  const vector=a=>Array.isArray(a)&&a.length<=128&&a.every(int);
+  return !!r&&typeof r==='object'&&Object.keys(r).length===11&&int(r.writesLeft)&&r.writesLeft<=64&&int(r.revision)&&int(r.objectCount)&&
+    int(r.slotCount)&&int(r.assets)&&int(r.activeSlot)&&typeof r.starter==='boolean'&&typeof r.editable==='boolean'&&
+    ['modeling','drawing','material','other'].includes(r.area)&&vector(r.layers)&&Array.isArray(r.objects)&&
+    r.objects.length<=128&&r.objects.every(o=>Array.isArray(o)&&o.length===2&&int(o[0])&&vector(o[1]))&&
+    JSON.stringify(r).length<=12000;
+}
 export function createDialog(pipe,model,{now=Date.now,deadline=300000,provider='codex',usage,models=[]}={}){
   let draft=null,running=null,closed=false,blocked=false;
   const rounds=[],finished=new Set();
   const session=randomUUID();
-  const state=()=>({session,provider,model,rounds:structuredClone(rounds),draft:draft&&{...draft},blocked});
+  const state=()=>({...(running?.pending?{work:structuredClone(running.pending.work)}:{}),session,provider,model,rounds:structuredClone(rounds),draft:draft&&{...draft},blocked});
   function dispose(){
     closed=true;
     if(running)finish('unknown');
@@ -30,7 +40,13 @@ export function createDialog(pipe,model,{now=Date.now,deadline=300000,provider='
     draft=running=null;
     rounds.length=0;
   }
+  function releaseWork(){
+    if(!running?.pending)return;
+    running.pending.resolve(toolReply(false,'Turn closed. Do not retry. Check project state.'));
+    running.pending=null;
+  }
   function finish(status){
+    releaseWork();
     const {row,turnId,timer}=running;
     for(const pending of running.earlyTools.splice(0))pending.resolve(toolReply(false,'Inactive turn.'));
     clearTimeout(timer);
@@ -49,7 +65,7 @@ export function createDialog(pipe,model,{now=Date.now,deadline=300000,provider='
   function tool(request){
     const run=running;
     if(!run||closed||!request||run.row.status==='stopping'||
-      typeof request.callId!=='string'||!request.callId||request.callId.length>200||run.calls.size>=16)
+      typeof request.callId!=='string'||!request.callId||request.callId.length>200)
       return toolReply(false,'Inactive turn.');
     // The RPC response and the first tool call can arrive in one stdio
     // chunk, before await turn() resumes. Defer validation until we have
@@ -60,7 +76,18 @@ export function createDialog(pipe,model,{now=Date.now,deadline=300000,provider='
     }
     if(request.turnId!==run.turnId)return toolReply(false,'Inactive turn.');
     if(run.calls.has(request.callId))return run.calls.get(request.callId);
-    const reply=stage(run,request,checkOutboundText);
+    let reply;
+    if(run.calls.size>=16)return toolReply(false,'Tool limit reached. Stop here.');
+    if(run.halted)return toolReply(false,'Workbench halted. Do not retry.');
+    if(workbenchTool(request.tool)){
+      if(!run.row.context?.workbench||request.namespace!=null||run.staged||run.pending||
+         !validAction(request.tool,request.arguments))return toolReply(false,'Invalid action or unavailable. Use one reviewed workbench command at a time.');
+      if(request.tool!=='chromove_scene'&&!run.inspected)return toolReply(false,'Call chromove_scene first.');
+      const work={id:run.row.id,token:randomUUID(),name:request.tool,args:structuredClone(request.arguments)};
+      run.row.stage='workbench';
+      reply=new Promise(resolve=>{run.pending={work,resolve};});
+    }else if(run.pending)return toolReply(false,'Wait for the workbench receipt first.');
+    else reply=stage(run,request,checkOutboundText);
     run.calls.set(request.callId,reply);
     return reply;
   }
@@ -82,7 +109,7 @@ export function createDialog(pipe,model,{now=Date.now,deadline=300000,provider='
       if(row.status==='stopping'||status==='interrupted'){
         if(status!=='interrupted')blocked=true;
         finish(status==='interrupted'?'interrupted':'unknown');
-      }else if(status==='completed'&&(row.reply.trim()||run.staged)){
+      }else if(status==='completed'&&(row.reply.trim()||run.staged||row.actions?.length)){
         if(run.staged)row.proposal=run.staged;
         finish('completed');
       }else{
@@ -134,10 +161,28 @@ export function createDialog(pipe,model,{now=Date.now,deadline=300000,provider='
       ['action','owner','session',...fields[q.action]].includes(k)),'invalid_request');
     if(draft&&draft.expires<=now())draft=null;
     if(q.action==='read')return state();
+    if(q.action==='receipt'){
+      const live=running?.pending;
+      check(live&&live.work.token===q.token&&running.row.id===q.id,'turn_changed',409);
+      const result=q.result;
+      // Do not relay renderer strings, identifiers, object names or server errors.
+      const failure=['cancelled','stale','busy','limit','invalid','uncertain'].includes(result);
+      check(failure||validReport(result),'invalid_request');
+      running.pending=null;
+      const name=live.work.name;
+      running.row.stage='working';
+      if(failure)running.halted=true;
+      else{
+        running.inspected=true;
+        (running.row.actions??=[]).push({name,revision:result.revision});
+      }
+      live.resolve(toolReply(!failure,failure?'Stopped: '+result+'. Do not retry.':JSON.stringify(result)));
+      return state();
+    }
     if(q.action==='interrupt'){
       check(running&&q.id===running.row.id,'turn_changed',409);
       if(running.row.status!=='stopping'){
-        running.row.status='stopping';
+        releaseWork();running.row.status='stopping';
         clearTimeout(running.timer);
         running.timer=setTimeout(abort,12000);
         running.timer.unref();
