@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-only
 // Model parameters never own the destination. Keep the complete target snapshot
 // in the renderer; only {target,reference} is disclosed after review.
+import {textureIntent,surfaceTarget,sameSurface} from './chromove-texture-intent.mjs';
 import {previewFrame} from './chromove-candidate.mjs';
 const element=(tag,text,cls)=>{
   const e=document.createElement(tag);
@@ -39,10 +40,18 @@ function pattern(p,aspect){
   return c;
 }
 const validBounds=b=>Array.isArray(b)&&b.length===4&&b.every(v=>Number.isFinite(v)&&v>=0&&v<=1)&&b[2]>b[0]&&b[3]>b[1];
-export function destination(hooks,layer,asset,file){
+export function destination(hooks,layer,asset,file,text=''){
   const d=hooks.read();
   const b=hooks.selection?.();
   const bounds=validBounds(b)&&hooks.view?.()!=='asset'?[...b]:null;
+  // Never expand an active selection to an entire surface.
+  const intent=!bounds&&hooks.view?.()!=='asset'&&textureIntent(text);
+  if(intent){
+    const surface=surfaceTarget(d,intent);
+    if(!surface)throw Error('请等待模型的可绘贴图加载完成，或明确指定当前贴图。');
+    return {project:d.id,revision:d.revision,textureSet:d.textureSetName,surface,aspect:1,file,
+      context:{target:intent,reference:!!file}};
+  }
   const decal=!bounds&&layer?.image&&!layer.text?{id:layer.id,image:layer.image,name:layer.name}:null;
   const ref=decal?.image||(!bounds?asset:null);
   const picture=d.paint.assets[ref];
@@ -53,6 +62,7 @@ export function destination(hooks,layer,asset,file){
 export function currentTarget(hooks,goal){
   const d=hooks.read();
   if(!d||d.id!==goal.project||d.revision!==goal.revision||d.textureSetName!==goal.textureSet)return false;
+  if(goal.surface)return !hooks.selection?.()&&hooks.view?.()!=='asset'&&sameSurface(d,goal.surface);
   if(goal.bounds)return hooks.view?.()!=='asset'&&JSON.stringify(hooks.selection())===JSON.stringify(goal.bounds);
   if(goal.decal)return hooks.layer()===goal.decal.id&&d.paint.layers.some(l=>l.id===goal.decal.id&&l.image===goal.decal.image);
   return true;
@@ -72,9 +82,9 @@ export function installCandidates(hooks){
     if(preview)hooks.candidate(null);
     preview=null;latest=null;retained.clear();
   }
-  function snap(file){
+  function snap(file,text){
     const current=hooks.read().paint.layers.find(l=>l.id===hooks.layer()&&l.kind==='decal'&&!l.text);
-    const goal=destination(hooks,current,hooks.asset?.()||null,file);
+    const goal=destination(hooks,current,hooks.asset?.()||null,file,text);
     if(!file&&latest&&currentTarget(hooks,latest.goal)&&latest.goal.context.target===goal.context.target&&
       latest.goal.ref===goal.ref&&JSON.stringify(latest.goal.bounds)===JSON.stringify(goal.bounds)){
       goal.prior=latest.source;goal.context.reference=true;

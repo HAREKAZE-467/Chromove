@@ -15,7 +15,7 @@ export function installDialog(tree,{adopt,settings,projectId,candidates,sent}){
   let key,owner,timer,sequence=0,snapshot,pending=false,warning='';
   const nodes=new Map();
   let draftTarget=null,submitted=null;
-  const targetNames={region:'选区外接矩形',decal:'所选贴花',library:'工程素材库'};
+  const targetNames={model:'整个模型的可绘贴图',uv:'当前贴图',region:'选区外接矩形',decal:'所选贴花',library:'工程素材库'};
   function connect(next,id){
     if(key===next)return;
     const interrupted=busy(snapshot?.rounds.at(-1))||pending;

@@ -1,4 +1,5 @@
 // SPDX-License-Identifier: GPL-3.0-only
+import {textureIntent,loadSurfaceTargets} from './chromove-texture-intent.mjs';
 import {installCandidates} from './chromove-agent-candidates.mjs';
 import {attachmentInput} from './chromove-composer.mjs';
 import {installBrief} from './chromove-brief.mjs';
@@ -271,7 +272,12 @@ export function installAssistant(hooks){
     if(!forced&&connected()){
       if($('preview-text').dataset.ready!=='true')throw Error('会话尚未就绪，请核对连接或等待上一轮结束');
       if(connected().id==='codex'){
-        const goal=candidates.snap(file);
+        if(textureIntent(text)==='model'&&!hooks.selection()&&hooks.view()!=='asset'){
+          notice('正在核对模型贴图…');
+          await loadSurfaceTargets(hooks.read);notice();
+          if(input.value.trim()!==text||file!==attach.file)throw Error('输入已变化，请重新核对');
+        }
+        const goal=candidates.snap(file,text);
         if(!connected().toolsReady&&file)throw Error('当前版本未启用对话工具，请从 ＋ 选择「修改图片」或「分析图片」。');
         await dialog.preview(text,goal);return;
       }
