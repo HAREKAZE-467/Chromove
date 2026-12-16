@@ -1,4 +1,6 @@
 //! Shell entry point. Ownership and project transactions are shared with the GUI.
+#[path = "../surface_scan.rs"]
+mod surface_scan;
 mod archive_parts;
 mod check;
 mod coatings;
@@ -85,6 +87,8 @@ struct Cli {
 
 #[derive(Subcommand)]
 enum Command {
+    /// 从标准输入读取分块表面快照，输出接缝报告，不写入工程
+    SurfaceCheck,
     /// 在线图片贴花。所有命令返回 JSON
     #[command(subcommand)]
     Decal(decal::Decal),
@@ -422,6 +426,7 @@ fn run(cli: Cli) -> Result<Value, Error> {
     let mut filter = None;
     let request = match cli.command {
         Command::Decal(action) => return decal::run(project, configured, action),
+        Command::SurfaceCheck => return surface_scan::read(std::io::stdin().lock()).map_err(Error::io),
         Command::Guide => return Ok(json!({"guide":ROOT_HELP})),
         Command::Check(c) => return check::run(project, configured, c).map_err(scene_error),
         Command::View(c) => return coatings::view(project, configured, c).map_err(scene_error),
