@@ -403,7 +403,25 @@ fn edit(request: Request) -> Result<Option<Selection>, &'static str> {
     }
 }
 
+#[path = "../../surface_scan.rs"]
+mod surface_scan;
+
 mod wasm {
+    use super::surface_scan::Scan;
+    #[no_mangle]
+    pub unsafe extern "C" fn scan_start(ptr:*const u8,len:usize)->*mut Scan {
+        Scan::new(unsafe { std::slice::from_raw_parts(ptr,len) })
+            .map_or(std::ptr::null_mut(),|s|Box::into_raw(Box::new(s)))
+    }
+    #[no_mangle]
+    pub unsafe extern "C" fn scan_push(scan:&mut Scan,ptr:*const u8,len:usize)->bool {
+        scan.push(unsafe { std::slice::from_raw_parts(ptr,len) })
+    }
+    #[no_mangle]
+    pub extern "C" fn scan_report(scan:&Scan)->u64 { reply(&scan.report()) }
+    #[no_mangle]
+    pub unsafe extern "C" fn scan_free(scan:*mut Scan){ drop(unsafe { Box::from_raw(scan) }); }
+
     use super::brush_library_preview;
     use super::{edit, gltf_input, layer_batch, material_graph, model_binding, obj_input, profile, profile_gltf, render_appearance, render_camera, render_lighting, render_options, render_texture_atlas, render_visibility, source_materials, Request, INVALID};
     use std::ptr::slice_from_raw_parts_mut;

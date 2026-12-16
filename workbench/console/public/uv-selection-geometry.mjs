@@ -2666,3 +2666,24 @@ export function projectUdimStroke(size,triangles,{width,height,data}){
   },faces,data);
 }
 export const planUIGesture=step=>projectJSON('plan_ui_gesture',step);
+
+// Borrow one chunk at a time. Caller owns the scan until dispose().
+export function startSurfaceScan(header){
+  requireKernel();
+  function send(bytes,fn){
+    const ptr=kernel.allocate(bytes.byteLength);
+    try{
+      new Uint8Array(kernel.memory.buffer,ptr,bytes.byteLength).set(bytes);
+      return fn(ptr,bytes.byteLength);
+    }finally{kernel.release(ptr,bytes.byteLength);}
+  }
+  const session=send(header,(ptr,len)=>kernel.scan_start(ptr,len));
+  if(!session)throw Error('接缝数据格式异常');
+  return {
+    push(data){
+      if(!send(data,(ptr,len)=>kernel.scan_push(session,ptr,len)))throw Error('接缝检查中断，网格数据无效或可用内存不足');
+    },
+    report:()=>kernelReply(kernel.scan_report(session),readProjectJSON),
+    dispose:()=>kernel.scan_free(session)
+  };
+}
