@@ -3,7 +3,7 @@ import {session as bindSession} from './chromove-connections.mjs';
 export const agentTitles={codex:'Codex',antigravity:'Antigravity',dsh:'DSH'};
 const labels={unverified:'尚未开放',found:'已发现',missing:'未发现',invalid_path:'路径无效',checked:'握手成功',connecting:'建立会话中',checking:'检测中',
   connected:'已连接',in_use:'其他窗口使用中',protocol_error:'协议不兼容',rpc_failed:'请求被拒绝',auth_required:'需要登录',
-  timeout:'连接超时',session_unverified:'无法验证会话',launch_failed:'无法启动',exited:'进程已退出',pipe_failed:'通信中断'};
+  external_tools:'外部工具未隔离',timeout:'连接超时',session_unverified:'无法验证会话',launch_failed:'无法启动',exited:'进程已退出',pipe_failed:'通信中断'};
 const logins={unknown:'授权未核实',signed_out:'尚未登录',chatgpt:'ChatGPT 已登录',key:'检测到密钥授权',
   authenticated:'已登录',not_required:'连接无需登录'};
 const sources={desktop:'Codex 桌面版',environment:'环境变量',configured:'个人配置',path:'系统路径',npm:'本机 npm 包'};
@@ -11,8 +11,8 @@ export function installAgentSettings(tree,dialog){
   const $=id=>tree.getElementById(id);
   const owner=crypto.randomUUID(),url='/api/automation/agents';
   const picker=$('agent-picker'),actions=$('agent-buttons'),list=$('agent-list'),message=$('agent-hint');
-  let sequence=0,monitor,session=false;
-  const request=(action,keepalive=false)=>fetch(url,{method:'POST',keepalive,
+  let sequence=0,monitor,session=false,misses=0;
+  const request=(action,keepalive=false)=>fetch(url,{method:'POST',keepalive,signal:AbortSignal.timeout(['connect','check'].includes(action)?90000:12000),
     headers:{'Content-Type':'application/json','X-Chromove-Workspace':'agents'},body:JSON.stringify({owner,action,provider:picker.value})});
   function clear(){
     bindSession(null);session=false;clearTimeout(monitor);dialog.connect(null);
@@ -35,9 +35,10 @@ export function installAgentSettings(tree,dialog){
   }
   function hint(a){
     const name=agentTitles[a.id];
-    if(session)return '连接限时 10 分钟。进入 AI 对话逐轮核对。切换前请断开 '+name+'。';
+    if(session)return (a.id==='codex'?a.toolsReady?'对话工具已接入 · ':'仅文字会话；请从 ＋ 手动发起图像请求。':'')+'空闲 10 分钟后断开。';
     if(a.login==='signed_out')return '请先在 '+name+' 客户端完成登录，再重新检查。';
     if(a.login==='key')return 'Codex 仅支持 ChatGPT 登录，没有使用密钥。';
+    if(a.state==='external_tools')return '当前 Codex 仍加载外部 MCP。请使用不含外部工具的独立配置，未发送内容。';
     if(a.state==='unverified')return '该客户端尚未通过实机验证。';
     if(a.state==='invalid_path')return '已指定的程序路径无效，请更新 '+a.variable+' 或个人配置。';
     if(!a.found)return '请配置 '+(a.id==='dsh'?'DSH 程序或 npm 包目录':a.id==='antigravity'?'agy 命令行程序':'Codex 程序')+'，再重新检测。';
@@ -58,6 +59,7 @@ export function installAgentSettings(tree,dialog){
       const {agents}=await response.json();
       if(token!==sequence)return;
       if(!response.ok)throw Error();
+      misses=0;
       const live=agents.find(a=>['checking','connecting','connected'].includes(a.state));
       if(live)picker.value=live.id;
       for(const option of picker.options){
@@ -98,6 +100,11 @@ export function installAgentSettings(tree,dialog){
       if(session)monitor=setTimeout(()=>void query('poll'),5000);
     }catch{
       if(token!==sequence)return;
+      if(action==='poll'&&session&&++misses<=3){
+        message.textContent='连接检测暂时失败，正在重查。不会重发消息。';
+        $('agent-status').textContent='· 正在重查';
+        monitor=setTimeout(()=>void query('poll'),2500);return;
+      }
       if(session)request('disconnect',true).catch(()=>{});
       clear();
       message.textContent='无法核实连接，请重新检测。';

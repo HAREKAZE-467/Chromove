@@ -10,6 +10,7 @@ const errors={...usageErrors,service_unconfigured:'服务未配置',invalid_mode
   review_expired:'预览已过期，请重新核对',project_changed:'工程已更新，请重新预览',invalid_png:'需要有效的 PNG 图片，不能使用远程下载链接',
   invalid_dimensions:'返回图片的尺寸超出支持范围',sensitive_text:'请移除疑似密钥或本机路径',invalid_text:'请输入要求并检查隐藏字符',
   request_busy:'服务正在处理其他请求',auth_failed:'服务拒绝授权',service_rejected:'服务拒绝了本次操作，请核对模型能力',
+  external_tools:'未能隔离外部 MCP，请检查 Codex 配置',image_missing:'本轮只返回了文字或空结果，未收到图像',
   rate_limit:'服务用量受限，请稍后核对',bad_reply:'服务返回格式不兼容',reply_large:'返回内容过大',
   service_unavailable:'无法连接指定服务',timeout:'等待超时',cancelled:'请求已取消'};
 const png=data=>'data:image/png;base64,'+data;
@@ -18,7 +19,7 @@ export function installImages(tree,hooks){
   const owner=crypto.randomUUID();
   const kind=()=>$('kind').value,service=()=>profiles?.find(p=>p.id===$('service').value);
   const offline=()=>['upscale','cutout'].includes(kind());
-  let destination,followup,allowCopy=false;
+  let destination,followup,allowCopy=false,agentJob=null,elapsed;
   let profiles,revision,phase='idle',controller,ticket,origin,reference,candidate,version=0,expiry;
   const lists=new Map(),models=new Map();
   const key=()=>kind()+'|'+$('service').value;
@@ -36,6 +37,16 @@ export function installImages(tree,hooks){
   }
   function state(next){
     phase=next;
+    clearInterval(elapsed);
+    if(next==='sending'){
+      const start=Date.now();
+      agentJob?.status('已确认发送 · 正在等待图像服务');
+      elapsed=setInterval(()=>{
+        const seconds=Math.floor((Date.now()-start)/1000);
+        const text='图像服务处理中 · '+seconds+' 秒 · 可停止，未自动重发';
+        message(text);agentJob?.status(text);
+      },1000);
+    }
     tree.getElementById('images').dataset.phase=next;
     hooks.phase?.(next,kind());
     const waiting=['working','sending','saving','probing'].includes(phase);
@@ -92,7 +103,8 @@ export function installImages(tree,hooks){
     $('pair').hidden=!$('before').hasAttribute('src')&&!$('after').hasAttribute('src');
   }
   function reset(){
-    ++version;clearTimeout(expiry);
+    ++version;clearTimeout(expiry);clearInterval(elapsed);
+    agentJob?.status('已取消图像请求或本轮预览已过期。','review_cancelled');agentJob=null;
     controller?.abort();controller=null;
     if(ticket)void api('cancel',{ticket}).catch(()=>{});
     ticket=origin=reference=candidate=destination=followup=null;allowCopy=false;
@@ -186,17 +198,21 @@ export function installImages(tree,hooks){
       }
       if(action==='prepare'){
         const doc=hooks.read(),asset=$('source').value,op=kind();
-        if(!['chat','generate'].includes(op)&&!asset)throw Error('请先选择工程图片');
+        if(!['chat','generate'].includes(op)&&!asset&&!agentJob?.ref)throw Error('请先选择工程图片');
         if(!offline()&&(!$('model').value.trim()||!$('prompt').value.trim()))throw Error('请填写模型和要求');
         if(op==='cutout'&&(!$('tolerance').value||!$('tolerance').checkValidity()))throw Error('容差范围是 0 至 100');
         origin={project:doc.id,revision:doc.revision};
         const layer=hooks.target?.();
-        destination=op==='edit'&&layer?.image===asset?
+        destination=!agentJob&&op==='edit'&&layer?.image===asset?
           {...origin,textureSet:doc.textureSetName,target:{id:layer.id,image:layer.image,name:layer.name}}:null;
         state('working');message('正在本机准备预览…');
         if(!['chat','generate'].includes(op)){
-          const src=hooks.url(asset);
-          const image=await raster(src,op,Number($('tolerance').value),signal);
+          const supplied=agentJob?.ref;
+          const temporary=supplied instanceof Blob?URL.createObjectURL(supplied):null;
+          const src=temporary||(supplied?.toDataURL?supplied.toDataURL('image/png'):hooks.url(asset));
+          let image;
+          try{image=await raster(src,op,Number($('tolerance').value),signal);}
+          finally{if(temporary)URL.revokeObjectURL(temporary);}
           if(seq!==version)return;
           current();
           if(offline()){
@@ -208,27 +224,35 @@ export function installImages(tree,hooks){
         if(seq!==version)return;
         current();
         const result=await api('preview',{...origin,kind:op,provider:service().id,model:$('model').value.trim(),
-          prompt,...(reference?{asset,data:reference.data}:{})},signal);
+          prompt,...(reference?{...(agentJob?.ref&&typeof agentJob.ref!=='string'?{studioSource:'region'}:{asset}),data:reference.data}:{})},signal);
         if(seq!==version){void api('cancel',{ticket:result.ticket}).catch(()=>{});return;}
         ticket=result.ticket;current();
         $('recipient').textContent=result.base+' · '+result.model;
         $('description').textContent=result.prompt;
         $('budget').textContent=result.prompt.length+' 字符 · '+usageLine(result.budget);
         $('manifest').textContent=labels[op]+(reference?' · 1 张 PNG · '+Math.ceil(result.reference.bytes/1024)+' KiB':' · 无附件');
-        allowCopy=!!hooks.autonomous?.()&&['edit','generate'].includes(op);
+        allowCopy=!agentJob&&!!hooks.autonomous?.()&&['edit','generate'].includes(op);
         if(allowCopy)$('manifest').textContent+=destination?' · 返回后应用到 '+destination.target.name+' 的副本，比例不符只入库':' · 返回后自动加入工程素材';
         else if(destination)$('manifest').textContent+=' · 预览到 '+destination.target.name;
         if(reference)showRef(png(reference.data),'发送副本 · '+reference.width+' × '+reference.height);
         $('accept').checked=false;
+        agentJob?.status('请核对下方内容，确认后才会发给图像服务。');
         state('review');message('只授权本次请求。60 秒后预览失效。');
         expiry=setTimeout(()=>{if(version===seq){reset();message('预览已过期，请重新核对。');}},60000);
         return;
       }
+      if(agentJob&&!agentJob.valid())throw Error('工程或目标已变化，未发送。');
       current();clearTimeout(expiry);
       state('sending');message('等待服务返回…');
       const result=await api('send',{ticket,acceptUsage:$('accept').checked},signal);
       if(seq!==version)return;
       ticket=null;
+      if(agentJob){
+        const job=agentJob;
+        await job.complete(result);
+        if(seq===version){agentJob=null;reset();}
+        return;
+      }
       if(result.text&&followup){
         const next=followup;
         hooks.note?.('图片分析',result.text);
@@ -302,7 +326,9 @@ export function installImages(tree,hooks){
       void load().catch(()=>{});
     }catch(e){
       if(version!==seq)return;
+      const job=agentJob;agentJob=null;
       if(action==='save'||action==='again')state('result');else reset();
+      job?.status((e.message||'图像请求失败')+' · 未自动重发',e.code);
       const blocked=Object.hasOwn(usageErrors,e.code)||['project_changed','review_expired','usage_required'].includes(e.code);
       message((e.message||'操作失败')+(action==='send'&&!blocked?'。请先核对服务用量，不会自动重发。':''));
     }
@@ -313,13 +339,21 @@ export function installImages(tree,hooks){
   $('model').oninput=()=>{models.set(key(),$('model').value);capability();};
   $('accept').onchange=()=>{$('send').disabled=!$('accept').checked;};
   $('reset').onclick=()=>{
-    const uncertain=phase==='sending';reset();
+    const uncertain=phase==='sending';
+    if(uncertain&&agentJob){agentJob.status('已停止等待，服务可能仍在处理。请先核对用量。');agentJob=null;}
+    reset();
     if(uncertain)message('已停止等待，服务端可能仍在处理。请核对用量。');
   };
   for(const action of ['prepare','probe','send','import'])$(action).onclick=()=>void perform(action==='import'?'save':action);
   $('settings').ontoggle=()=>{if($('settings').open)void load().catch(()=>{$('list').textContent='无法读取服务';});};
   window.addEventListener('pagehide',close);
-  return {sync,close,load,get phase(){return phase;},prepare:()=>perform('prepare'),async compose(op,text,ref,auto=false,mixed=false){
+  return {sync,close,load,async stage(job){
+    if(phase!=='idle'||agentJob||!job.valid())return false;
+    const ref=typeof job.ref==='string'?job.ref:null;
+    if(!await this.compose(job.operation,job.prompt,ref,false)||!job.valid())return false;
+    agentJob=job;
+    await perform('prepare');return true;
+  },get phase(){return phase;},prepare:()=>perform('prepare'),async compose(op,text,ref,auto=false,mixed=false){
     if(phase!=='idle')return false;
     const list=await load();
     if(phase!=='idle')return false;

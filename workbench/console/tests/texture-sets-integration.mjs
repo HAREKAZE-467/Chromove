@@ -20,6 +20,7 @@ import {chromium} from 'playwright-core';
 
 await using runDirectory=await createTestRun('arachne-texture-sets-');
 const data=runDirectory.path;
+const followPickSmoke=process.argv.includes('--follow-pick-smoke');
 const hiddenRenderSmoke=process.argv.includes('--hidden-render-smoke');
 const hiddenBakeSmoke=process.argv.includes('--hidden-bake-smoke');
 const cliWorkbench=process.argv.includes('--material-cli-ui');
@@ -59,6 +60,11 @@ function panels(separate=false){
   const left=arrays[0],right=left.slice();
   for(let i=0;i<left.length;i+=3){left[i]-=.5;right[i]+=.5;}
   arrays.push(right);
+  if(followPickSmoke){
+    const third=right.slice();
+    for(let i=0;i<third.length;i+=3)third[i]+=1;
+    arrays.push(third);
+  }
   const bytes=Buffer.concat(arrays.map(a=>Buffer.from(a.buffer)));let offset=0;
   const gltf={asset:{version:'2.0'},scene:0,scenes:[{nodes:[0]}],
     nodes:[{name:'Twin panels',mesh:0}],
@@ -66,6 +72,11 @@ function panels(separate=false){
     materials:['Shell','Latch'].map(name=>({name,doubleSided:true,pbrMetallicRoughness:{baseColorFactor:[.24,.24,.24,1],roughnessFactor:.65,metallicFactor:0}})),
     buffers:[{uri:'panels.bin',byteLength:bytes.length}],bufferViews:arrays.map(a=>{const view={buffer:0,byteOffset:offset,byteLength:a.byteLength};offset+=a.byteLength;return view;}),
     accessors:arrays.map((a,i)=>({bufferView:i,componentType:i===3?5123:5126,count:i===3?6:4,type:['VEC3','VEC3','VEC2','SCALAR','VEC3'][i],...([0,4].includes(i)?{min:[a[0],-.5,0],max:[a[3],.5,0]}:{})}))};
+  if(followPickSmoke){
+    gltf.accessors[5]={...gltf.accessors[4],bufferView:5,min:[arrays[5][0],-.5,0],max:[arrays[5][3],.5,0]};
+    gltf.materials.push({name:'Trim',doubleSided:true,pbrMetallicRoughness:{baseColorFactor:[.05,.05,.9,1]}});
+    gltf.meshes[0].primitives.push({attributes:{POSITION:5,NORMAL:1,TEXCOORD_0:2},indices:3,material:2});
+  }
   // Latch starts with real base-color and roughness textures. Pulling back its
   // paint mask must expose these maps, including the green stripe at the right.
   gltf.images=[{uri:'original.png'},{uri:'orm.png'}];gltf.textures=[{source:0},{source:1}];
@@ -675,6 +686,80 @@ async function verifyTextureCommands(doc,route){
   }
 }
 
+// Three independently textured primitives on one mesh, sharing UV coordinates.
+// Exercise the real compact editor, not a programmatic texture-set selection.
+async function verifyFollowPick(doc,route){
+  browser=await chromium.launch({executablePath:process.env.ARACHNE_BROWSER,args:['--use-angle=swiftshader','--enable-unsafe-swiftshader']});
+  const page=await browser.newPage({viewport:{width:1640,height:980}}),errors=[];
+  page.on('pageerror',error=>{errors.push(error.message);console.error(error);});
+  page.on('response',async r=>{if(r.status()>=400)console.error('HTTP',r.url(),r.status(),(await r.text().catch(()=>'')).slice(0,200));});
+  await page.goto(origin+'/paint.html?project='+doc.id);
+  if(await page.locator('#welcome-dialog[open]').isVisible())await page.keyboard.press('Escape');
+  await page.locator('[data-area-mode=material]').click();
+  await page.getByRole('button',{name:'双视图',exact:true}).first().click();
+  const viewport=page.locator('.editor-viewport[data-state=ready]').first(),model=viewport.locator('> canvas').first();
+  const uv=page.getByLabel('UV 画布',{exact:true});
+  await model.waitFor({timeout:35000});await uv.waitFor();
+  const active=()=>viewport.getAttribute('data-active-material');
+  const sample=()=>uv.evaluate(c=>Array.from(c.getContext('2d').getImageData(Math.floor(c.width*.79),Math.floor(c.height*.39),1,1).data));
+  // Locate each region from the application's real drag feedback. This also
+  // handles changes in camera scale, sidebar width, and high-DPI rendering.
+  const locations=await model.evaluate(canvas=>{
+    const transfer=new DataTransfer();transfer.setData('application/x-arachne-asset','probe');
+    const b=canvas.getBoundingClientRect(),points={};
+    const hint=canvas.parentElement.querySelector('.surface-feedback');
+    for(let j=4;j<18;j+=2)for(let i=2;i<39;i+=2){
+      const x=Math.round(b.left+b.width*i/40),y=Math.round(b.top+b.height*j/20);
+      if(document.elementFromPoint(x,y)!==canvas)continue;
+      canvas.dispatchEvent(new DragEvent('dragover',{bubbles:true,cancelable:true,clientX:x,clientY:y,dataTransfer:transfer}));
+      const name=hint.textContent.split(' · ')[1];
+      if(['Shell','Latch','Trim'].includes(name))(points[name]??=[]).push([x,y]);
+    }
+    canvas.dispatchEvent(new DragEvent('dragleave',{bubbles:true,dataTransfer:transfer}));
+    return Object.fromEntries(Object.entries(points).map(([name,coords])=>[name,[0,1].map(k=>Math.round(coords.reduce((n,p)=>n+p[k],0)/coords.length))]));
+  });
+  console.log('Hit regions',locations,await active(),await sample());
+  assert.deepEqual(Object.keys(locations).sort(),['Latch','Shell','Trim']);
+  const stack=(d,n)=>n===d.source.material?d.paint.layers:d.paint.textureSets?.[n]?.layers??[];
+  async function checkLayers(name){
+    const expected=stack(doc,name).map(l=>l.id).sort();
+    const rows=page.locator('[data-editor=layers] :is(.layer-row,.editor-layer-row):visible');
+    await until(async()=>{
+      const ids=await rows.evaluateAll(list=>list.map(r=>r.dataset.layerId||r.dataset.materialLayerId).sort());
+      return JSON.stringify(ids)===JSON.stringify(expected);
+    },'图层同步 '+name,20000);
+  }
+  const focus=async name=>{
+    await page.mouse.click(...locations[name]);
+    await until(async()=>await active()===name,'切换 3D '+name,20000);
+    await until(async()=>{
+      const [r,g,b,a]=await sample();
+      return a&& (name==='Shell'?Math.abs(r-b)<5:name==='Trim'?b>r+80:g>r+30);
+    },'切换 UV '+name,60000);
+    await checkLayers(name);
+    console.log('Focus',name,await sample());
+  };
+  await focus('Latch');await focus('Trim');await focus('Shell');
+  assert.equal((await json(route)).revision,doc.revision,'switching alone must not materialize a stack');
+  async function drop(name){
+    const old=doc,prior=stack(old,name).length;
+    await model.evaluate((canvas,[[x,y],png])=>{
+      const dataTransfer=new DataTransfer();
+      dataTransfer.items.add(new File([Uint8Array.from(atob(png),c=>c.charCodeAt(0))],'fixture.png',{type:'image/png'}));
+      for(const type of ['dragover','drop'])canvas.dispatchEvent(new DragEvent(type,{bubbles:true,cancelable:true,clientX:x,clientY:y,dataTransfer}));
+    },[locations[name],panelFixtureColor]);
+    doc=await until(async()=>{const d=await json(route);return stack(d,name).length>prior&&d;},'贴花写入 '+name,55000);
+    assert.equal(stack(doc,name).at(-1).kind,'decal');
+    for(const n of ['Shell','Latch','Trim'])if(n!==name)assert.deepEqual(stack(doc,n),stack(old,n));
+    await until(async()=>await active()===name,'跟随落点 '+name,20000);
+    await checkLayers(name);
+    console.log('Drop',name,doc.revision,stack(doc,name).length);
+  }
+  await drop('Latch');await drop('Trim');await drop('Trim');await drop('Shell');
+  assert.deepEqual(errors,[]);
+  console.log('PASS 3D clicks, pending base UV previews, layer sync and isolated on-target drops');
+}
+
 async function verifyBrowser(doc,route){
   browser=await chromium.launch({executablePath:process.env.ARACHNE_BROWSER,args:['--use-angle=swiftshader','--enable-unsafe-swiftshader']});
   const page=await browser.newPage({viewport:{width:1530,height:960}});
@@ -1111,7 +1196,7 @@ try{
   await until(()=>fetch(origin+'/api/health').then(r=>r.ok,()=>false),'服务');
   const r=await fetch(origin+'/api/projects/gltf-import?name=Twin%20Panels',{method:'POST',headers:{Origin:origin},body:panels(hiddenRenderSmoke||hiddenBakeSmoke)});
   const doc=await r.json();assert.equal(r.status,201,JSON.stringify(doc));const route='/api/projects/'+doc.id;
-  await (hiddenRenderSmoke?verifyHiddenRender:hiddenBakeSmoke?verifyHiddenBake:commandsOnly?verifyTextureCommands:verifyBrowser)(doc,route);
+  await (followPickSmoke?verifyFollowPick:hiddenRenderSmoke?verifyHiddenRender:hiddenBakeSmoke?verifyHiddenBake:commandsOnly?verifyTextureCommands:verifyBrowser)(doc,route);
 }finally{
   await browser?.close();
   await stopFixture(server);

@@ -119,12 +119,12 @@ export function setupPaintAreas(hooks){
     return {...frame,pixels:reduceMaterial(frame.pixels,4096,size),request:{...frame.request,size}};
   }
   function previewContext(target=null){
-    const doc=project.document;if(!doc||doc.pendingTextureSet)return null;
+    const doc=project.document;if(!doc)return null;
     const prefs=hooks.preferences(),inspectMask=target?.kind==='mask'?target.id:undefined,isolatedLayer=target?.kind==='layer'?target.id:undefined;
     const artwork=!target?linkedArtwork(doc):undefined;
     const key=[doc.id,doc.revision,doc.source.material,inspectMask,isolatedLayer];
     if(artwork)key.push(artwork);
-    return {id:doc.id,revision:doc.revision,textureSet:doc.textureSetName,textureLimit:textureLayout(doc,doc.source.material).size,sizedMaterial:textureLayout(doc,doc.source.material).size===512,inspectMask,isolatedLayer,artwork,modeling:!!doc.modeling?.steps?.length,
+    return {id:doc.id,revision:doc.revision,textureSet:doc.textureSetName,tileBase:doc.pendingTextureSet||undefined,textureLimit:textureLayout(doc,doc.source.material).size,sizedMaterial:textureLayout(doc,doc.source.material).size===512,inspectMask,isolatedLayer,artwork,modeling:!!doc.modeling?.steps?.length,
       projectedDecals:!inspectMask&&doc.paint.layers.some(layer=>layer.projector),
       nativeMaterial:true,detail:false,key:JSON.stringify(key),
       reuseKey:!artwork&&renderEdit?.id===doc.id&&renderEdit.to===doc.revision?JSON.stringify([doc.id,renderEdit.from,doc.source.material,inspectMask,isolatedLayer]):undefined};

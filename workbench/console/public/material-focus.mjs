@@ -2,8 +2,12 @@
 // cursor intact. All existing layer tools see the active stack at paint.layers.
 const originals=new WeakMap();
 let catalogue;
+const modelKey=doc=>JSON.stringify([doc.id,doc.source.reviewSource,doc.source.files?.[doc.source.reviewSource]]);
 export function registerTextureSlots(doc,slots){
-  catalogue={id:doc.id,source:doc.source.reviewSource,slots:Object.keys(slots)};
+  catalogue={key:modelKey(doc),slots};
+}
+export function registeredTextureSlots(doc){
+  return catalogue?.key===modelKey(doc)?catalogue.slots:null;
 }
 export function instancePeers(doc,layer){
   if(!layer?.instanceId)return [];
@@ -12,8 +16,7 @@ export function instancePeers(doc,layer){
 }
 export function instanceTargets(doc,layer){
   const sets=doc.paint.textureSets??{};
-  const names=catalogue&&catalogue.id===doc.id&&catalogue.source===doc.source.reviewSource?
-    catalogue.slots:Object.keys(sets);
+  const names=Object.keys(registeredTextureSlots(doc)??sets);
   const linked=new Set(layer.instanceId?[layer.instanceId]:[]);
   if(layer.kind==='group'){
     const branch=new Set([layer.id]);

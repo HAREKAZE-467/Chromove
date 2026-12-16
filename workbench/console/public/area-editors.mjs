@@ -304,7 +304,6 @@ export function registerAreaEditors(registry,bridge){
     stage.append(view,frameCaption,cameraHud,axis);frameCaption.hidden=true;
     const syncResolutionPicker=createResolutionPicker(cameraHudSize,bridge.renderSettings,signal);
     const controls=surfaceControls(view),elements=controls.elements;elements['brush-uv-radius'].closest('label').hidden=true;
-    const secondaryPaintSlot=()=>project.document?.textureSetName;
     const surfaceWorkflow=ctx.workspaceName==='material'&&mountSurface({
       ctx,bridge,toolbar,stage:view,signal,view:()=>viewport,projector:hit=>painter.projectorAt(hit),
       valid:()=>shown&&!artworkPreview&&!dropPending&&!adjustment.dirty()&&!modeler.isDragging()&&
@@ -392,10 +391,15 @@ export function registerAreaEditors(registry,bridge){
         event.preventDefault();event.stopPropagation();
         const {clientX,clientY}=event,files=[...event.dataTransfer.files];
         const id=project.document?.id,generation=modeGeneration;
-        if(!uvHit&&!viewport.pickTargetUV(clientX,clientY,true)){ctx.error(Error('请拖到可见模型表面'));return;}
+        const hit=uvHit||viewport.pickTargetUV(clientX,clientY,true);
+        if(!hit){ctx.error(Error('请拖到可见模型表面'));return;}
+        const material=project.document?.source.material;
         void bridge.importModelImages(files).then(asset=>{
           if(!asset||disposed||project.document?.id!==id||generation!==modeGeneration)return;
-          if(files.length===1)placeAsset({id:asset},clientX,clientY,uvHit);
+          if(files.length===1){
+            if(project.document.source.material!==material)throw Error('材质已切换，图片已入库，请重新放置');
+            placeAsset({id:asset},clientX,clientY,hit);
+          }
           else bridge.openAssetLibrary();
         }).catch(ctx.error);
         return;
@@ -423,15 +427,14 @@ export function registerAreaEditors(registry,bridge){
         return;
       }
       if(!hasAssetDrag(event.dataTransfer))return;event.preventDefault();
-      if(secondaryPaintSlot()&&!surfaceWorkflow){ctx.error(Error('请选择可绘制部件'));return;}
       const dragged=readAssetDrag(event.dataTransfer,project.document);if(!dragged){ctx.error(Error('素材所属工程或修订已变化，请重新拖动'));return;}
       placeAsset(dragged,event.clientX,event.clientY,uvHit);
     }
     function uvPlacement(u,v){
-      if(!paired||!shown||artworkPreview||secondaryPaintSlot()||mode===scopedMode||bridge.materialPreview().inspection){
-        ctx.error(Error('请在双视图的主材质上放置普通贴花'));return null;
+      if(!paired||!shown||artworkPreview||mode===scopedMode||bridge.materialPreview().inspection){
+        ctx.error(Error('请在双视图的当前材质上放置普通贴花'));return null;
       }
-      const hits=viewport.traceUV(u,v,true);
+      const hits=viewport.traceUV(u,v,true,project.document.source.material);
       if(hits.length!==1){
         ctx.error(Error(hits.length?'此处有多处映射，请在模型上选择落点':'请拖到有映射的 UV 区域'));return null;
       }
@@ -442,10 +445,7 @@ export function registerAreaEditors(registry,bridge){
         ctx.error(Error('请先确认或取消当前编辑'));return;
       }
       const hit=dropHit||viewport.pickTargetUV(clientX,clientY,true);if(!hit){ctx.error(Error('请把贴花放在目标材质的可见表面'));return;}
-      if(surfaceWorkflow&&mode!==scopedMode&&(surfaceWorkflow.custom()||hit.sourceMaterial||secondaryPaintSlot())){
-        if(secondaryPaintSlot()&&!hit.sourceMaterial&&!surfaceWorkflow.custom()){
-          ctx.error(Error('落点不在当前贴图组，请先点选目标部件'));return;
-        }
+      if(surfaceWorkflow&&mode!==scopedMode&&(surfaceWorkflow.custom()||hit.sourceMaterial)){
         setMode('view');dropPending=true;
         void surfaceWorkflow.place(dragged.id,hit,hit.sourceMaterial||project.document.source.material)
           .catch(ctx.error).finally(()=>{dropPending=false;});return;
@@ -841,7 +841,6 @@ export function registerAreaEditors(registry,bridge){
     chromeButton(clearSample,'close');
     const maskInk=choice('蒙版画笔颜色',[['0','黑色（遮盖）'],['1','白色（恢复）']],String(Math.round(bridge.maskInk())),value=>bridge.setMaskInk(Number(value)));
     async function addPaintLayer(){
-      if(secondaryPaintSlot())return surfaceWorkflow.switchTool('new').catch(ctx.error);
       if(bridge.busy()||!bridge.canAddMaterialLayer())return;
       try{
         const origin=project.origin(),before=new Set(project.document.paint.layers.map(l=>l.id)),selection=layerGeneration,interaction=modeGeneration;
@@ -1192,7 +1191,10 @@ export function registerAreaEditors(registry,bridge){
       textureMessage=text;
       if(kind==='error'||view.dataset.state!=='ready')status.textContent=text;
       else if(!inModeling()&&!placement)status.textContent=frame?materialLabel():text;
-    },onSelect:()=>{project.notifyView('surfacePick');onChange();},
+    },onSelect:name=>{
+      if(surfaceWorkflow&&mode==='view')surfaceWorkflow.followPick(name);
+      project.notifyView('surfacePick');onChange();
+    },
     onModelingPick:event=>{
       if(pickSceneOrModel(event))return true;
       if(inModeling()){modeler.pick(event);return true;}
@@ -2047,11 +2049,6 @@ export function registerAreaEditors(registry,bridge){
         modes.value=mode;syncSelectMenu(modes);
         if(!await adjustment.apply())return;
       }
-      if(secondaryPaintSlot()&&['paint','mask',adjustmentMode].includes(next)){
-        modes.value=mode;syncSelectMenu(modes);
-        if(next===adjustmentMode)return surfaceWorkflow.transform().catch(ctx.error);
-        setMode('view');return surfaceWorkflow.switchTool(next).catch(ctx.error);
-      }
       if(surfaceWorkflow&&surfaceWorkflow.tool()!=='move')await surfaceWorkflow.switchTool('move');
       if(next==='place'||next===scopedMode){
         const id=bridge.selectedAsset();
@@ -2083,7 +2080,6 @@ export function registerAreaEditors(registry,bridge){
         if(adjustment?.saving()){modes.value=mode;syncSelectMenu(modes);return;}
         adjustment?.cancel(false);
       }
-      if(secondaryPaintSlot()&&['paint','mask','fill'].includes(next))next='view';
       if(next!==mode&&mode==='view'&&viewport.pickedSurface()){viewport.select(null);project.notifyView('surfacePick');}
       if(modeler.isDragging()||painter.isEditing()){modes.value=mode;syncSelectMenu(modes);return;}
       marks.cancel();marquee.cancel();viewportMenu.close();snapping.close();proportional.close();cursorMenu.close();selectionMenu.close();viewMenu.close();addMenu.close();meshMenu.close();
@@ -2128,18 +2124,12 @@ export function registerAreaEditors(registry,bridge){
     async function sync(reselect=false){
       const doc=project.document;if(disposed||!doc)return;
       if(doc.id!==projectId||doc.revision!==revision)alphaMaps.sync(doc);
-      const secondary=Boolean(secondaryPaintSlot());
-      createPaintLayer.disabled=!secondary&&!bridge.canAddMaterialLayer();
-      if(modes.dataset.secondary!==String(secondary)){
-        modes.dataset.secondary=String(secondary);
-        for(const option of modes.options)if(['fill',scopedMode].includes(option.value))option.disabled=secondary;
-        if(secondary&&['paint','mask','fill','place'].includes(mode))setMode('view');
-        syncSelectMenu(modes);
-      }
+      // materialView exposes the active stack and targetMaterialEdit routes its writes.
+      createPaintLayer.disabled=!bridge.canAddMaterialLayer();
       const picked=mode==='view'&&viewport.pickedSurface();
-      const label=picked&&!picked.painted?'＋ 主绘画图层':'新建绘画图层';
+      const label='新建绘画图层';
       if(createPaintLayer.textContent!==label)createPaintLayer.textContent=label;
-      createPaintLayer.title='为「'+(secondary?project.textureSelection.name:doc.source.material)+'」新建绘画图层';
+      createPaintLayer.title='为「'+doc.source.material+'」新建绘画图层';
       if(projectId!==doc.id||modelSource!==doc.source.reviewSource){
         if(adjustment.active())adjustment.cancel();
         resetNumeric();
@@ -3277,7 +3267,7 @@ function createTextureCanvas(ctx,bridge,uv){
       syncBrush();
     }
     const material=uv?uvMaterial():null,current=material?material.frame:project.frame;
-    if(frame&&(frame.request.id!==project.document?.id||!current&&(frame.request.inspectMask||frame.request.isolatedLayer))){
+    if(frame&&(frame.request.id!==project.document?.id||frame.request.textureSet!==(slot||project.document?.textureSetName)||!current&&(frame.request.inspectMask||frame.request.isolatedLayer))){
       releaseRaster();
     }
     const mask=!!current?.request.inspectMask,nextChannel=mask?'color':channel;

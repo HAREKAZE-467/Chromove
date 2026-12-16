@@ -922,7 +922,9 @@ const server=http.createServer(async(req,res)=>{
         let scoped;
         if(b.pickUv&&typeof b.textureSet==='string'&&doc.source.format==='glb'&&b.textureSet!==doc.source.material&&
            !Object.hasOwn(doc.paint.textureSets??{},b.textureSet)&&Object.hasOwn((await renderSceneObjects(doc)).textureSlots,b.textureSet)){
-          scoped={...doc,source:{...doc.source,material:b.textureSet}};
+          // An untouched secondary slot still needs its own geometry cache.
+          // Without the slot key the UV picker opens the primary registration.
+          scoped={...doc,textureSetName:b.textureSet,source:{...doc.source,material:b.textureSet}};
         }
         await using base=b.tileBase===true&&!b.pickUv?await tileBasePreview(doc,b):null;
         scoped??=base?.view??textureSetDocument(doc,b.textureSet);

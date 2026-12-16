@@ -2,7 +2,7 @@
 import {spawn} from 'node:child_process';
 
 // Private stdio only. Never relay stderr, account data or server error strings.
-export function openPipe(file,args,cwd,{launch=spawn,timeout=15000,onClose=()=>{},onNotify=()=>{},maxBuffer=2*1024*1024,acp=false}={}){
+export function openPipe(file,args,cwd,{launch=spawn,timeout=15000,onClose=()=>{},onNotify=()=>{},onTool,maxBuffer=2*1024*1024,acp=false}={}){
   const child=launch(file,args,{cwd,windowsHide:true,shell:false,stdio:['pipe','pipe','ignore']});
   const pending=new Map();
   let next=0,closed=false,buffer='';
@@ -54,7 +54,17 @@ export function openPipe(file,args,cwd,{launch=spawn,timeout=15000,onClose=()=>{
       if(acp&&data.jsonrpc!=='2.0')return close('protocol_error');
       if(typeof data.method==='string'){
         if(data.id!=null){
-          if(acp&&data.method==='session/request_permission'){
+          if(!acp&&onTool&&data.method==='item/tool/call'){
+            // An early callback can wait for the turn/start response. Keep
+            // reading the pipe, and never deliver the reply to another pipe.
+            const reply=result=>{if(!closed)send({id:data.id,result});};
+            const reject=()=>{if(!closed)send({id:data.id,error:{code:-32602,message:'Invalid tool request'}});};
+            try{
+              const result=onTool(data.params);
+              if(result instanceof Promise)result.then(reply,reject);
+              else reply(result);
+            }catch{reject();}
+          }else if(acp&&data.method==='session/request_permission'){
             const options=data.params?.options;
             const deny=Array.isArray(options)&&options.find(o=>o?.kind==='reject_once'&&typeof o.optionId==='string');
             const outcome=deny?{outcome:'selected',optionId:deny.optionId}:{outcome:'cancelled'};

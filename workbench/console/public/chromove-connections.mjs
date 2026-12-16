@@ -98,18 +98,6 @@ export function installConnections(tree,page,images){
       else $('dialog-status').textContent='请检查连接能力或结束上一项图像任务。';
     });
   };
-  $('preview-text').addEventListener('click',async e=>{
-    if(tree.host.hasAttribute('data-home'))return;
-    const text=$('question').value.trim();
-    if(!current||current.id!=='codex')return;
-    const op=/^(?:请|帮我|给我|麻烦)?(?:生成|绘制|画一|生图|创作).*(?:图|插画|海报|贴花|纹样)/.test(text)?'generate':
-      /^(?:请|帮我)?(?:分析|识别|看看|描述).*(?:这张|图片|素材|贴图)/.test(text)?'vision':
-      /^(?:请|帮我)?(?:修改|优化|重绘|补全|编辑).*(?:这张|图片|素材|贴图)/.test(text)?'edit':null;
-    if(!op)return;
-    e.stopImmediatePropagation();
-    if(await images.compose(op,text).catch(()=>false))page('images');
-    else $('dialog-status').textContent='当前模型未报告所需能力，或上一项图像任务尚未结束。';
-  },true);
   $('question').onkeydown=e=>{
     if(e.key==='Enter'&&!e.shiftKey&&!e.isComposing&&!e.repeat){e.preventDefault();$('preview-text').click();}
   };

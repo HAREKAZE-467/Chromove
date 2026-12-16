@@ -1,14 +1,14 @@
 // SPDX-License-Identifier: GPL-3.0-only
 export const template=`
 <div class="head" data-grip>
-  <svg viewBox="0 0 24 24" width="19" height="19" fill="none" stroke="currentColor" stroke-width="1.6" aria-hidden="true"><path d="m3 8 9-5 9 5-9 5zM3 12l9 5 9-5M3 16l9 5 9-5"/></svg>
-  <strong>创作助手</strong><button id="home" aria-label="返回会话" title="返回会话">↩</button><button id="tools" aria-label="工具与记录" title="工具与记录" aria-expanded="false">☰</button><button id="connection" title="连接与模型设置">连接 ▾</button>
+  <svg class="brand-mark" viewBox="0 0 24 24" width="19" height="19" fill="none" stroke="currentColor" stroke-width="1.6" aria-hidden="true"><path d="m3 8 9-5 9 5-9 5zM3 12l9 5 9-5M3 16l9 5 9-5"/></svg>
+  <strong>创作助手</strong><button id="home" aria-label="返回会话" title="返回会话"><svg aria-hidden="true" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"><path d="M19 12H5m7-7-7 7 7 7"/></svg></button><button id="tools" aria-label="工具与记录" title="工具与记录" aria-expanded="false" aria-controls="agent-navigation"><svg aria-hidden="true" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"><path d="M4 6h16M4 12h16M4 18h10"/></svg></button><button id="connection" title="连接与模型设置">连接 ▾</button>
   <span class="space" data-grip></span>
-  <button data-action="prefs" title="AI 与自动化设置" aria-label="AI 与自动化设置">⚙</button>
+  <button data-action="prefs" title="AI 与自动化设置" aria-label="AI 与自动化设置"><svg aria-hidden="true" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"><path d="M4 7h8m4 0h4M4 17h3m4 0h9M12 7a2 2 0 1 0 4 0 2 2 0 1 0-4 0M7 17a2 2 0 1 0 4 0 2 2 0 1 0-4 0"/></svg></button>
   <button data-action="mini" title="迷你指令栏" aria-label="迷你指令栏">−</button>
-  <button data-action="expand" title="切换展开视图" aria-label="切换展开视图">⤢</button>
+  <button data-action="expand" title="切换展开视图" aria-label="切换展开视图"><svg aria-hidden="true" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"><path d="M4 10V4h6m4 0h6v6m0 4v6h-6m-4 0H4v-6"/></svg></button>
   <button data-action="detach" title="独立窗口" aria-label="独立窗口">↗</button>
-  <button data-action="close" title="关闭窗口，保留任务" aria-label="关闭助手">×</button>
+  <button data-action="close" title="关闭窗口，保留任务" aria-label="关闭助手"><svg aria-hidden="true" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"><path d="m6 6 12 12M6 18 18 6"/></svg></button>
 </div>
 <div class="strip">
   <select aria-label="任务模式" id="mode"><option value="manual">手动</option><option value="collaborative">协同</option><option value="autonomous">自主</option></select>
@@ -16,7 +16,7 @@ export const template=`
   <button type="button" id="external-switch" title="暂停后将拒绝新的外部工作台写入，已开始的操作可能仍会完成" aria-pressed="false">暂停外部</button>
   <select aria-label="观察方式" id="watch"><option value="follow">跟随操作</option><option value="keep">保持视角</option><option value="off">后台运行</option></select>
 </div>
-<nav hidden>
+<nav id="agent-navigation" aria-label="工具与记录" hidden>
   <button data-tab="chat">本地指令</button>
   <button data-tab="codex">AI 对话<span id="dialog-progress"></span></button>
   <button data-tab="images">图像<span id="image-progress"></span></button>
@@ -25,7 +25,32 @@ export const template=`
 </nav>
 <main>
   <div class="column">
-    <section id="timeline" hidden><div id="events"></div><p id="welcome-line">输入想法或粘贴图片。选中贴花后，可以直接说「向右移动一点」。</p></section>
+    <section id="timeline" hidden>
+      <div id="events" role="log" aria-label="操作记录"></div>
+      <div id="welcome-line">
+        <svg class="layers-art" width="116" height="80" viewBox="0 0 116 80" fill="none" stroke-linejoin="round" stroke-linecap="round" aria-hidden="true">
+          <defs>
+            <linearGradient id="layer-paper" x1="0" x2="1" y1="0" y2="0.6">
+              <stop stop-color="#ffcfaa"/><stop offset="1" stop-color="#e6996c"/>
+            </linearGradient>
+          </defs>
+          <g stroke="currentColor" opacity=".35" stroke-dasharray="2 4">
+            <path d="M6 48 63 76 111 51M6 35 58 61 109 35M58 7v69"/>
+          </g>
+          <g stroke="currentColor" stroke-width="1.2">
+            <path fill="var(--surface)" d="m19 49 39-19 39 19-39 20z"/>
+            <path fill="var(--raised)" d="m19 38 39-19 39 19-39 20z"/>
+          </g>
+          <path fill="url(#layer-paper)" d="m19 27 39-19 39 19-39 20z"/>
+          <path fill="#a7502b" d="m19 27 22-11 12 6-5 3 14 7 5-3 15 6-24 12z" opacity=".58"/>
+          <path stroke="#fff4de" stroke-width="1.4" d="m33 20 16 8 9-4 15 7 17-8"/>
+          <path stroke="var(--accent)" stroke-width="1.4" d="M91 8v9m-4.5-4.5h9M14 36v6m-3-3h6"/>
+        </svg>
+        <h3>想怎么改这份贴图？</h3>
+        <p class="connected-hint">说说你的想法，或粘贴参考图。<br>例如「保留人物，背景改成蓝白斜纹」。</p>
+        <p class="connect-hint">从上方「连接」选择本机智能体，<br>再描述想做的修改。</p>
+      </div>
+    </section>
     <details id="brief-panel">
       <summary>工程要求与接手</summary>
       <div id="brief-form">
@@ -82,7 +107,7 @@ export const template=`
     </section>
     <section id="codex" hidden>
       <div class="eyebrow" id="dialog-model">本机智能体 · 文字会话</div>
-      <div id="answers"></div>
+      <div id="answers" role="log" aria-label="会话消息" aria-relevant="additions"></div>
       <div id="review-text" hidden>
         <strong id="recipient"></strong>
         <p id="outbound" dir="auto"></p>
@@ -140,7 +165,7 @@ export const template=`
         <div id="agent-list"></div><p id="agent-capabilities"></p>
         <div class="buttons" id="agent-buttons"></div>
         <p id="agent-hint" role="status"></p>
-        <p>文字回复可转为待核对的本地指令。处理图片请打开“图像”页。</p>
+        <p>连接后返回会话，直接描述需求。可用的工具取决于当前智能体。</p>
       </details>
       <details id="api-setup"><summary>API 连接</summary>
         <p id="api-message" role="status"></p>
@@ -238,11 +263,11 @@ export const template=`
     <button id="image-reset" hidden>取消</button>
   </div>
   <div id="dialog-actions" hidden>
-    <div id="dialog-input" hidden><input type="file" hidden id="choose-image" accept="image/png,image/jpeg,image/webp"><div id="attached" hidden><img id="thumb" alt="附件"><span id="attached-size"></span><button type="button" id="forget-image" aria-label="移除附件">×</button></div><small id="chat-context"></small><textarea id="question" rows="2" maxlength="2048" aria-label="给智能体的文字" placeholder="输入想法或粘贴图片…" autocomplete="off" spellcheck="false"></textarea><input type="search" id="model-query" placeholder="搜索模型，回车选择" hidden><div class="compose-row">
-      <select id="attachment" aria-label="添加图像任务"><option value="">＋</option><option class="home-only" value="file">添加图片…</option><option class="home-only" value="layers">智能拆层…</option><option value="vision">分析图片</option><option value="edit">修改图片</option><option value="generate">生成图片</option></select>
-      <button type="button" id="model-search" aria-label="搜索模型" title="搜索模型">⌕</button><select id="model-picker" aria-label="会话模型"></select><select id="effort-picker" aria-label="推理强度"></select>
-      <button id="model-link" type="button">选择模型</button><button id="preview-text" aria-label="预览发送" title="预览发送 · Enter，Shift+Enter 换行">↑</button></div></div>
-    <button id="interrupt-text" hidden>停止回复</button>
+    <div id="dialog-input" hidden><input type="file" hidden id="choose-image" accept="image/png,image/jpeg,image/webp"><div id="attached" hidden><img id="thumb" alt="附件"><span id="attached-size"></span><button type="button" id="forget-image" aria-label="移除附件"><svg aria-hidden="true" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"><path d="m6 6 12 12M6 18 18 6"/></svg></button></div><small id="chat-context"></small><textarea id="question" rows="2" aria-keyshortcuts="Enter Shift+Enter" maxlength="2048" aria-label="给智能体的文字" placeholder="描述想做的修改，或粘贴参考图…" autocomplete="off" spellcheck="false"></textarea><input type="search" id="model-query" placeholder="搜索模型，回车选择" hidden><div class="compose-row">
+      <select id="attachment" aria-label="添加图片与快捷工具" title="添加图片与快捷工具"><option value="">＋</option><option class="home-only" value="file">添加图片…</option><option class="home-only" value="layers">智能拆层…</option><option value="vision">分析图片</option><option value="edit">修改图片</option><option value="generate">生成图片</option></select>
+      <button type="button" id="model-search" aria-label="搜索模型" title="搜索模型"><svg aria-hidden="true" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"><path d="M16 16l5 5M3 10a7 7 0 1 0 14 0 7 7 0 1 0-14 0"/></svg></button><select id="model-picker" aria-label="会话模型"></select><select id="effort-picker" aria-label="推理强度"></select>
+      <button id="model-link" type="button">选择模型</button><button id="preview-text" aria-label="预览发送" title="预览发送 · Enter，Shift+Enter 换行"><svg aria-hidden="true" width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"><path d="M12 20V4m-7 7 7-7 7 7"/></svg></button></div></div>
+    <button id="interrupt-text" hidden><svg aria-hidden="true" width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"><path d="M6 6h12v12H6z"/></svg>停止回复</button>
   </div>
   <form><input id="prompt" maxlength="1024" autocomplete="off" aria-label="本地指令或任务补充"><button class="primary" id="send" type="submit">执行</button></form>
 </footer><i id='resize-panel' title='调整窗口大小'></i>`;

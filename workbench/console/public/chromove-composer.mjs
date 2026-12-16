@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: GPL-3.0-only
-// Classification is local. Only the existing reviewed transport may send anything.
+// Legacy compatibility helpers. The assistant no longer uses these to dispatch messages.
 export function classifyRequest(raw,attached=false){
   const text=raw.trim().replace(/^(?:请|帮我|给我|麻烦|请帮我)+/,'');
   if(/^(?:检查选区|检查贴花|检查图层|替换图片|保存素材|存入素材库|(?:左移|右移|上移|下移|缩放)(?:到|至)?\s*[\d.])/.test(text))return 'local';
@@ -44,7 +44,7 @@ export function attachmentInput(tree,notify){
         if(!png||png.size>24*1024*1024)throw Error('转换后的 PNG 过大');
         clear();file=png;href=URL.createObjectURL(file);
         $('thumb').src=href;$('attached').hidden=false;
-        $('attached-size').textContent=bitmap.width+' × '+bitmap.height+' · 发送时加入项目库';
+        $('attached-size').textContent=bitmap.width+' × '+bitmap.height+' · 核对后发送';
         notify('');$('question').focus();
       }finally{bitmap.close();}
     }catch(e){if(token===seq)notify(e.message);}

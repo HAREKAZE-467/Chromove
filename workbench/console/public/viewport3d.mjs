@@ -1030,7 +1030,7 @@ export function createViewport({host,axisRoot,onAxisAlign,onStatus=()=>{},onMate
   const slotLookups=new Map();
   function projectorOutline(projector,axes,aspect,mask){
     if(!model||!manifest||host.dataset.state!=='ready')return null;
-    return projectionOutline(model,manifest.targetMaterial,mesh=>pickVisible(mesh,model),projector,axes,aspect,mask);
+    return projectionOutline(model,doc.source.material,mesh=>pickVisible(mesh,model),projector,axes,aspect,mask);
   }
   function projectorUV(projector){
     if(!model||!manifest||host.dataset.state!=='ready')return null;
@@ -1040,7 +1040,7 @@ export function createViewport({host,axisRoot,onAxisAlign,onStatus=()=>{},onMate
     for(const {object,face} of hits){
       if(!face||!pickVisible(object,model))continue;
       const material=Array.isArray(object.material)?object.material[face.materialIndex]:object.material;
-      if((material.userData.sourceMaterial||material.name)!==manifest.targetMaterial)continue;
+      if((material.userData.sourceMaterial||material.name)!==doc.source.material)continue;
       if(face.normal.clone().applyNormalMatrix(new THREE.Matrix3().getNormalMatrix(object.matrixWorld)).dot(n)<=.1)continue;
       const {uv,position}=object.geometry.attributes;
       if(!uv)continue;
@@ -1052,25 +1052,27 @@ export function createViewport({host,axisRoot,onAxisAlign,onStatus=()=>{},onMate
   }
   function routeUVPath(path,width,filled){
     if(!model||!manifest||host.dataset.state!=='ready')throw Error('请等待主材质载入');
-    if(!uvLookup)uvLookup=createUVLookup(model,manifest.targetMaterial);
-    return uvLookup.routePath(path,width,filled);
+    return lookupFor(doc.source.material).routePath(path,width,filled);
   }
-  function traceUV(u,v,geometryOnly=false,slot){
-    if(!model||!manifest||host.dataset.state!=='ready')return [];
-    if(!uvLookup)uvLookup=createUVLookup(model,manifest.targetMaterial);
-    const bounds=renderer.domElement.getBoundingClientRect();
-    if(slot&&slot!==manifest.targetMaterial&&!slotLookups.has(slot)){
+  function lookupFor(slot){
+    if(slot===manifest.targetMaterial)return uvLookup??=createUVLookup(model,slot);
+    if(!slotLookups.has(slot)){
       if(slotLookups.size>=4)slotLookups.delete(slotLookups.keys().next().value);
       slotLookups.set(slot,createUVLookup(model,slot));
     }
-    const lookup=slotLookups.get(slot)??uvLookup;
+    return slotLookups.get(slot);
+  }
+  function traceUV(u,v,geometryOnly=false,slot){
+    if(!model||!manifest||host.dataset.state!=='ready')return [];
+    const bounds=renderer.domElement.getBoundingClientRect();
+    const lookup=lookupFor(slot||doc.source.material);
     return lookup(u,v,mesh=>pickVisible(mesh,model),(xyz,n,scale,objectId)=>{
       const point=fromView(xyz),normal=fromView(n);
       if(geometryOnly)return {point,normal,scale,objectId};
       const pixel=screenPoint(point);
       const surface=pixel&&pickTargetUV(bounds.left+pixel[0]*bounds.width/host.clientWidth,
         bounds.top+pixel[1]*bounds.height/host.clientHeight,!!slot);
-      const visible=surface&&(!slot||(surface.sourceMaterial||manifest.targetMaterial)===slot)&&Math.hypot(...surface.point.map((x,i)=>x-point[i]))<Math.max(.0001,radius*.0001);
+      const visible=surface&&(!slot||(surface.sourceMaterial||doc.source.material)===slot)&&Math.hypot(...surface.point.map((x,i)=>x-point[i]))<Math.max(.0001,radius*.0001);
       return {point,normal,u,v,pixel:visible?pixel:null};
     });
   }

@@ -310,7 +310,7 @@ export function createLiveView({viewport,canvas,guide,context:readContext,localB
       const draft=operation?.textDraft?{textDraft:operation.textDraft,documentId:operation.documentId}:
         Array.isArray(operation)?{operations:operation}:{operation};
       const resolution=request.savedWindow?workingSize:size,expectedWindow=window?.join(',');
-      const body=JSON.stringify(rgba?{revision,...draft,documentId:request.documentId,inspectMask:request.inspectMask,resolution,window,...(window&&request.nativeCanvas?{windowOnly:true}:{}),...(request.imageGeometry?{documentView:true}:{})}:{revision,...draft,artwork:!operation?context()?.artwork:undefined,textureSet:request.textureSet,inspectMask,isolatedLayer,uvGuide:true,resolution:size,format:'pbr8'});
+      const body=JSON.stringify(rgba?{revision,...draft,documentId:request.documentId,inspectMask:request.inspectMask,resolution,window,...(window&&request.nativeCanvas?{windowOnly:true}:{}),...(request.imageGeometry?{documentView:true}:{})}:{revision,...draft,artwork:!operation?context()?.artwork:undefined,textureSet:request.textureSet,tileBase:request.tileBase,inspectMask,isolatedLayer,uvGuide:true,resolution:size,format:'pbr8'});
       const url='/api/projects/'+id+'/paint/'+(rgba?'image-live':'live');
       const init={method:'POST',headers:{'Content-Type':'application/json'},signal:request.controller.signal,body};
       const send=size===detailSize?requestMaterialDetail:rgba?fetch:requestMaterial;

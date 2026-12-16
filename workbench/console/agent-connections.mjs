@@ -98,7 +98,7 @@ function locate(agent,env,paths,desktop){
   return {file:null,source:'path'};
 }
 
-const errors=new Set(['auth_required','protocol_error','launch_failed','rpc_failed','closed','timeout','session_unverified','oversized_response','exited','pipe_failed']);
+const errors=new Set(['external_tools','auth_required','protocol_error','launch_failed','rpc_failed','closed','timeout','session_unverified','oversized_response','exited','pipe_failed']);
 export function createAgentManager(folder,{env=process.env,connect=openCodex,acp=openACP,usage,lifetime=600000,enableACP=true}={}){
   let live=null;
   const reserved=()=>live&&['checking','connecting','connected'].includes(live.info.state);
@@ -110,6 +110,18 @@ export function createAgentManager(folder,{env=process.env,connect=openCodex,acp
     record.visual?.abort();record.dialog?.dispose();
     record.pipe?.close();
     try{fs.rmdirSync(record.cwd);}catch{/* Only empty scratch folders may be removed. */}
+  }
+  // Idle timeout only: a long render must not be killed because a socket
+  // was opened several minutes before the user submitted it.
+  function touch(record){
+    if(record!==live)return;
+    clearTimeout(record.timer);
+    record.timer=setTimeout(()=>{
+      if(record!==live)return;
+      if(record.visual||record.dialog?.busy)touch(record);
+      else dispose();
+    },lifetime);
+    record.timer.unref();
   }
   let desktop=null,discovering;
   const probing=new Map();
@@ -159,11 +171,15 @@ export function createAgentManager(folder,{env=process.env,connect=openCodex,acp
     if(!file)return status(owner);
     const cwd=fs.mkdtempSync(path.join(os.tmpdir(),'chromove-probe-'));
     const record=live={owner,cwd,provider,file,info:{state:'checking'}};
-    record.timer=setTimeout(()=>{if(record===live)dispose();},lifetime);
-    record.timer.unref();
+    touch(record);
     try{
       const open=provider==='codex'?connect:acp;
-      const pipe=record.pipe=open(file,cwd,{provider,onEvent:(method,data)=>record.dialog?.event(method,data),onClose:reason=>{
+      const pipe=record.pipe=open(file,cwd,{provider,
+        ...(provider==='codex'?{onTool:request=>{
+          if(record!==live||record.info.state!=='connected')throw Error('session_changed');
+          return record.dialog.tool(request);
+        }}:{}),onEvent:(method,data)=>record.dialog?.event(method,data),onClose:reason=>{
+        record.closed=true;
         if(record===live&&record.info.state==='connected'){
           record.info.state='exited';
           record.visual?.abort();record.dialog?.dispose();
@@ -175,16 +191,18 @@ export function createAgentManager(folder,{env=process.env,connect=openCodex,acp
       record.info={...info,state:'checked'};
       if(action==='connect'&&(provider==='codex'?info.login==='chatgpt':info.login!=='signed_out')){
         record.info.state='connecting';
-        const verified=await pipe.start();
+        let verified=await pipe.start();
+        if(provider==='codex')verified=(await pipe.verifyIsolation?.())??verified;
         if(record!==live)return status(owner);
         const model=verified?.model??provider;
         const catalog=provider==='codex'&&pipe.catalog?await pipe.catalog().catch(()=>null):null;
         if(record!==live)return status(owner);
-        Object.assign(record.info,{model,models:catalog?.models?.length?catalog.models:[{model,name:model,levels:[],vision:false}],
+        if(record.closed)throw Error('exited');
+        Object.assign(record.info,{model,toolsReady:verified?.toolsReady===true,models:catalog?.models?.length?catalog.models:[{model,name:model,levels:[],vision:false}],
           imageGeneration:!!catalog?.imageGeneration});
         record.dialog=createDialog(pipe,model,{provider,usage,models:record.info.models});
         record.info.session=record.dialog.session;
-        record.info.state='connected';
+        record.info.state='connected';touch(record);
       }
     }catch(e){
       if(record===live){
@@ -202,6 +220,7 @@ export function createAgentManager(folder,{env=process.env,connect=openCodex,acp
   function dialog(q){
     check(live?.dialog&&live.info.state==='connected'&&live.owner===q?.owner,'session_changed',409);
     const result=live.dialog.handle(q);
+    if(q.action!=='read'||live.dialog.busy)touch(live);
     if(result.rounds.some(r=>r.status==='completed'))live.info.capabilities={...caps(),chat:'verified'};
     return result;
   }
@@ -218,9 +237,9 @@ export function createAgentManager(folder,{env=process.env,connect=openCodex,acp
     visualProfile(spec);
     const record=live;
     check(!record.visual,'request_busy');
-    record.visual=new AbortController();
+    record.visual=new AbortController();touch(record);
     try{return await visualTurn(connect,record,spec,AbortSignal.any([signal,record.visual.signal]));}
-    finally{record.visual=null;}
+    finally{record.visual=null;touch(record);}
   }
   const owns=(owner,session)=>live?.provider==='codex'&&live.info.state==='connected'&&live.owner===owner&&live.info.session===session;
   return {handle,dialog,dispose,visualProfile,render,owns};

@@ -1,10 +1,11 @@
 // SPDX-License-Identifier: GPL-3.0-only
+import {validateContext,stage,toolReply} from './agent-studio.mjs';
 import {randomUUID} from 'node:crypto';
 import {check} from './task-record.mjs';
 
 // The client never specifies a provider, thread, tool or turn. Each ticket
 // binds the displayed text to this in-memory session and conversation.
-const fields={read:[],preview:['text','model','effort'],send:['ticket','acceptUsage'],reject:['ticket'],interrupt:['id']};
+const fields={read:[],preview:['text','model','effort','context'],send:['ticket','acceptUsage'],reject:['ticket'],interrupt:['id']};
 const restricted=/(?:\b(?:sk-|gh[pousr]_|github_pat_|AKIA)[\w-]{12,}|-----BEGIN [^-\n]*PRIVATE KEY-----|(?:api[_ -]?key|password|authorization|access[_ -]?token|密钥|密码)\s*[:=：]|Bearer\s+\S{8,}|(?:[a-z]:[\\/]|\\\\[^\\\s]+\\|\/(?:Users|home|root)\/))/i;
 export function checkOutboundText(text){
   check(typeof text==='string'&&text.trim()&&text.length<=2048&&
@@ -31,6 +32,7 @@ export function createDialog(pipe,model,{now=Date.now,deadline=120000,provider='
   }
   function finish(status){
     const {row,turnId,timer}=running;
+    for(const pending of running.earlyTools.splice(0))pending.resolve(toolReply(false,'Inactive turn.'));
     clearTimeout(timer);
     if(turnId)finished.add(turnId);
     row.status=status;
@@ -42,6 +44,24 @@ export function createDialog(pipe,model,{now=Date.now,deadline=120000,provider='
     blocked=true;
     finish('unknown');
     pipe.close();
+  }
+  function tool(request){
+    const run=running;
+    if(!run||closed||!request||run.row.status==='stopping'||
+      typeof request.callId!=='string'||!request.callId||request.callId.length>200||run.calls.size>=16)
+      return toolReply(false,'Inactive turn.');
+    // The RPC response and the first tool call can arrive in one stdio
+    // chunk, before await turn() resumes. Defer validation until we have
+    // the real turn id; never trust an id supplied by the callback itself.
+    if(!run.turnId){
+      if(run.earlyTools.length>=16)return toolReply(false,'Too many early calls.');
+      return new Promise(resolve=>run.earlyTools.push({request,resolve}));
+    }
+    if(request.turnId!==run.turnId)return toolReply(false,'Inactive turn.');
+    if(run.calls.has(request.callId))return run.calls.get(request.callId);
+    const reply=stage(run,request,checkOutboundText);
+    run.calls.set(request.callId,reply);
+    return reply;
   }
   function event(method,data){
     const run=running;
@@ -61,7 +81,8 @@ export function createDialog(pipe,model,{now=Date.now,deadline=120000,provider='
       if(row.status==='stopping'||status==='interrupted'){
         if(status!=='interrupted')blocked=true;
         finish(status==='interrupted'?'interrupted':'unknown');
-      }else if(status==='completed'&&row.reply.trim()){
+      }else if(status==='completed'&&(row.reply.trim()||run.staged)){
+        if(run.staged)row.proposal=run.staged;
         finish('completed');
       }else{
         blocked=true;
@@ -69,6 +90,7 @@ export function createDialog(pipe,model,{now=Date.now,deadline=120000,provider='
       }
       return;
     }
+    if(method==='item/started'&&row.status!=='stopping'&&data.item?.type==='dynamicToolCall')row.stage='working';
     if(method==='thread/tokenUsage/updated'){
       const usage=data.tokenUsage?.last;
       if(usage&&['inputTokens','outputTokens'].every(k=>Number.isSafeInteger(usage[k])&&usage[k]>=0))
@@ -100,6 +122,7 @@ export function createDialog(pipe,model,{now=Date.now,deadline=120000,provider='
       if(running!==run)return;
       if(!id||finished.has(id))return abort();
       run.turnId=id;
+      for(const pending of run.earlyTools.splice(0))pending.resolve(tool(pending.request));
       for(const args of run.queue.splice(0))event(...args);
       if(run.row.status==='stopping')void stop(run);
     }catch{if(running===run)abort();}
@@ -124,25 +147,27 @@ export function createDialog(pipe,model,{now=Date.now,deadline=120000,provider='
     check(!running&&!blocked,'dialog_busy',409);
     if(q.action==='preview'){
       check(!draft,'pending_review',409);
-      check(rounds.length<8,'turn_limit');
+      check(rounds.length<64,'turn_limit');
       checkOutboundText(q.text);
+      const context=q.context&&validateContext(q.context);
+      check(q.context===undefined||provider==='codex'&&context,'invalid_request');
       const budget=usage?.quote(provider,'chat');
-      draft={selection:selectModel(models,q),text:q.text,ticket:randomUUID(),expires:now()+60000,budget};
+      draft={...(context?{context}:{}),selection:selectModel(models,q),text:q.text,ticket:randomUUID(),expires:now()+60000,budget};
     }else{
       check(draft&&q.ticket===draft.ticket,'review_expired',409);
       if(q.action==='send'){
         check(q.acceptUsage===true,'usage_required');
-        const row={selection:draft.selection,id:randomUUID(),text:draft.text,reply:'',status:'sending',tokens:null};
+        const row={...(draft.context?{context:draft.context}:{}),selection:draft.selection,id:randomUUID(),text:draft.text,reply:'',status:'sending',tokens:null};
         const {budget}=draft;
         draft=null;
         const charge=usage?.start({provider,kind:'chat',chars:row.text.length,budget});
         rounds.push(row);
-        running={row,charge,timer:setTimeout(abort,deadline),queue:[],queued:0,items:new Map()};
+        running={row,charge,earlyTools:[],calls:new Map(),timer:setTimeout(abort,deadline),queue:[],queued:0,items:new Map()};
         running.timer.unref();
         void begin(running);
       }else draft=null;
     }
     return state();
   }
-  return {session,event,handle,dispose};
+  return {session,event,handle,dispose,tool,get busy(){return !!running;}};
 }

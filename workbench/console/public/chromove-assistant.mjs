@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: GPL-3.0-only
-import {classifyRequest,attachmentInput,wantsAnalysisFirst} from './chromove-composer.mjs';
+import {installCandidates} from './chromove-agent-candidates.mjs';
+import {attachmentInput} from './chromove-composer.mjs';
 import {installBrief} from './chromove-brief.mjs';
 import {designStudio} from './chromove-design.mjs';
 import {installConnections,connected} from './chromove-connections.mjs';
@@ -49,7 +50,11 @@ export function installAssistant(hooks){
   const {root,tree}=panel;
   panel.panel.innerHTML=template;
   const $=id=>tree.getElementById(id),query=s=>tree.querySelector(s);
-  const dialog=installDialog(tree,{projectId:()=>project,
+  const candidates=installCandidates({...hooks,
+    busy:()=>images.phase!=='idle',blocked:()=>blocked(),visible:()=>tab==='home'&&!root.hidden,
+    stage:q=>images.stage(q)});
+  const dialog=installDialog(tree,{projectId:()=>project,candidates,
+    sent:goal=>{if(goal?.file&&goal.file===attach.file)attach.clear();},
     settings(){page('prefs');$('agents').open=true;},
     adopt(command){
       if(brief.suggest(command))return;
@@ -124,7 +129,7 @@ export function installAssistant(hooks){
     syncTarget(id,picture);
     selection=options.clip??hooks.selection();
     if(!Array.isArray(selection)||selection.length!==4||!selection.every(n=>Number.isFinite(n)&&n>=0&&n<=1))selection=null;
-    tab=options.tab||(options.order||options.size==='mini'?'chat':'home');
+    tab=options.tab==='codex'?'home':options.tab||(options.order||options.size==='mini'?'chat':'home');
     if(tab==='images')images.open(asset||layer()?.image);
     panel.open(options.size||(pref.size==='mini'?'standard':pref.size),x,y);
     if(options.order&&!active(task)){suggestion=null;$('prompt').value=options.order;}
@@ -155,7 +160,7 @@ export function installAssistant(hooks){
   function connect(id){
     if(project!==id){
       if(project){agentSettings.close();images.close();studio.reset();usage.forgetInput();}
-      receipts.clear();externalState(false);attach.clear();$('events').replaceChildren();$('question').value='';$('tools').setAttribute('aria-expanded','false');
+      candidates.clear();receipts.clear();externalState(false);attach.clear();$('events').replaceChildren();$('question').value='';$('tools').setAttribute('aria-expanded','false');
       previousMode=null;project=id;brief.connect(id);task=null;target=asset='';seenRevision=-1;selection=null;
       suggestion=null;$('prompt').value='';notice();mode='manual';tab='home';
       $('verify').checked=$('confirm').checked=true;
@@ -256,23 +261,22 @@ export function installAssistant(hooks){
     const input=$('question'),text=input.value.trim(),d=doc(),file=attach.file;
     if(!text)throw Error('请描述想要完成的操作');
     if(!d||d.id!==project)throw Error('请先打开工程');
-    if(active(task)){
-      if(file)throw Error('请先暂停并完成当前任务，再提交图片');
-      $('prompt').value=text;await send();tab='home';input.value='';return;
-    }
-    let kind=forced||classifyRequest(text,!!file);
-    if(kind==='art'&&!file&&!layer()?.image&&!asset)kind='generate';
-    if(kind==='art-poster'&&!layer())throw Error('请先选中要设计并拍摄的贴花');
-    if(kind==='local'){
-      if(file)throw Error('本地指令不使用附件，请先移除图片');
-      $('prompt').value=text;
-      await send();tab='home';input.value='';log('本地指令',text);return;
-    }
-    if(images.phase!=='idle')throw Error('请先核对或结束当前图像任务');
-    if(kind==='text'&&connected()){
-      if($('preview-text').dataset.ready!=='true')throw Error('请检查连接状态或重新连接模型');
+    if(active(task))throw Error('已有本机任务。请到「任务」处理，避免把新消息误当补充要求。');
+    if(images.phase!=='idle')throw Error('请先核对或结束当前图像请求');
+    // The composer routes every normal message to the same agent. Only
+    // an explicit choice from + bypasses it; no keyword-based routing.
+    if(!forced&&connected()){
+      if($('preview-text').dataset.ready!=='true')throw Error('会话尚未就绪，请核对连接或等待上一轮结束');
+      if(connected().id==='codex'){
+        const goal=candidates.snap(file);
+        if(!connected().toolsReady&&file)throw Error('当前版本未启用对话工具，请从 ＋ 选择「修改图片」或「分析图片」。');
+        await dialog.preview(text,goal);return;
+      }
+      if(file)throw Error('当前连接不支持直接附图。');
       await dialog.preview(text);return;
     }
+    if(!forced&&!connected()&&file)throw Error('请先连接 Codex，或从 ＋ 选择要使用的图像工具。');
+    const kind=forced||'text';
     let ref=layer()?.image||asset;
     if(file){
       safe();
@@ -280,25 +284,16 @@ export function installAssistant(hooks){
       if(project!==d.id||file!==attach.file)throw Error('附件或工程已更换，请重新确认');
       ref=result.asset.id;syncTarget('',ref);attach.clear();
     }
-    if(kind==='poster'){
-      safe();
-      await hooks.poster({text});log('摄影海报','先核对机位和透明主体，再预览背景请求。');input.value='';return;
-    }
-    if(['art','art-poster'].includes(kind)&&(ref||d.source.format==='glb')){
-      safe();
-      studio.open(ref,layer()?.image===ref?layer():null,{art:true,text,poster:kind==='art-poster'});
-      log('设计选稿',kind==='art-poster'?'选稿 → 应用贴花副本 → 拍摄 → 背景与画板':'本地与图像模型对照，发送前逐次核对');
-      input.value='';return;
-    }
     if(kind==='layers'){
       if(!ref)throw Error('请粘贴图片或选择要拆层的贴花');
       studio.open(ref,layer()?.image===ref?layer():null,{split:true,text});
       log('智能拆层','请核对成稿和图层清单');input.value='';return;
     }
     if(!ref&&!['text','generate'].includes(kind))throw Error('请先选择图片贴花，或粘贴一张图片');
-    const mixed=kind==='edit'&&wantsAnalysisFirst(text);
-    if(!await images.compose(kind==='text'?'chat':kind,text,ref,true,mixed))
-      throw Error('当前连接没有对应能力，请在设置中选择模型或配置服务');
+    if(!await images.compose(kind==='text'?'chat':kind,text,ref,true)){
+      if(!forced){page('prefs');$('agents').open=true;}
+      throw Error('请先连接 Codex 或配置支持此操作的模型。连接后可继续编辑原消息。');
+    }
     if(doc()?.id!==d.id)throw Error('工程已切换');
     log('你',text);
     await images.prepare();
@@ -426,6 +421,7 @@ export function installAssistant(hooks){
     }
   }
   function render(){
+    candidates.refresh();
     const live=active(task);
     topMode.value=mode;
     dock.hidden=!project||pref.hide&&mode==='manual';
@@ -578,6 +574,7 @@ export function installAssistant(hooks){
   $('asset').onchange=()=>{asset=$('asset').value;render();};
   for(const m of [topMode,$('mode')])m.onchange=()=>void act(()=>setMode(m.value));
   function page(value){
+    if(value==='codex')value='home';
     if(value==='home')$('tools').setAttribute('aria-expanded','false');
     tab=value;query('.column').scrollTop=0;
     if(value==='prefs'){if(panel.pop())$('interaction').open=true;usage.refresh();if(!$('agents').open)$('agents').open=true;else $('agents').ontoggle?.();}
@@ -587,7 +584,7 @@ export function installAssistant(hooks){
   }
   for(const b of tree.querySelectorAll('[data-tab]'))b.onclick=()=>page(b.dataset.tab);
   btn('prefs').onclick=()=>page(tab==='prefs'?'home':'prefs');
-  btn('close').onclick=()=>{panel.close();render();};
+  btn('close').onclick=()=>{candidates.hide();panel.close();render();};
   btn('mini').onclick=()=>{panel.shape(pref.size==='mini'?'standard':'mini');render();};
   btn('expand').onclick=()=>{panel.shape(pref.size==='wide'?'standard':'wide');render();};
   btn('detach').onclick=()=>{try{

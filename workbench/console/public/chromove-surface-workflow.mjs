@@ -7,6 +7,8 @@ import {layerLockOwner,layerIsVisible} from './paint-layer-tree.mjs';
 import {hasAssetDrag,readAssetDrag,currentAssetDrag} from './paint-asset-drag.mjs';
 import {personalImageType,readPersonalImage} from './personal-library-client.mjs';
 
+import {registeredTextureSlots,registerTextureSlots} from './material-focus.mjs';
+
 const sessions=new WeakMap();
 const titles={auto:'跟随落点',uv:'UV 排版',project:'表面投射',fit:'曲面贴合'};
 const layers=(doc,name)=>name===doc.source.material?doc.paint.layers:doc.paint.textureSets?.[name]?.layers??[];
@@ -97,6 +99,30 @@ export function mountSurface({ctx,bridge,toolbar,stage,canvas,signal,view,slot,v
     button.title=titles[state.intent]+' · '+(state.names.join(' / ')||'当前部件')+' · 放置、绘制与参考图层';
   }
   const broadcast=()=>s().views.forEach(refresh=>refresh(true));
+  // Only a completed, unmoved model click changes focus. The compact layout
+  // need not mount the texture-set panel, so resolve untouched UV slots here.
+  async function followPick(name){
+    const d=doc(),request={};
+    if(!d)return;
+    const state=s();state.pick=request;
+    const current=()=>!signal.aborted&&doc()===d&&state.pick===request&&
+      state.tool==='move'&&!drag&&valid()&&!bridge.busy();
+    if(!name||name===d.source.material||d.source.format!=='glb'||!current())return;
+    let slot;
+    if(!Object.hasOwn(d.paint.textureSets??{},name)){
+      let slots=registeredTextureSlots(d);
+      if(!slots){
+        const response=await fetch('/api/projects/'+d.id+'/paint/render-objects',{signal});
+        const info=await response.json();
+        if(!current())return;
+        if(!response.ok)throw Error(info.error);
+        slots=info.textureSlots;registerTextureSlots(d,slots);
+      }
+      if(!Object.hasOwn(slots,name))return; // Inspection-only material (no drawable UV).
+      slot=slots[name];
+    }
+    if(project.selectTextureSet(name,undefined,undefined,slot)!==false)ctx.onChange();
+  }
   const release=project.subscribe(e=>{
     if(e.kind==='project'&&drag&&drag.origin.revision!==doc()?.revision)cancel();
     if(uv&&e.kind==='textureSelection'&&doc()){
@@ -241,7 +267,6 @@ export function mountSurface({ctx,bridge,toolbar,stage,canvas,signal,view,slot,v
   }
   async function verify(hit,name){
     const d=doc();
-    if(name!==d.source.material&&!d.paint.textureSets?.[name])return;
     const response=await fetch('/api/projects/'+d.id+'/paint/live',{signal,method:'POST',headers:{'content-type':'application/json'},
       body:JSON.stringify({revision:d.revision,textureSet:name,pickUv:[hit.u,hit.v]})});
     if(response.status===204)throw Error('工程已更新，请重新放置');
@@ -250,7 +275,7 @@ export function mountSurface({ctx,bridge,toolbar,stage,canvas,signal,view,slot,v
     if(code)issue(hit,name,['','保护区域','共享 UV · 请选择 UV 排版或其他表面','无映射'][code]||'不能写入此位置');
   }
   async function place(image,hit,name){
-    const origin=project.origin(),kind=intent();
+    const origin=project.origin(),kind=intent(),target=doc().source.material,scope=s().names.join('\n');
     let patch={name:bridge.assetTitle(image),image};
     if(kind==='uv')Object.assign(patch,{x:hit.u,y:hit.v,scale:.25,space:'uv'});
     else{
@@ -259,7 +284,8 @@ export function mountSurface({ctx,bridge,toolbar,stage,canvas,signal,view,slot,v
       patch.projector=kind==='fit'||uv?surfaceProjector(surface,base):base;
       await verify(hit,name);
     }
-    if(signal.aborted||doc().id!==origin.id||doc().revision!==origin.revision)throw Error('落点已过期，请重试');
+    if(signal.aborted||doc()?.id!==origin.id||doc().revision!==origin.revision||
+       target!==doc().source.material||kind!==intent()||scope!==s().names.join('\n'))throw Error('落点已过期，请重试');
     s().tool='move';broadcast();await add(name,'decal',patch,origin);
   }
   const markTarget=name=>!uv&&name&&name!==doc().source.material&&intent()==='project'&&
@@ -292,7 +318,7 @@ export function mountSurface({ctx,bridge,toolbar,stage,canvas,signal,view,slot,v
       const image=files.length?await bridge.importModelImages(files):drag?await bridge.importShelfImage(drag.item,drag.revision):id;
       if(files.length>1){bridge.openAssetLibrary();return;}
       if(!image||signal.aborted||doc().id!==d.id||!doc().paint.assets[image])throw Error('素材已变化，请重新拖放');
-      if(before!==s()||targetIntent!==intent()||scope!==s().names.join('\n')||uv&&active()!==name)throw Error('作用范围已变化，请重新放置');
+      if(before!==s()||d.source.material!==doc().source.material||targetIntent!==intent()||scope!==s().names.join('\n')||uv&&active()!==name)throw Error('作用范围已变化，请重新放置');
       if(e.shiftKey&&markTarget(name)){
         const reason=checkHint(e,hit,name);if(reason)throw Error(reason);
         await bridge.placeSourceMark(project.origin(),name,image,projector(hit));return;
@@ -351,8 +377,7 @@ export function mountSurface({ctx,bridge,toolbar,stage,canvas,signal,view,slot,v
     if(tool==='move'&&main&&uv&&layer?.projector&&!linked(layer)&&viewport())return;
     if(tool==='move'&&main&&!uv&&layer?.projector){if(active()!==name)choose(project,name,layer.id);return;}
     if(!layer){
-      if(!uv&&tool==='move'&&active()!==name)choose(project,name);
-      else if(tool!=='move'){stop(e);fail(Error('请先选择绘制图层'));}
+      if(tool!=='move'){stop(e);fail(Error('请先选择绘制图层'));}
       return;
     }
     const names=recipients(doc(),layer);
@@ -406,7 +431,7 @@ export function mountSurface({ctx,bridge,toolbar,stage,canvas,signal,view,slot,v
     if(!doc()||!stage.getClientRects().length||!valid()||!(e.ctrlKey||e.metaKey)||e.key.toLowerCase()!=='t'||
        e.target.closest?.('input,textarea,dialog,[contenteditable]'))return;
     const item=selected(project,active());
-    if(item?.kind==='decal'&&(active()!==doc().source.material||doc().textureSetName===active()||uv&&item.projector&&!viewport())){
+    if(item?.kind==='decal'&&(active()!==doc().source.material||doc().textureSetName&&!item.projector||uv&&item.projector&&!viewport())){
       stop(e);void options(true).catch(fail);
     }
   },{signal,capture:true});
@@ -505,5 +530,5 @@ export function mountSurface({ctx,bridge,toolbar,stage,canvas,signal,view,slot,v
     }
     return '';
   }
-  return {place,switchTool,refreshPin,transform:()=>options(true),tool:()=>s().tool,custom:()=>s().intent==='fit'||s().intent==='uv'||s().names.length>0,editing:()=>!!drag};
+  return {place,followPick:name=>followPick(name).catch(fail),switchTool,refreshPin,transform:()=>options(true),tool:()=>s().tool,custom:()=>s().intent==='fit'||s().intent==='uv'||s().names.length>0,editing:()=>!!drag};
 }
