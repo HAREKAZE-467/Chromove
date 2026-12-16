@@ -53,13 +53,13 @@ export function installAssistant(hooks){
   panel.panel.innerHTML=template;
   const $=id=>tree.getElementById(id),query=s=>tree.querySelector(s);
   const autonomous=()=>!root.hidden&&tab==='home'&&mode==='autonomous'&&!$('confirm').checked&&
-    $('writes').checkValidity()&&Number($('writes').value)>0;
+    $('writes').checkValidity()&&Number.isSafeInteger(Number($('writes').value))&&Number($('writes').value)>0;
   const candidates=installCandidates({...hooks,autonomous,
     busy:()=>images.phase!=='idle',blocked:()=>blocked(),visible:()=>tab==='home'&&!root.hidden,
     stage:q=>images.stage(q)});
   const workbench=workbenchBridge({...hooks,autonomous,mode:()=>mode,blocked:()=>blocked()||images.phase!=='idle',
     enabled:()=>!!hooks.execute&&connected()?.toolsReady,visible:()=>tab==='home'&&!root.hidden,
-    limit:()=>$('writes').checkValidity()?Number($('writes').value):0});
+    limit:()=>$('writes').checkValidity()&&Number.isSafeInteger(Number($('writes').value))?Number($('writes').value):0});
   const dialog=installDialog(tree,{workbench,projectId:()=>project,candidates,
     sent:goal=>{if(goal?.file&&goal.file===attach.file)attach.clear();},
     settings(){page('prefs');$('agents').open=true;},
@@ -357,7 +357,7 @@ export function installAssistant(hooks){
     const verify=mode!=='manual'&&$('verify').checked&&spec.type==='transform';
     if(spec.type!=='inspect')spec.stop=!!proposed||$('confirm').checked;
     const steps=verify?[{id:'before',type:'inspect'},{...spec,needs:['before']},{id:'after',type:'inspect',needs:['adjust']}]:[spec];
-    if(!$('writes').checkValidity()||!$('writes').value)throw Error('写入上限应为 0 至 64 的整数');
+    if(!$('writes').checkValidity()||!$('writes').value||!Number.isSafeInteger(Number($('writes').value)))throw Error('请输入非负整数作为本轮写入预算');
     const policy={maxWrites:Number($('writes').value),pace:Number(pref.pace)};
     const context={slot:doc().source.material,view:capture?'asset':hooks.view(),layers:capture||region?[]:[item.id],asset:asset||null,
       references:asset?[asset]:[],quality:$('quality').value,selection};

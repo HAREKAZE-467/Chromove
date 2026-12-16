@@ -5,7 +5,7 @@ import readline from 'node:readline';
 import {evaluateMesh,meshHistory} from './hard-surface.mjs';
 import {previewGeometry} from './mesh-preview.mjs';
 import {readUVLayout,analyzeUVLayout} from './mesh-uv.mjs';
-import {unpack} from './mesh-glb.mjs';
+import {unpack,rows} from './mesh-glb.mjs';
 
 const fileCache=new Map();
 async function readCachedFile(file){
@@ -19,7 +19,7 @@ async function readCachedFile(file){
   return bytes;
 }
 
-async function handleJob({file,request,output,baked,inspection,review}){
+async function handleJob({file,request,output,baked,geometry,inspection,review}){
   if(inspection){
     const bytes=await fs.readFile(file);
     if(inspection==='check')return inspectModel(unpack(bytes));
@@ -30,6 +30,30 @@ async function handleJob({file,request,output,baked,inspection,review}){
     const {report,bytes:revised,transfers}=await reviewReplacement(bytes,await fs.readFile(review.input),review);
     if(revised)await fs.writeFile(output,revised);
     return {report,transfers};
+  }
+  if(geometry){
+    const {node,primitive,offset}=geometry;
+    const source=unpack(baked?await fs.readFile(baked):bytes);
+    if(geometry.pairs){
+      const {surfaceGaps}=await import('./mesh-gap.mjs');
+      return {gaps:surfaceGaps(source,geometry.pairs)};
+    }
+    const {doc}=source;
+    const mesh=doc.meshes[doc.nodes[node]?.mesh],p=mesh?.primitives[primitive];
+    if(!p)throw Error('网格图元不存在');
+    const pos=rows(source,p.attributes.POSITION,'VEC3'),uv=rows(source,p.attributes.TEXCOORD_0,'VEC2');
+    const ids=p.indices==null?null:rows(source,p.indices,'SCALAR');
+    const total=(ids?.length??pos.length)/3;
+    const triangles=[];
+    for(let i=offset;i<Math.min(offset+16,total);i++){
+      const face=[i];
+      for(let j=0;j<3;j++){
+        const k=i*3+j,idx=ids?ids[k][0]:k;
+        face.push(idx,...pos[idx],...uv[idx]);
+      }
+      triangles.push(face);
+    }
+    return {total,primitives:mesh.primitives.length,triangles};
   }
   if(request.preview&&typeof request.uvMaterial==='string'){
     if(request.uvInspect===true)return analyzeUVLayout(unpack(baked?await fs.readFile(baked):bytes),request.uvMaterial);

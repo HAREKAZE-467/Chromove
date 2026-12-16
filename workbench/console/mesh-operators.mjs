@@ -1,3 +1,4 @@
+import {meshCapacity} from './mesh-capacity.mjs';
 import {Vector2,Vector3} from 'three';
 import {bevelEdges} from './mesh-bevel.mjs';
 import {boundary,edgeKey,polygonNormal,triangles} from './mesh-glb.mjs';
@@ -168,7 +169,8 @@ function bevel(mesh,op){
   const [a,b]=selectedEdge(mesh,op),width=distance(op.mm);
   if(width<=0)throw Error('倒角宽度必须为正');
   const segments=op.segments??1;
-  if(!Number.isInteger(segments)||segments<1||segments>32)throw Error('倒角段数须在 1 至 32 之间');
+  if(!Number.isSafeInteger(segments)||segments<1)throw Error('倒角段数须为正整数');
+  meshCapacity('倒角',segments,4096);
   const ends=new Map([[a,[]],[b,[]]]),strip=[];
   for(const [id,face] of mesh.faces){
     const f=oriented(face,a,b)??oriented(face,b,a);
@@ -224,7 +226,8 @@ export function editMesh(mesh,op,copyPart){
   const mirror=op.type==='mirror',copies=mirror?2:op.count;
   if(!mirror&&op.type!=='array')throw Error('未知的网格操作');
   const step=mirror?(op.mm===0?0:distance(op.mm)):distance(op.mm);
-  if(!Number.isInteger(copies)||copies<2||copies>128||mesh.faces.size*copies>250000)throw Error('阵列数量或结果规模超出限制');
+  if(!Number.isSafeInteger(copies)||copies<2)throw Error('阵列数量须为至少 2 的整数');
+  meshCapacity('阵列',Math.max(mesh.faces.size,1)*copies,2048);
   const source=[...mesh.faces.values()];
   for(let i=1;i<copies;i++){
     const ids=new Map(),output=copyPart?.(i)??mesh;

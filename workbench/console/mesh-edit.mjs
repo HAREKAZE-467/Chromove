@@ -104,14 +104,24 @@ export async function inspectReplacement(doc,revision,input,scratch,apply){
   return updateProjectGlb(doc,revision,input,scratch);
 }
 
+export async function inspectAgentMesh(doc,geometry){
+  const signal=AbortSignal.timeout(WORKER_TIMEOUT);
+  const {file}=await registeredViewportModel(doc,{signal});
+  let dir;
+  try{
+    if(doc.modeling?.steps?.length)dir=await fs.mkdtemp(path.join(DATA,'.mesh-read-'));
+    const baked=dir?await writeModelGlb(doc,{revision:doc.revision},dir,signal):null;
+    return await runMeshJob({file,baked,geometry});
+  }finally{if(dir)await fs.rm(dir,{recursive:true,force:true});}
+}
 export async function editProjectMesh(doc,request){
   if(request.revision!==doc.revision)throw Object.assign(Error('工程修订已变化，请重新选择'),{status:409});
   if(doc.source?.format!=='glb'||doc.source.preservedSurface)throw Error('网格编辑需要原生 GLB 涂装工程');
   if(doc.paint.gameTemplate&&!request.preview&&!request.history)throw Error('游戏模板已锁定原 UV，不能修改网格');
   let firstColor;
-  if(request.operation?.type==='buildParts'){
+  if(['buildParts','buildLofts'].includes(request.operation?.type)){
     const {type,...spec}=request.operation;
-    if(!validAction('chromove_build',spec)||request.history||request.preview||request.useCurrentMesh)
+    if(!validAction(type==='buildLofts'?'chromove_loft':'chromove_build',spec)||request.history||request.preview||request.useCurrentMesh)
       throw Error('组合部件参数无效');
     if(spec.replaceStarter&&!isStarter(doc))throw Error('只能替换未编辑的初始立方体');
     if(spec.replaceStarter||/[\\/]builtin-empty-[a-f0-9]{64}[\\/]model\.glb$/i.test(doc.source.reviewSource))

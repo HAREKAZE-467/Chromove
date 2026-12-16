@@ -39,7 +39,7 @@ export function permissions(p={}){
   fields(p,['allowReplace','allowCapture','maxWrites','send','budget','pace']);
   const {allowReplace=false,allowCapture=false,maxWrites=16,send=[],budget=0}=p;
   check(typeof allowReplace==='boolean'&&typeof allowCapture==='boolean'&&
-    Number.isSafeInteger(maxWrites)&&maxWrites>=0&&maxWrites<=64,'invalid_policy');
+    Number.isSafeInteger(maxWrites)&&maxWrites>=0,'invalid_policy');
   check(Array.isArray(send)&&!send.length&&budget===0,'local_only',403);
   const pace=p.pace??0;
   check([0,200,650,1400].includes(pace),'invalid_pace');

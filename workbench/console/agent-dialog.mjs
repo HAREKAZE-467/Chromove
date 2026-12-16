@@ -1,12 +1,12 @@
 // SPDX-License-Identifier: GPL-3.0-only
 import {validateContext,stage,toolReply} from './agent-studio.mjs';
 import {workbenchTool,validAction} from './public/chromove-workbench-tools.mjs';
-import {randomUUID} from 'node:crypto';
+import {createHash,randomUUID,randomInt} from 'node:crypto';
 import {check} from './task-record.mjs';
 
 // The client never specifies a provider, thread, tool or turn. Each ticket
 // binds the displayed text to this in-memory session and conversation.
-const fields={receipt:['id','token','result'],read:[],preview:['text','model','effort','context'],send:['ticket','acceptUsage'],reject:['ticket'],interrupt:['id']};
+const fields={receipt:['id','token','result','evidence'],read:[],preview:['text','model','effort','context','attachment'],send:['ticket','acceptUsage','png'],reject:['ticket'],interrupt:['id']};
 const restricted=/(?:\b(?:sk-|gh[pousr]_|github_pat_|AKIA)[\w-]{12,}|-----BEGIN [^-\n]*PRIVATE KEY-----|(?:api[_ -]?key|password|authorization|access[_ -]?token|密钥|密码)\s*[:=：]|Bearer\s+\S{8,}|(?:[a-z]:[\\/]|\\\\[^\\\s]+\\|\/(?:Users|home|root)\/))/i;
 export function checkOutboundText(text){
   check(typeof text==='string'&&text.trim()&&text.length<=2048&&
@@ -22,7 +22,7 @@ export function selectModel(models,{model,effort}){
 function validReport(r){
   const int=n=>Number.isSafeInteger(n)&&n>=0&&n<=1e8;
   const vector=a=>Array.isArray(a)&&a.length<=128&&a.every(int);
-  return !!r&&typeof r==='object'&&Object.keys(r).length===11&&int(r.writesLeft)&&r.writesLeft<=64&&int(r.revision)&&int(r.objectCount)&&
+  return !!r&&typeof r==='object'&&Object.keys(r).length===11&&Number.isSafeInteger(r.writesLeft)&&r.writesLeft>=0&&int(r.revision)&&int(r.objectCount)&&
     int(r.slotCount)&&int(r.assets)&&int(r.activeSlot)&&typeof r.starter==='boolean'&&typeof r.editable==='boolean'&&
     ['modeling','drawing','material','other'].includes(r.area)&&vector(r.layers)&&Array.isArray(r.objects)&&
     r.objects.length<=128&&r.objects.every(o=>Array.isArray(o)&&o.length===2&&int(o[0])&&vector(o[1]))&&
@@ -77,13 +77,27 @@ export function createDialog(pipe,model,{now=Date.now,deadline=300000,provider='
     if(request.turnId!==run.turnId)return toolReply(false,'Inactive turn.');
     if(run.calls.has(request.callId))return run.calls.get(request.callId);
     let reply;
-    if(run.calls.size>=16)return toolReply(false,'Tool limit reached. Stop here.');
+    if(run.row.context?.workbench)run.timer.refresh();
     if(run.halted)return toolReply(false,'Workbench halted. Do not retry.');
     if(workbenchTool(request.tool)){
       if(!run.row.context?.workbench||request.namespace!=null||run.staged||run.pending||
          !validAction(request.tool,request.arguments))return toolReply(false,'Invalid action or unavailable. Use one reviewed workbench command at a time.');
+      if(request.tool==='chromove_view_check'){
+        const pending=run.visual;
+        if(!pending)return toolReply(false,'No pending visual check.');
+        delete run.visual;
+        const ok=request.arguments.code===pending.code;
+        const review=run.row.modelReview;
+        review.readable=ok;
+        if(ok)review.readRevision=pending.revision;
+        if(pending.sheet)review.currentSheet=ok;
+        reply=toolReply(ok,ok?'View read confirmed. Compare actual visible features before correcting.':'Image not verified. Do not claim visual review. Continue with numerical checks or ask the user.');
+        run.calls.set(request.callId,reply);
+        return reply;
+      }
       if(request.tool!=='chromove_scene'&&!run.inspected)return toolReply(false,'Call chromove_scene first.');
-      const work={id:run.row.id,token:randomUUID(),name:request.tool,args:structuredClone(request.arguments)};
+      delete run.visual;
+      const work={...(request.tool==='chromove_view'?{visualCode:randomInt(10000,100000)}:{}),id:run.row.id,token:randomUUID(),name:request.tool,args:structuredClone(request.arguments)};
       run.row.stage='workbench';
       reply=new Promise(resolve=>{run.pending={work,resolve};});
     }else if(run.pending)return toolReply(false,'Wait for the workbench receipt first.');
@@ -144,9 +158,9 @@ export function createDialog(pipe,model,{now=Date.now,deadline=300000,provider='
     try{await pipe.interrupt(run.turnId);}
     catch{if(running===run)abort();}
   }
-  async function begin(run){
+  async function begin(run,image){
     try{
-      const id=await pipe.turn(run.row.text,run.row.selection);
+      const id=await pipe.turn(run.row.text,image?{...run.row.selection,image}:run.row.selection);
       if(running!==run)return;
       if(!id||finished.has(id))return abort();
       run.turnId=id;
@@ -165,18 +179,82 @@ export function createDialog(pipe,model,{now=Date.now,deadline=300000,provider='
       const live=running?.pending;
       check(live&&live.work.token===q.token&&running.row.id===q.id,'turn_changed',409);
       const result=q.result;
-      // Do not relay renderer strings, identifiers, object names or server errors.
-      const failure=['cancelled','stale','busy','limit','invalid','uncertain'].includes(result);
-      check(failure||validReport(result),'invalid_request');
-      running.pending=null;
       const name=live.work.name;
+      const evidence=q.evidence;
+      const image=name==='chromove_view'&&typeof evidence==='string';
+      const page=['chromove_index','chromove_geometry','chromove_gap'].includes(name)&&Array.isArray(evidence);
+      // Do not relay renderer strings, identifiers, object names or server errors.
+      const recoverable=['revise','resync','wait'].includes(result);
+      const failure=recoverable||['cancelled','stale','busy','limit','invalid','uncertain'].includes(result);
+      check(failure||validReport(result),'invalid_request');
+      if(evidence!==undefined){
+        check(!failure&&(image||page),'invalid_request');
+        if(image){
+          check(evidence.length<600000&&/^data:image\/jpeg;base64,\/9j\/[A-Za-z0-9+/]+=*$/.test(evidence)&&
+            Buffer.from(evidence.slice(23),'base64').subarray(-2).toString('hex')==='ffd9','invalid_request');
+        }else{
+          if(name==='chromove_gap'){
+            const {pairs}=live.work.args;
+            check(evidence.length===pairs.length&&evidence.every((r,i)=>Array.isArray(r)&&r.length===6&&
+              r[0]===pairs[i][0]&&r[1]===pairs[i][1]&&r[2]>=0),'invalid_request');
+          }
+          const num=x=>Number.isFinite(x)&&Math.abs(x)<=1e10;
+          check(evidence.length<=26&&evidence.every(a=>num(a)||Array.isArray(a)&&a.length<=36&&a.every(num))&&
+            JSON.stringify(evidence).length<=12000,'invalid_request');
+        }
+      }
+      check(failure||!['chromove_index','chromove_geometry','chromove_gap','chromove_view'].includes(name)||image||page,'invalid_request');
+      running.pending=null;
+      if(running.row.context?.workbench)running.timer.refresh();
       running.row.stage='working';
-      if(failure)running.halted=true;
+      if(recoverable){
+        running.inspected=false;
+        running.row.recoveries=(running.row.recoveries??0)+1;
+        if(running.row.modelReview)running.row.modelReview.currentSheet=false;
+      }else if(failure)running.halted=true;
       else{
         running.inspected=true;
-        (running.row.actions??=[]).push({name,revision:result.revision});
+        const row=running.row,revision=result.revision;
+        (row.actions??=[]).push({name,revision});
+        // Only track reference assembly and explicit advanced modeling calls.
+        // A view belongs to exactly one revision. It is never a quality score.
+        const sheet=image&&live.work.args.camera==='turnaround';
+        if(image||name==='chromove_loft'||name==='chromove_build'&&row.picture)row.modelReview??={};
+        if(row.modelReview){
+          if(image){
+            running.visual={code:live.work.visualCode,revision,sheet};
+            row.modelReview.readable=null;
+            row.modelReview.sentRevision=revision;
+          }
+          if(sheet){row.modelReview.sheetRevision=revision;row.modelReview.currentSheet=false;}
+          if(name==='chromove_gap')row.modelReview.gapRevision=revision;
+          if(['chromove_brush','chromove_decal','chromove_paint'].includes(name))row.modelReview.lastPaintRevision=revision;
+          if(row.modelReview.sheetRevision!==revision)row.modelReview.currentSheet=false;
+        }
       }
-      live.resolve(toolReply(!failure,failure?'Stopped: '+result+'. Do not retry.':JSON.stringify(result)));
+      const report=running.row.modelReview?{...result,modelReview:running.row.modelReview}:result;
+      const reason={resync:'Display shading changed. Recompute the action on the new revision.',
+        wait:'Editor busy. Wait for it to settle.',revise:'Action rejected. Correct parameters or use a different approach. Do not repeat the same invalid arguments.'};
+      const reply=toolReply(!failure,recoverable?'No write. '+reason[result]+' Call chromove_scene before continuing.':
+        failure?'Stopped: '+result+'. Do not retry.':JSON.stringify(page?{...report,page:evidence}:report));
+      if(image&&pipe.reviewView){
+        const run=running;
+        // Single delivery. Do not resend a view or start a second turn if
+        // the provider rejects steering or the response is lost.
+        live.resolve(pipe.reviewView(run.turnId,evidence).then(()=>{
+          if(run!==running||run.row.status==='stopping')return toolReply(false,'Stopped.');
+          reply.contentItems.push({type:'inputText',text:'View supplied as an image in this turn. Call chromove_view_check now, using 0 if unreadable.'});
+          return reply;
+        },()=>{
+          run.row.modelReview.readable=false;
+          delete run.visual;
+          return toolReply(false,'View delivery unconfirmed. Do not resend it. Use numerical checks and disclose that visual inspection is unavailable.');
+        }));
+      }else{
+        if(image)reply.contentItems.push({type:'inputImage',imageUrl:evidence},
+          {type:'inputText',text:'Read the five digits in the top strip via chromove_view_check, or 0 if unavailable.'});
+        live.resolve(reply);
+      }
       return state();
     }
     if(q.action==='interrupt'){
@@ -197,20 +275,36 @@ export function createDialog(pipe,model,{now=Date.now,deadline=300000,provider='
       checkOutboundText(q.text);
       const context=q.context&&validateContext(q.context);
       check(q.context===undefined||provider==='codex'&&context,'invalid_request');
+      const a=q.attachment;
+      if(a!==undefined){
+        check(context?.reference&&provider==='codex'&&a&&Object.keys(a).length===3&&
+          typeof a.digest==='string'&&/^[a-f0-9]{64}$/.test(a.digest)&&[a.width,a.height].every(v=>Number.isSafeInteger(v)&&v>=1&&v<=4096),'invalid_request');
+        check(models.some(m=>m.model===(q.model??model)&&m.vision),'capability_unavailable');
+      }
       const budget=usage?.quote(provider,'chat');
-      draft={...(context?{context}:{}),selection:selectModel(models,q),text:q.text,ticket:randomUUID(),expires:now()+60000,budget};
+      draft={...a&&{attachment:{...a}},...(context?{context}:{}),selection:selectModel(models,q),text:q.text,ticket:randomUUID(),expires:now()+60000,budget};
     }else{
       check(draft&&q.ticket===draft.ticket,'review_expired',409);
       if(q.action==='send'){
         check(q.acceptUsage===true,'usage_required');
-        const row={...(draft.context?{context:draft.context}:{}),selection:draft.selection,id:randomUUID(),text:draft.text,reply:'',startedAt:now(),status:'sending',tokens:null};
+        const a=draft.attachment;
+        let image;
+        if(a){
+          check(typeof q.png==='string'&&q.png.length<=32*1024*1024,'invalid_request');
+          const b=Buffer.from(q.png,'base64');
+          check(b.length>32&&b.subarray(0,8).toString('hex')==='89504e470d0a1a0a'&&
+            b.readUInt32BE(16)===a.width&&b.readUInt32BE(20)===a.height&&
+            createHash('sha256').update(b).digest('hex')===a.digest,'invalid_request');
+          image={b};
+        }else check(q.png===undefined,'invalid_request');
+        const row={...a&&{picture:[a.width,a.height]},...(draft.context?{context:draft.context}:{}),selection:draft.selection,id:randomUUID(),text:draft.text,reply:'',startedAt:now(),status:'sending',tokens:null};
         const {budget}=draft;
         draft=null;
         const charge=usage?.start({provider,kind:'chat',chars:row.text.length,budget});
         rounds.push(row);
-        running={row,charge,earlyTools:[],calls:new Map(),timer:setTimeout(abort,deadline),queue:[],queued:0,items:new Map()};
+        running={row,charge,earlyTools:[],calls:new Map(),timer:setTimeout(abort,row.context?.workbench&&deadline===300000?900000:deadline),queue:[],queued:0,items:new Map()};
         running.timer.unref();
-        void begin(running);
+        void begin(running,image);
       }else draft=null;
     }
     return state();

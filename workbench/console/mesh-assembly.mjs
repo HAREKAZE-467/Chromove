@@ -4,6 +4,7 @@ import {spawnSync} from 'node:child_process';
 import {Box3,Matrix4,Vector3} from 'three';
 import {paintToolsExecutable} from './paint-tools.mjs';
 import {deletionStep} from './mesh-delete.mjs';
+import {meshCapacity} from './mesh-capacity.mjs';
 import {editTopology,topologyTypes,topologyParts} from './mesh-topology-edit.mjs';
 import {editSurface,edgeSurfaceTypes,surfaceTypes} from './mesh-surface.mjs';
 import {assignmentOptions,assignMaterial} from './mesh-material.mjs';
@@ -87,7 +88,7 @@ function duplicateFaces(mesh,labels,matrix,transform,indexSelection){
     const id=mesh.nextFace++;
     newFaces.set(id,cloneFace(face,vertex));appended.add(id);
   }
-  if(mesh.faces.size+newFaces.size>250000)throw Error('复制后超过 25 万个面');
+  meshCapacity('复制网格',newFaces.size,2048);
   for(const marks of [mesh.sharpEdges,mesh.seams]){
     if(!marks)continue;
     const extra=marks.filter(pair=>pair.every(id=>vertices.has(id))).map(pair=>pair.map(vertex));

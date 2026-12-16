@@ -43,7 +43,7 @@ export function createMeshOperationDialog({request,preview,focus}){
     // UI axes follow Blender's Z-up frame. The project file uses glTF Y-up.
     const axis={X:'X',Y:'Z',Z:'Y'}[op.axis]??'X';
     if(type==='mirror'||type==='array')select('axis','局部轴',[['X','X'],['Y','Y'],['Z','Z']],axis);
-    if(type==='array')numeric('count','数量',op.count??4,1,2,128);
+    if(type==='array')numeric('count','数量',op.count??4,1,2);
     if(type==='array'||type==='mirror')select('material','副本材质',[['shared','共享材质'],['unique','独立材质槽']],op.uniqueMaterial?'unique':'shared');
     if(['extrude','inset','bevel','mirror','array'].includes(type)){
       const label={extrude:'法线距离',inset:'内插宽度',bevel:'倒角宽度',mirror:'镜像平面偏移',array:'间距'}[type];
@@ -63,7 +63,7 @@ export function createMeshOperationDialog({request,preview,focus}){
       sharp.title='在焊缝两侧的自定义法线不连续时保留分离法线，并标记锐边';
       field('sharpEdges','锐边',sharp);
     }
-    if(type==='bevel')numeric('segments','段数',op.segments??1,1,1,32);
+    if(type==='bevel')numeric('segments','段数',op.segments??1,1,1);
     if(type==='loop')numeric('factor','沿边位置（%）',100*(op.factor??.5),'any',.001,99.999);
     if(index==null&&['extrude','inset','loop','bevel'].includes(type))
       select('scope','编辑范围',[['result','当前网格'],['source','原件及其镜像、阵列副本']],'result');
@@ -160,7 +160,7 @@ export function createMeshOperationDialog({request,preview,focus}){
             form.elements.preview.disabled=form.querySelector('[type="submit"]').disabled=fixed;
             if(fixed&&!added)status.textContent=meshLabels[step.type]+' · 可通过工程历史撤销';
             if(step.type==='weld')scheduleCount();
-            if(added)status.textContent=modelTemplates[step.shape]+' · 游标位置 ('+step.position.join(', ')+')';
+            if(added)status.textContent=(step.shape==='loft'?'曲线放样':modelTemplates[step.shape])+' · 游标位置 ('+step.position.join(', ')+')';
           };selector.onchange=choose;choose();
         }catch(e){if(dialog.open)status.textContent=e.message;}
       }

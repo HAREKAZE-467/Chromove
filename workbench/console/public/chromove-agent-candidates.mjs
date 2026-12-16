@@ -11,7 +11,7 @@ const element=(tag,text,cls)=>{
 };
 const enc=c=>c.toDataURL('image/png').split(',')[1];
 const canvas=(w,h)=>Object.assign(document.createElement('canvas'),{width:w,height:h});
-function pattern(p,aspect){
+export function pattern(p,aspect){
   const side=1024,w=Math.max(1,Math.round(side*Math.min(1,aspect))),h=Math.max(1,Math.round(side*Math.min(1,1/aspect)));
   const c=canvas(w,h),g=c.getContext('2d'),s=side/p.count;
   g.fillStyle=p.background;g.fillRect(0,0,w,h);

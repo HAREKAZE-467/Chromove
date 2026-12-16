@@ -7,6 +7,7 @@ import {deletionStep,deleteMeshParts} from './mesh-delete.mjs';
 import {assemblyTypes,assemblyStep,assembleMesh} from './mesh-assembly.mjs';
 import {editMesh} from './mesh-operators.mjs';
 import {combinePrimitives,subtractMesh} from './mesh-boolean.mjs';
+import {meshCapacity} from './mesh-capacity.mjs';
 import {validAction} from './public/chromove-workbench-tools.mjs';
 import {primitiveGlb} from './primitive-model.mjs';
 
@@ -33,7 +34,7 @@ function recipe(file,reset=false){
     throw Error('操作栈之后源模型已更新。请确认使用当前网格作为新起点，以保留外部修改');
   }
   const view=file.doc.bufferViews[recipe.base];
-  if(![1,2].includes(recipe.version)||!view||view.buffer!==0||!Array.isArray(recipe.steps)||recipe.steps.length>100)
+  if(![1,2].includes(recipe.version)||!view||view.buffer!==0||!Array.isArray(recipe.steps))
     throw Error('工程中的建模操作记录无效');
   const data=file.bin.subarray(view.byteOffset??0,(view.byteOffset??0)+view.byteLength);
   const base=recipe.version===1?unpack(data):{doc:JSON.parse(data),bin:file.bin.subarray(0,recipe.binLength)};
@@ -42,15 +43,14 @@ function recipe(file,reset=false){
 export function meshHistory(bytes){return recipe(unpack(bytes))?.steps??[];}
 function changeSteps(previous,request,nextNode){
   const steps=structuredClone(previous),{operation,index}=request;
-  if(index==null&&steps.length>=100)throw Error('操作已达 100 步');
-  if(operation?.type==='buildParts'){
+  if(['buildParts','buildLofts'].includes(operation?.type)){
     const {type,...assembly}=operation;
-    if(index!=null||request.preview||request.beforeModifiers||!validAction('chromove_build',assembly)||
-       steps.length+assembly.parts.length>100||assembly.replaceStarter&&(nextNode!==1||steps.length))
+    if(index!=null||request.preview||request.beforeModifiers||!validAction(type==='buildLofts'?'chromove_loft':'chromove_build',assembly)||
+       assembly.replaceStarter&&(nextNode!==1||steps.length))
       throw Error('部件参数或操作栈无效，请检查尺寸和数量');
     for(const [i,design] of assembly.parts.entries()){
       const starter=assembly.replaceStarter&&i===0;
-      steps.push({type:'addPrimitive',node:starter?0:nextNode++,shape:design.shape,position:design.position,uvLayout:3,design,starter});
+      steps.push({type:'addPrimitive',node:starter?0:nextNode++,shape:type==='buildLofts'?'loft':design.shape,position:design.position,uvLayout:3,design,starter});
     }
     return steps;
   }
@@ -73,7 +73,7 @@ function changeSteps(previous,request,nextNode){
   if(!operation||!types.has(operation.type)||!Number.isSafeInteger(operation.node)||operation.node<0)throw Error('建模操作或物体无效');
   const {type,node,primitive=0,triangles:selection,edge,vertices,mm,factor,count,axis,cutter,segments}=operation;
   if(!Number.isSafeInteger(primitive)||primitive<0)throw Error('网格编号无效');
-  for(const indices of [selection,edge,vertices])if(indices!==undefined&&(!Array.isArray(indices)||indices.length>250000||
+  for(const indices of [selection,edge,vertices])if(indices!==undefined&&(!Array.isArray(indices)||
     indices.some(i=>!Number.isSafeInteger(i)||i<0)))throw Error('网格选区无效');
   if(type==='weld'&&(!vertices?.length||!Number.isFinite(mm)||mm<=0))throw Error('请选择顶点并输入大于零的合并距离');
   const uniqueMaterial=operation.uniqueMaterial===true;
@@ -435,11 +435,11 @@ export async function evaluateMesh(bytes,request,bakedBytes,reviewedUV){
       const scale=new Vector3().setFromMatrixColumn(world,axis).length();
       const count=primitiveCount(op.node);
       const copies=op.type==='mirror'?2:op.count;
-      if(!Number.isInteger(copies)||copies<2||copies>128||op.uniqueMaterial&&count*copies>1024)
+      if(!Number.isSafeInteger(copies)||copies<2)
         throw Error('阵列数量或独立材质槽数量超出限制');
       let faceBudget=0;
       for(let i=0;i<count;i++)faceBudget+=part(op.node,i).faces.size*copies;
-      if(faceBudget>250000)throw Error('阵列或镜像结果超过 25 万个面');
+      meshCapacity('阵列或镜像',faceBudget,2048);
       for(let i=0;i<count;i++){
         const input=part(op.node,i);
         const cloneSlot=copy=>{
@@ -458,7 +458,7 @@ export async function evaluateMesh(bytes,request,bakedBytes,reviewedUV){
       const edit=op.type==='extrude'&&metric.determinant()<0?{...op,mm:-op.mm}:op;
       transform(target,metric);editMesh(target,edit);transform(target,metric.invert());
     }
-    if(target.faces.size>250000)throw Error('结果超过 25 万个面');
+    meshCapacity('网格结果编码',target.faces.size,512);
     if(op.type!=='difference')target.affected=new Set([...target.faces.values()].filter(face=>!beforeFaces.has(face)));
     indexSelection(target);
     if(step===steps.length-1){

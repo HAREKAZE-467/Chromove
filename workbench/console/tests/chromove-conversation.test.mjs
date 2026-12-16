@@ -61,6 +61,7 @@ test('bridge permits only scoped tool RPC; disables inherited MCP and verifies a
   let n=0,calls=0,persistent=false;
   child.stdin.on('data',line=>{
     const q=JSON.parse(line);requests.push(q);
+    if(q.method==='turn/steer')emit({id:q.id,result:{turnId:q.params.expectedTurnId}});
     if(q.method==='thread/start')emit({id:q.id,result:{thread:{id:'t'+(++n),ephemeral:true},
       modelProvider:'openai',approvalPolicy:'never',sandbox:{type:'readOnly'}}});
     if(q.method==='config/read')emit({id:q.id,result:{config:{mcp_servers:{configured:{url:'https://example.invalid'}}}}});
@@ -71,8 +72,13 @@ test('bridge permits only scoped tool RPC; disables inherited MCP and verifies a
   const [first,second]=requests.filter(q=>q.method==='thread/start');
   assert.equal(first.params.config.features.image_generation,false);
   assert.deepEqual(first.params.dynamicTools.map(t=>t.name).sort(),[
-    'chromove_build','chromove_context','chromove_decal','chromove_image','chromove_layer',
-    'chromove_mesh','chromove_paint','chromove_pattern','chromove_scene','chromove_transform']);
+    'asset','brush','build','context','decal','deliver','edit_mesh','gap','geometry','image','index','layer','loft',
+    'mesh','paint','pattern','photo','poster','project','scene','stack','transform','uv','view','view_check'].map(k=>'chromove_'+k));
+  await bridge.reviewView('turn-1','data:image/jpeg;base64,/9j/2Q==');
+  const view=requests.at(-1);
+  assert.equal(view.method,'turn/steer');assert.equal(view.params.threadId,'t2');
+  assert.equal(view.params.expectedTurnId,'turn-1');assert.equal(view.params.input[1].type,'image');
+  await assert.rejects(bridge.reviewView('turn-1','https://example.invalid'));
   assert.deepEqual(second.params.config.mcp_servers,{configured:{enabled:false},dummy:{enabled:false,command:'chromove-disabled'}});
   for(const threadId of ['t1','t2'])emit({id:'x',method:'item/tool/call',params:{threadId}});
   assert.equal(calls,1);

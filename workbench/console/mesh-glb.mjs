@@ -1,3 +1,4 @@
+import {meshCapacity} from './mesh-capacity.mjs';
 import {Matrix4,Quaternion,ShapeUtils,Vector2,Vector3} from 'three';
 
 export function unpack(bytes){
@@ -45,10 +46,11 @@ export function writer(doc,original){
 export function rows({doc,bin},id,type){
   const a=doc.accessors[id],view=doc.bufferViews[a?.bufferView],dims={SCALAR:1,VEC2:2,VEC3:3}[type];
   const format={5121:[1,'readUInt8'],5123:[2,'readUInt16LE'],5125:[4,'readUInt32LE'],5126:[4,'readFloatLE']}[a?.componentType];
-  if(a?.type!==type||a.sparse||!view||view.buffer!==0||!format||!Number.isSafeInteger(a.count)||a.count<1||a.count>2000000)
+  if(a?.type!==type||a.sparse||!view||view.buffer!==0||!format||!Number.isSafeInteger(a.count)||a.count<1)
     throw Error('此编辑工具需要普通三角网格、顶点和 UV 属性');
   const [size,read]=format,start=(view.byteOffset??0)+(a.byteOffset??0),stride=view.byteStride??dims*size;
   if(start<0||stride<dims*size||start+(a.count-1)*stride+dims*size>bin.length)throw Error('网格缓冲区无效');
+  meshCapacity('读取网格属性',a.count,64+dims*8);
   const divisor=a.normalized?2**(8*size)-1:1;
   return Array.from({length:a.count},(_,i)=>Array.from({length:dims},(_,k)=>bin[read](start+i*stride+k*size)/divisor));
 }
@@ -162,7 +164,8 @@ export function encodeMesh(mesh,out){
     const group=groups.length;
     for(const tri of triangles(face)){indices.push(...tri.map(i=>base+i));groups.push(group);}
   }
-  if(!p.length||p.length>3000000)throw Error('几何结果为空或超过一百万个渲染顶点');
+  if(!p.length)throw Error('几何结果为空');
+  meshCapacity('编码网格',p.length/3,64);
   const extras={arachneFaceGroups:groups};
   for(const [name,edges] of [['arachneSharpEdges',mesh.sharpEdges],['arachneSeams',mesh.seams]]){
     if(!edges)continue;

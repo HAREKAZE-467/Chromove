@@ -15,6 +15,7 @@ import {editRegisteredParts} from './cli-part-edit.mjs';
 import {installedProfileCatalog} from './installed-color-profiles.mjs';
 import {createGeometryQueue} from './geometry-queue.mjs';
 import {importModelProject,updateProjectGlb} from './model-registration.mjs';
+import {agentPlan} from './agent-plan.mjs';
 import {editProjectMesh,stopMeshWorker,checkImport,inspectReplacement} from './mesh-edit.mjs';
 import {activityJournal} from './chromove-activity.mjs';
 import {cliActivity} from './cli-activity.mjs';
@@ -534,7 +535,7 @@ const server=http.createServer(async(req,res)=>{
       }
       const dialog=url.pathname==='/api/automation/dialog';
       res.setHeader('Cache-Control','no-store');
-      const request=await body(req,dialog?16384:1024);
+      const request=await body(req,dialog?(req.headers['x-chromove-picture']==='png'?32*1024*1024+4096:640000):1024);
       try{send(res,200,dialog?agents.dialog(request):{agents:await agents.handle(request)});}
       catch(error){send(res,error.status??422,{code:error.taskCode??'agent_unavailable'});}
       return;
@@ -751,6 +752,10 @@ const server=http.createServer(async(req,res)=>{
     const version=livePreview?view.version:paintWrite&&deferredPaintReplies.has(operation)?projectFileVersion(id):null;
     const doc=view?.document??read(id);
     if(action==='paint'&&doc.workflowType===PAINT){
+      if(paintWrite&&operation==='agent-plan'&&parts.length===5){
+        if(req.headers.origin!==local&&req.headers.origin!=='http://localhost:'+PORT)throw Error('请从工作台检查操作');
+        send(res,200,await agentPlan(doc,paintInput));return;
+      }
       if(operation==='artwork-links'&&parts.length===5){
         if(req.method==='GET')send(res,200,currentLinks(projectDir(id),doc));
         else if(paintWrite)send(res,200,updateLinks(projectDir(id),doc,paintInput));

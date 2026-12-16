@@ -4,13 +4,27 @@ import {projectPrompt} from './chromove-brief.mjs';
 import {selection,connected} from './chromove-connections.mjs';
 import {agentTitles} from './chromove-agents.mjs';
 import {usageLine,usageErrors} from './chromove-usage.mjs';
-const failures={...usageErrors,session_changed:'会话已结束，请重新连接。',review_expired:'预览已过期，请重新核对原文。',
+const failures={capability_unavailable:'所选模型不支持图片输入，请选择支持看图的模型。',...usageErrors,session_changed:'会话已结束，请重新连接。',review_expired:'预览已过期，请重新核对原文。',
   sensitive_text:'检测到疑似密钥或本机路径，请移除后再试。',invalid_text:'请检查长度和隐藏字符。',
   usage_required:'请先确认本轮用量。',turn_limit:'已达到本次连接的 64 轮上限。',
   pending_review:'已有待核对内容。',dialog_busy:'上一轮尚未结束。',turn_changed:'当前轮次已结束。'};
 const status={sending:'等待回复',responding:'正在回复',stopping:'正在停止',interrupted:'已停止',
   failed:'未收到有效回复，请重新连接',unknown:'等待超时或连接中断，结果未确认。请核对用量后重新连接',completed:'已回复'};
 const busy=row=>['sending','responding','stopping'].includes(row?.status);
+async function encodeReference(file){
+  const image=await createImageBitmap(file);
+  try{
+    const {width,height}=image;
+    const c=document.createElement('canvas');c.width=width;c.height=height;
+    c.getContext('2d').drawImage(image,0,0);
+    const url=c.toDataURL('image/png'),png=url.split(',')[1];
+    if(!png||png.length>32*1024*1024)throw Error('请缩小参考图后重试');
+    const bytes=Uint8Array.from(atob(png),s=>s.charCodeAt(0));
+    const hash=await crypto.subtle.digest('SHA-256',bytes);
+    const digest=Array.from(new Uint8Array(hash),b=>b.toString(16).padStart(2,'0')).join('');
+    return {url,png,meta:{width,height,digest}};
+  }finally{image.close();}
+}
 export function installDialog(tree,{adopt,settings,projectId,candidates,sent,workbench}){
   const $=id=>tree.getElementById(id),input=$('question'),history=$('answers'),hint=$('dialog-status');
   let key,owner,timer,sequence=0,snapshot,pending=false,warning='';
@@ -41,22 +55,30 @@ export function installDialog(tree,{adopt,settings,projectId,candidates,sent,wor
       '沿用当前会话。智能体可能保留历史、使用自带工具或转发给已配置的服务。请核对服务和费用，勿发送私人资料。';
     $('usage-caption').textContent=ready?'允许本轮使用 '+(codex?'ChatGPT 账号':name+' 已配置服务的')+'额度，费用未知':'';
     if(draft?.context)$('service-note').textContent='随本轮发送：目标类型（'+targetNames[draft.context.target]+'）及有无参考图。不发送图层名、路径或像素。需要图像服务时再核对一次。';
+    const a=draft?.attachment,thumb=$('review-attachment');
+    const matches=a&&draftTarget?.referenceImage?.meta.digest===a.digest;
+    if(thumb){
+      thumb.hidden=!matches;
+      if(matches)thumb.src=draftTarget.referenceImage.url;
+      else thumb.removeAttribute('src');
+    }
+    if(a)$('service-note').textContent='本轮将发送所示参考图及文字给 Codex。只发送图像像素，不含文件路径或原图元数据。图片会保留在当前会话上下文。';
     if(draft?.context&&!connected()?.toolsReady)$('service-note').textContent='本机客户端未开启会话工具，本轮仅返回文字。生图请从 ＋ 手动发起。';
     if(draft&&draftTarget?.surface&&connected()?.toolsReady)
       $('service-note').textContent+=' 本机目标为'+surfaceName(draftTarget.surface)+'。每张贴图使用同一幅图，'+
         (draftTarget.auto?'自动新增可撤销图层。':'写入前由你确认。');
     if(draft?.context?.workbench&&draftTarget){
-      $('service-note').textContent+=' 允许读取工作区、匿名节点和贴图对应关系、图层与素材数量、修订号及可编辑状态。'+
+      $('service-note').textContent+=' 允许读取工作区、匿名节点和贴图对应关系、图层类型、状态与素材尺寸、修订号及可编辑状态。发送网格坐标和视图前逐次确认。'+
         (draftTarget.autoWork?'可自动建模和编辑贴图，最多写入 '+draftTarget.limit+' 次。':'建模和贴图操作逐步确认，最多写入 '+draftTarget.limit+' 次。');
     }
     $('review-text').hidden=!draft;
     $('outbound').textContent=draft?.text??'';
-    $('chat-budget').textContent=draft?[draft.selection?.model,draft.selection?.effort].filter(Boolean).join(' · ')+'　'+draft.text.length+' 字符 · 无附件　'+usageLine(draft.budget):'';
+    $('chat-budget').textContent=draft?[draft.selection?.model,draft.selection?.effort].filter(Boolean).join(' · ')+'　'+draft.text.length+' 字符 · '+(a?'1 张参考图 '+a.width+' × '+a.height:'无附件')+'　'+usageLine(draft.budget):'';
     $('dialog-input').hidden=!!draft||active;
     $('preview-text').dataset.ready=String(ready&&!snapshot.blocked&&rows.length<64);
     $('preview-text').disabled=input.disabled=pending;
     if(!ready&&key)$('dialog-connect').hidden=!warning;
-    $('submit-text').disabled=pending||!$('accept-usage').checked;
+    $('submit-text').disabled=pending||!$('accept-usage').checked||!!a&&!matches;
     $('reject-text').disabled=pending;
     $('interrupt-text').hidden=!active;
     $('interrupt-text').disabled=last?.status==='stopping';
@@ -81,13 +103,13 @@ export function installDialog(tree,{adopt,settings,projectId,candidates,sent,wor
         const you=document.createElement('p'),answer=document.createElement('p'),detail=document.createElement('small');
         const use=document.createElement('button');
         use.textContent='转到本地指令';use.hidden=true;
-        you.textContent='你　'+row.text;
+        you.textContent='你　'+row.text+(row.picture?' · 已附图 '+row.picture.join(' × '):'');
         answer.className='answer';
         entry.append(you,answer,detail,use);
         history.append(entry);
         const goal=row.context&&submitted?.index===rows.indexOf(row)?submitted.goal:null;
         nodes.set(row.id,{detail,answer,use,entry,goal});
-        if(goal){sent?.(goal);submitted=null;}
+        if(goal){delete goal.referenceImage;sent?.(goal);submitted=null;}
       }
       const node=nodes.get(row.id);
       const {answer,detail,use,entry}=node;
@@ -99,6 +121,10 @@ export function installDialog(tree,{adopt,settings,projectId,candidates,sent,wor
       if(Number.isFinite(row.elapsedMs))detail.textContent+=' · '+(row.elapsedMs/1000).toFixed(1)+' 秒';
       if(row.status==='completed'&&row.actions?.length)detail.textContent+=' · 工作台操作 '+row.actions.length+' 次';
       else if(row.status==='completed'&&row.context&&!row.proposal)detail.textContent+=' · 仅文字，未执行图像操作';
+      if(row.status==='completed'&&row.modelReview)
+        detail.textContent+=row.modelReview.currentSheet?' · 已核对本版三视图读图码':
+          row.modelReview.readable===false?' · 助手未能读取视图':
+          row.modelReview.readRevision===row.actions?.at(-1)?.revision?' · 已核对本版视图读图码':' · 当前版本未验证读图';
       if(row.status==='completed'&&row.proposal&&!node.card){
         const card=node.card=document.createElement('div');card.className='agent-result';entry.append(card);
         if(node.goal){
@@ -122,12 +148,15 @@ export function installDialog(tree,{adopt,settings,projectId,candidates,sent,wor
     if(node.job?.token!==work.token){
       node.job={token:work.token,result:workbench.execute(node.goal,work,node.entry,live,async()=>await call('read',{},true)&&live())};
     }
-    const result=await node.job.result;
-    if(live())await call('receipt',{id:work.id,token:work.token,result});
+    const {result,evidence}=await node.job.result;
+    if(live())await call('receipt',{id:work.id,token:work.token,result,evidence});
   }
   async function call(action,extra={},checking=false){
     if(!key||pending&&action!=='interrupt')return;
-    if(action==='send'&&draftTarget)submitted={index:snapshot.rounds.length,goal:draftTarget};
+    if(action==='send'&&draftTarget){
+      if(snapshot.draft?.attachment)extra.png=draftTarget.referenceImage?.png;
+      submitted={index:snapshot.rounds.length,goal:draftTarget};
+    }
     const token=++sequence;
     clearTimeout(timer);
     pending=true;warning='';
@@ -135,13 +164,16 @@ export function installDialog(tree,{adopt,settings,projectId,candidates,sent,wor
     if(action!=='read')draw();
     try{
       if(action==='preview'){
-        try{extra.text=await projectPrompt(projectId?.(),extra.text);}
+        try{extra.text=await projectPrompt(projectId?.(),extra.text);
+          const goal=draftTarget;
+          if(goal?.file){goal.referenceImage=await encodeReference(goal.file);extra.attachment=goal.referenceImage.meta;}
+        }
         catch(e){if(token===sequence)warning=e.message;return;}
         if(token!==sequence)return;
       }
       const r=await fetch('/api/automation/dialog',{method:'POST',cache:'no-store',
-        headers:{'Content-Type':'application/json','X-Chromove-Workspace':'agents'},
-        body:JSON.stringify({owner,session:key,action,...extra}),signal:AbortSignal.timeout(8000)});
+        headers:{'Content-Type':'application/json','X-Chromove-Workspace':'agents',...extra.png&&{'X-Chromove-Picture':'png'}},
+        body:JSON.stringify({owner,session:key,action,...extra}),signal:AbortSignal.timeout(extra.png?30000:8000)});
       const data=await r.json();
       if(token!==sequence)return;
       if(!r.ok){

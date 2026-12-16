@@ -1,3 +1,4 @@
+import {meshCapacity} from './mesh-capacity.mjs';
 // Face loops remain the source of truth for UVs, split normals and selections.
 // The Rust planner decides orientation per shell and pairs adjacent triangles.
 import {edgeKey,polygonNormal,triangles} from './mesh-glb.mjs';
@@ -67,7 +68,7 @@ function triangulate(mesh,ids){
       ids.add(key);next.set(key,tri.map(i=>face[i]));
     }
   }
-  if(next.size>250000)throw Error('三角化后超过 25 万个面');
+  meshCapacity('三角化',next.size,512);
   mesh.faces=next;
   return changed;
 }

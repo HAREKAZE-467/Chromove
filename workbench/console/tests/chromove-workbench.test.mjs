@@ -8,6 +8,39 @@ import {primitiveGlb} from '../primitive-model.mjs';
 import {evaluateMesh,meshHistory} from '../hard-surface.mjs';
 import {unpack} from '../mesh-glb.mjs';
 
+test('assembly history accepts 54 + 47 parts, reopens and continues beyond 256 without truncation',async()=>{
+  let bytes=await primitiveGlb('cube'),total=0;
+  for(const count of [54,47,64,64,28]){
+    const parts=Array.from({length:count},(_,i)=>({...part,name:'Part'+(total+i),shape:'cube'}));
+    const operation={type:'buildParts',replaceStarter:!total,parts};
+    ({bytes}=await evaluateMesh(bytes,{operation}));
+    total+=count;
+    assert.equal(meshHistory(bytes).length,total);
+    assert.equal(unpack(bytes).doc.nodes.length,total);
+  }
+  const next=await evaluateMesh(bytes,{operation:{type:'duplicateObjects',node:256,nodes:[256],offset:[1,0,0]}});
+  assert.equal(meshHistory(next.bytes).length,258);
+  assert.equal(unpack(next.bytes).doc.nodes.length,258);
+});
+test('only the reference reviewed for a vision-capable chat can enter its turn',async()=>{
+  const {createHash}=await import('node:crypto');
+  const png='iVBORw0KGgoAAAANSUhEUgAAACAAAAAgCAYAAABzenr0AAAAOklEQVR4nO3OMQ0AIBAEsFeCKQwxnQjMQnDAQMLSoXsryXqpzX5rHCUgICAgICAgICAgICAgIPA7sAHTJVpIv2mwBwAAAABJRU5ErkJggg==';
+  const digest=createHash('sha256').update(Buffer.from(png,'base64')).digest('hex');
+  let input;
+  const d=createDialog({turn:async(text,options)=>{input=options.image.b;return 't';},close(){}},'mock',
+    {models:[{model:'mock',levels:[],vision:true},{model:'blind',levels:[],vision:false}]});
+  const call=(action,more)=>d.handle({action,session:d.session,...more});
+  const meta={text:'model',context:{reference:true,target:'scene',workbench:true},attachment:{digest,width:32,height:32}};
+  assert.throws(()=>call('preview',{...meta,model:'blind'}));
+  const {ticket}=call('preview',meta).draft;
+  assert.equal(input,undefined);
+  assert.throws(()=>call('send',{ticket,acceptUsage:true,png:png.slice(0,-8)}));
+  const state=call('send',{ticket,acceptUsage:true,png});
+  assert.equal(input.toString('base64'),png);
+  assert.deepEqual(state.rounds[0].picture,[32,32]);
+  assert.ok(!JSON.stringify(state).includes(png));
+  d.dispose();
+});
 const part={name:'衣服',shape:'sphere',color:'#156aff',position:[.1,.2,.4],size:[1,.5,1.5],rotation:[0,25,0]};
 test('parts replay with colors, UVs and axis conversion after a native mesh edit',async()=>{
   const input=await primitiveGlb('cube');
@@ -48,7 +81,7 @@ test('turn-scoped work receipts exclude private fields, deduplicate tool calls a
   const result={area:'modeling',writesLeft:1,starter:true,editable:true,revision:0,assets:0,activeSlot:0,layers:[0],slotCount:1,objects:[[0,[0]]],objectCount:1};
   assert.throws(()=>call('receipt',{id,token,result:{...result,name:'private'}}));
   assert.throws(()=>call('receipt',{id,token:'bad',result}));
-  assert.throws(()=>call('receipt',{id,token,result:{...result,writesLeft:65}}));
+  assert.throws(()=>call('receipt',{id,token,result:{...result,writesLeft:-1}}));
   call('receipt',{id,token,result});assert.equal((await first).success,true);
   assert.throws(()=>call('receipt',{id,token,result}));
   const build=ask('chromove_build','b',{parts:[part],replaceStarter:false});

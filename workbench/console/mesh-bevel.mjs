@@ -1,10 +1,12 @@
+import {meshCapacity} from './mesh-capacity.mjs';
 import {Vector2,Vector3} from 'three';
 import {edgeKey,polygonNormal,boundary} from './mesh-glb.mjs';
 
 // Clip a connected shell against a segmented bevel profile. Every face sharing a cut
 // edge gets the same vertex ID, but interpolates its own UV at material/UV seams.
 export function bevelEdges(mesh,edges,width,segments){
-  if(!(width>0)||!Number.isInteger(segments)||segments<1||segments>32)throw Error('倒角宽度或段数无效');
+  if(!(width>0)||!Number.isSafeInteger(segments)||segments<1)throw Error('倒角宽度或段数无效');
+  meshCapacity('边倒角',segments*edges.length/2,4096);
   const sides=new Map(),incident=new Map();
   for(const [id,face] of mesh.faces)face.forEach((c,i)=>{
     const next=face[(i+1)%face.length],key=edgeKey(c.id,next.id);

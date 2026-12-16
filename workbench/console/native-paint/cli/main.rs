@@ -1,6 +1,7 @@
 //! Shell entry point. Ownership and project transactions are shared with the GUI.
 #[path = "../surface_scan.rs"]
 mod surface_scan;
+mod agent_plan;
 mod archive_parts;
 mod check;
 mod coatings;
@@ -87,6 +88,8 @@ struct Cli {
 
 #[derive(Subcommand)]
 enum Command {
+    /// 由标准输入编译本机助手操作，不读写工程
+    AgentPlan,
     /// 从标准输入读取分块表面快照，输出接缝报告，不写入工程
     SurfaceCheck,
     /// 在线图片贴花。所有命令返回 JSON
@@ -426,6 +429,7 @@ fn run(cli: Cli) -> Result<Value, Error> {
     let mut filter = None;
     let request = match cli.command {
         Command::Decal(action) => return decal::run(project, configured, action),
+        Command::AgentPlan => return agent_plan::read(std::io::stdin().lock()).map_err(Error::io),
         Command::SurfaceCheck => return surface_scan::read(std::io::stdin().lock()).map_err(Error::io),
         Command::Guide => return Ok(json!({"guide":ROOT_HELP})),
         Command::Check(c) => return check::run(project, configured, c).map_err(scene_error),

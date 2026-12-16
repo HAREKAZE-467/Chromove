@@ -5226,17 +5226,27 @@ for(const id of ['channel','layer-channel'])enhanceSelectMenu($(id),{menuIcon:ch
 document.querySelectorAll('select:not(#assistant-mode)').forEach(enhanceSelectMenu);
 
 const assistant=installAssistant({
+  preview:()=>current()?.id,preset:()=>texturePresetControl.value,
+  async capture(){
+    if(!visibleDeliveryCamera())throw Error('请先打开三维视图');
+    return deliveryViewport().agentFrame();
+  },
   area:()=>areaSystem?.areas.name??workArea,
   async execute(id,revision,{route,body}){
-    if(!['mesh-edit','model','commands'].includes(route))throw Error('未知操作');
+    if(!['mesh-edit','model','commands','undo','redo','assets','model-view','artboards'].includes(route))throw Error('未知操作');
     const error={textContent:''};
-    let receipt;
+    let receipt,rejection;
     const ok=await run(async()=>{
       if(doc?.id!==id||doc.revision!==revision)throw Error('工程已变化');
-      receipt=await api('/api/projects/'+id+'/paint/'+route,{revision,...body});
+      const output=await api('/api/projects/'+id+'/paint/'+route,{revision,...body}).catch(e=>{
+        if(e.status===409)rejection='conflict';
+        if(e.status===400||e.status===422)rejection='rejected';
+        throw e;
+      });
+      receipt=output.document??output;
       return receipt;
     },error);
-    if(!ok)throw Error(error.textContent||'操作未完成，请核对工程');
+    if(!ok)throw Object.assign(Error(error.textContent||'操作未完成，请核对工程'),{code:rejection});
     return receipt;
   },
   poster:assignment=>openStudio(null,false,false,assignment),

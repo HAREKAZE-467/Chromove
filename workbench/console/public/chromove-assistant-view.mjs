@@ -101,7 +101,7 @@ export const template=`
         <summary>本次任务选项</summary>
         <label><input type="checkbox" id="verify" checked>调整前后检查贴花</label>
         <label><input type="checkbox" id="confirm" checked>写入前停下确认</label>
-        <label class="row">写入上限<input id="writes" type="number" min="0" max="64" value="1"></label>
+        <label class="row">写入上限<input id="writes" type="number" min="0" value="1"></label>
         <label class="row">设计偏好<select id="quality"><option value="balanced">均衡</option><option value="quality">质量优先</option><option value="speed">速度优先</option><option value="cost">成本优先</option></select></label>
         <p>本地指令作用于所选目标。图像和对话需要另行核对发送内容。</p>
     </details>
@@ -111,6 +111,7 @@ export const template=`
       <div id="review-text" hidden>
         <strong id="recipient"></strong>
         <p id="outbound" dir="auto"></p>
+        <img hidden id="review-attachment" alt="本轮将发送的参考图" style="width:100%;max-height:160px;object-fit:contain">
         <p id="chat-budget"></p>
         <p id="service-note"></p>
         <label><input id="accept-usage" type="checkbox"><span id="usage-caption"></span></label>

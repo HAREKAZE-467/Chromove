@@ -65,7 +65,7 @@ export async function createStudio(doc,settings,signal,candidate){
   });
   const bytes=await fetchBytes(doc,'model-glb',{},signal);
   const {scene:model}=await loader.parseAsync(bytes,'');
-  const resources=new Set(),scene=new T.Scene(),camera=new T.PerspectiveCamera();
+  const resources=new Set(),scene=new T.Scene(),perspective=new T.PerspectiveCamera();
   let renderer,environment;
   function dispose(){
     for(const entry of resources)entry.dispose?.();
@@ -120,7 +120,11 @@ export async function createStudio(doc,settings,signal,candidate){
     plane.rotateX(-Math.PI/2);plane.position.y=(box.min.y-center.y)/radius-.002;plane.receiveShadow=true;
     scene.add(sun,fill,plane);
     const gl=renderer.getContext();
-    function draw(v,size,pass='preview'){
+    // Review only. Use the same world scale on all axes and keep the studio
+    // perspective lens untouched for ordinary photographs and export.
+    const half=Math.max(...box.getSize(new T.Vector3()).toArray())*.54/radius;
+    const orthographic=new T.OrthographicCamera(-half,half,half,-half,.01,40);
+    function draw(v,size,pass='preview',camera=perspective){
       if(signal.aborted||gl.isContextLost())throw Error('绘制中断，请重试');
       const pitch=radians(v.pitch),yaw=radians(v.yaw),a=radians(v.light);
       camera.fov=T.MathUtils.radToDeg(2*Math.atan(18/v.lens));camera.near=.01;camera.far=40;
@@ -165,6 +169,20 @@ export async function createStudio(doc,settings,signal,candidate){
       }
       return {image,shadow,background};
     }
-    return {draw,freeze,dispose};
+    function turnaround(v){
+      const sheet=document.createElement('canvas');
+      sheet.width=3*384;sheet.height=384;
+      const ctx=sheet.getContext('2d');
+      for(const [i,yaw] of [0,90,180].entries()){
+        const tile=draw({...v,yaw,pitch:0,roll:0,distance:5},512,'preview',orthographic);
+        ctx.drawImage(tile,i*384,0,384,384);
+      }
+      for(const quality of [.89,.76,.6]){
+        const image=sheet.toDataURL('image/jpeg',quality);
+        if(image.length<600000)return image;
+      }
+      throw Error('三视图超出单次预览大小，请使用单个镜头');
+    }
+    return {draw,freeze,dispose,turnaround};
   }catch(error){dispose();throw error;}
 }
