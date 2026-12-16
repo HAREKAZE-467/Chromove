@@ -28,7 +28,10 @@ export async function checkDialogUI({page,ui,button,click,until,api,route,data,u
       await r.fulfill({json});
     }catch(e){await r.fulfill({status:422,json:{code:e.taskCode}});}
   });
-  const tab=name=>click('[data-tab="'+name+'"]');
+  const tab=async name=>{
+    if(!await ui('[data-tab="'+name+'"]').isVisible())await click('#tools');
+    await click('[data-tab="'+name+'"]');
+  };
   const preview=async text=>{
     await ui('#question').fill(text);
     await click('#preview-text');
@@ -40,12 +43,13 @@ export async function checkDialogUI({page,ui,button,click,until,api,route,data,u
     await ui('#accept-usage').check();
     await click('#submit-text');
     await ui('#interrupt-text').waitFor();
+    assert.match(await ui('#turn-status').textContent(),/\d+ 秒/);
   };
   try{
     await tab('chat');
     await ui('#target').selectOption(uv);
     await tab('codex');
-    await click('#dialog-connect');
+    await click('#connection');
     await button('连接 Codex').click();
     await button('断开 Codex').waitFor();
     await tab('codex');
@@ -67,11 +71,9 @@ export async function checkDialogUI({page,ui,button,click,until,api,route,data,u
     });
     try{
       await ui('#question').fill('生成一张图片');
-      await ui('#question').press('Enter');
-      await ui('#image-prepare').waitFor();
-      assert.equal(await ui('#image-kind').inputValue(),'generate');
-      await click('#image-prepare');
+      await ui('#attachment').selectOption('generate');
       await ui('#image-accept').waitFor();
+      assert.equal(await ui('#image-kind').inputValue(),'generate');
       assert.equal(generated.length,1);assert.equal(generated[0].provider,'codex');
       assert.equal(generated[0].model,'demo2');assert.equal(generated[0].effort,'medium');
       await ui('#image-accept').check();await click('#image-send');
@@ -79,15 +81,14 @@ export async function checkDialogUI({page,ui,button,click,until,api,route,data,u
       await tab('codex');await ui('.visual-activity canvas').waitFor();
       await tab('images');await click('#image-reset');await tab('codex');
       const revision=(await api(route)).revision;
-      await ui('#question').fill('修改这张图片');await ui('#question').press('Enter');
-      await ui('#image-prepare').waitFor();
+      await ui('#question').fill('修改这张图片');await ui('#attachment').selectOption('edit');
+      await ui('#image-accept').waitFor();
       assert.equal(await ui('#image-kind').inputValue(),'edit');
-      await click('#image-prepare');
-      await ui('#image-accept').waitFor().catch(async e=>{console.error(await ui('#image-status').textContent());throw e;});
       assert.ok((await ui('#image-manifest').textContent()).includes('预览到'));
       await ui('#image-accept').check();await click('#image-send');
       await page.locator('.decal-candidate.candidate-bar').waitFor({timeout:15000});
       await page.locator('.decal-candidate header button').click();
+      await click('#image-reset');
       assert.equal((await api(route)).revision,revision);
       await tab('codex');
       console.log('PASS assistant edit to selected decal preview, discard keeps revision');
@@ -150,7 +151,7 @@ export async function checkDialogUI({page,ui,button,click,until,api,route,data,u
     }
     await tab('codex');
     assert.equal(await ui('#answers .answer').count(),2);
-    await click('#brief-panel>summary');
+    await click('#tools');await click('#brief-panel>summary');
     await ui('summary').filter({hasText:'接手工程与编辑图层'}).click();
     await click('#brief-ask');
     const ask=await ui('#question').inputValue(),token=/图层 ([a-f0-9]{8}) 材质/.exec(ask)?.[1];

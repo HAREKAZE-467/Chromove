@@ -18,7 +18,7 @@ export function selectModel(models,{model,effort}){
   check(found&&(!effort||found.levels.includes(effort)),'invalid_model');
   return {model,...(effort?{effort}:{})};
 }
-export function createDialog(pipe,model,{now=Date.now,deadline=120000,provider='codex',usage,models=[]}={}){
+export function createDialog(pipe,model,{now=Date.now,deadline=300000,provider='codex',usage,models=[]}={}){
   let draft=null,running=null,closed=false,blocked=false;
   const rounds=[],finished=new Set();
   const session=randomUUID();
@@ -35,6 +35,7 @@ export function createDialog(pipe,model,{now=Date.now,deadline=120000,provider='
     for(const pending of running.earlyTools.splice(0))pending.resolve(toolReply(false,'Inactive turn.'));
     clearTimeout(timer);
     if(turnId)finished.add(turnId);
+    row.elapsedMs=Math.max(0,now()-row.startedAt);
     row.status=status;
     usage?.finish(running.charge,status,row.tokens);
     running=null;
@@ -157,7 +158,7 @@ export function createDialog(pipe,model,{now=Date.now,deadline=120000,provider='
       check(draft&&q.ticket===draft.ticket,'review_expired',409);
       if(q.action==='send'){
         check(q.acceptUsage===true,'usage_required');
-        const row={...(draft.context?{context:draft.context}:{}),selection:draft.selection,id:randomUUID(),text:draft.text,reply:'',status:'sending',tokens:null};
+        const row={...(draft.context?{context:draft.context}:{}),selection:draft.selection,id:randomUUID(),text:draft.text,reply:'',startedAt:now(),status:'sending',tokens:null};
         const {budget}=draft;
         draft=null;
         const charge=usage?.start({provider,kind:'chat',chars:row.text.length,budget});

@@ -57,7 +57,10 @@ export function installAssistant(hooks){
     sent:goal=>{if(goal?.file&&goal.file===attach.file)attach.clear();},
     settings(){page('prefs');$('agents').open=true;},
     adopt(command){
-      if(brief.suggest(command))return;
+      if(brief.suggest(command)){
+        if($('brief-panel').hidden)$('tools').click();
+        return;
+      }
       if(locked||active(task))throw Error('请先完成或停止当前任务');
       if(!layer())throw Error('请先在本地指令页选择目标贴花');
       if(selection||hooks.selection())throw Error('当前存在选区，请先取消选区并重新打开助手');
@@ -314,7 +317,7 @@ export function installAssistant(hooks){
     void act(()=>dispatch(action));
   },true);
   $('model-link').onclick=()=>{$('connection').click();};
-  $('tools').onclick=()=>{const nav=query('nav');nav.hidden=!nav.hidden;$('tools').setAttribute('aria-expanded',String(!nav.hidden));};
+  $('tools').onclick=()=>{const nav=query('nav');nav.hidden=!nav.hidden;$('brief-panel').hidden=nav.hidden;$('tools').setAttribute('aria-expanded',String(!nav.hidden));};
   $('home').onclick=()=>page('home');
   $('home').onpointerdown=e=>e.stopPropagation();
   document.getElementById('assistant-pause').onclick=()=>void act(()=>command('pause'));
@@ -451,6 +454,7 @@ export function installAssistant(hooks){
     for(const option of $('attachment').querySelectorAll('.home-only'))option.hidden=!home;
     root.toggleAttribute('data-home',home);$('timeline').hidden=!home;
     query('nav').hidden=home&&$('tools').getAttribute('aria-expanded')!=='true';
+    $('brief-panel').hidden=home&&query('nav').hidden;
     $('welcome-line').hidden=!!task||!!$('answers').childElementCount;
     if(home){
       $('codex').hidden=false;$('tasks').hidden=!task;

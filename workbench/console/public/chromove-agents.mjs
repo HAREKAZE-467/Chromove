@@ -35,7 +35,8 @@ export function installAgentSettings(tree,dialog){
   }
   function hint(a){
     const name=agentTitles[a.id];
-    if(session)return (a.id==='codex'?a.toolsReady?'对话工具已接入 · ':'仅文字会话；请从 ＋ 手动发起图像请求。':'')+'空闲 10 分钟后断开。';
+    if(session)return (a.id==='codex'?a.toolsReady?'对话工具已接入，点击左上角返回会话。':'仅文字会话；请从 ＋ 手动发起图像请求。':'')+'空闲 10 分钟后断开。';
+    if(a.state==='checked')return '检查通过。请点击「连接 '+name+'」，连接后返回会话选择模型。';
     if(a.login==='signed_out')return '请先在 '+name+' 客户端完成登录，再重新检查。';
     if(a.login==='key')return 'Codex 仅支持 ChatGPT 登录，没有使用密钥。';
     if(a.state==='external_tools')return '当前 Codex 仍加载外部 MCP。请使用不含外部工具的独立配置，未发送内容。';

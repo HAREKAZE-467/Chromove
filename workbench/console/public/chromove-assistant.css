@@ -214,7 +214,10 @@ figure img{width:100%;aspect-ratio:1;object-fit:contain;background:var(--raised)
 #attached-size{flex:1;overflow-wrap:anywhere}
 
 /* Transcript and empty canvas stay inside the assistant's own shadow tree. */
-:host([data-home]) :is(#brief-panel,#dialog-model,#image-fields,#dialog-connect),
+#model-features:empty,#dialog-actions:has(#dialog-input[hidden]) #model-features{display:none}
+#model-features{display:block;padding:0 5px 4px}
+#turn-status{color:var(--accent);font-size:var(--small);margin-right:6px}
+:host([data-home]) :is(#dialog-model,#image-fields,#dialog-connect),
 :host([data-home]) #dialog-status[data-disconnected],
 #events:not(:empty)+#welcome-line,
 :host([data-home]) .column:has(#answers:not(:empty),#review-text:not([hidden]),#images:not([hidden]),#tasks:not([hidden])) #welcome-line{display:none}

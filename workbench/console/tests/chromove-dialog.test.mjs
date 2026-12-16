@@ -51,6 +51,7 @@ test('early events buffered, final replaces deltas, token counts are per-turn, n
   f.d.event('thread/tokenUsage/updated',{turnId:'t1',tokenUsage:{last:{inputTokens:13,outputTokens:2,extra:'hidden'}}});
   f.finish('t1');
   const first=f.ask().rounds[0];
+  assert.ok(Number.isFinite(first.startedAt)&&first.elapsedMs>=0);
   assert.equal(first.reply,'final');
   assert.deepEqual(first.tokens,{input:13,output:2});
   first.reply='edited';

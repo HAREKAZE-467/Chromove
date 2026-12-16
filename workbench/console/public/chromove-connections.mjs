@@ -82,6 +82,9 @@ export function installConnections(tree,page,images){
       effort.value=row.effort||'';
       effort.onchange();
     }
+    $('model-features').textContent=current?.id==='codex'?
+      ['文字',row?.vision?'看图':'',current.imageGeneration?'生图':'生图待确认',current.imageGeneration&&row?.vision?'改图':'',
+        current.toolsReady?'对话工具':'图片请用 ＋'].filter(Boolean).join(' · '):'';
     $('agent-capabilities').textContent=current?.id==='codex'?
       current.models.length+' 个模型 · '+(row?.vision?'可附图':'仅文字')+' · '+(current.imageGeneration?'服务支持生图':'生图未确认'):'';
   };

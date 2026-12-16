@@ -48,7 +48,7 @@ export const template=`
         </svg>
         <h3>想怎么改这份贴图？</h3>
         <p class="connected-hint">说说你的想法，或粘贴参考图。<br>例如「保留人物，背景改成蓝白斜纹」。</p>
-        <p class="connect-hint">从上方「连接」选择本机智能体，<br>再描述想做的修改。</p>
+        <p class="connect-hint">点击上方「连接」，检查登录并连接 Codex。<br>返回会话选择模型，发送前可核对内容和用量。</p>
       </div>
     </section>
     <details id="brief-panel">
@@ -263,6 +263,7 @@ export const template=`
     <button id="image-reset" hidden>取消</button>
   </div>
   <div id="dialog-actions" hidden>
+    <small id="model-features"></small><span id="turn-status" hidden></span>
     <div id="dialog-input" hidden><input type="file" hidden id="choose-image" accept="image/png,image/jpeg,image/webp"><div id="attached" hidden><img id="thumb" alt="附件"><span id="attached-size"></span><button type="button" id="forget-image" aria-label="移除附件"><svg aria-hidden="true" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"><path d="m6 6 12 12M6 18 18 6"/></svg></button></div><small id="chat-context"></small><textarea id="question" rows="2" aria-keyshortcuts="Enter Shift+Enter" maxlength="2048" aria-label="给智能体的文字" placeholder="描述想做的修改，或粘贴参考图…" autocomplete="off" spellcheck="false"></textarea><input type="search" id="model-query" placeholder="搜索模型，回车选择" hidden><div class="compose-row">
       <select id="attachment" aria-label="添加图片与快捷工具" title="添加图片与快捷工具"><option value="">＋</option><option class="home-only" value="file">添加图片…</option><option class="home-only" value="layers">智能拆层…</option><option value="vision">分析图片</option><option value="edit">修改图片</option><option value="generate">生成图片</option></select>
       <button type="button" id="model-search" aria-label="搜索模型" title="搜索模型"><svg aria-hidden="true" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"><path d="M16 16l5 5M3 10a7 7 0 1 0 14 0 7 7 0 1 0-14 0"/></svg></button><select id="model-picker" aria-label="会话模型"></select><select id="effort-picker" aria-label="推理强度"></select>
