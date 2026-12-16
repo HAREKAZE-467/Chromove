@@ -2,7 +2,7 @@
 
 **Design liveries directly on 3D models.** Rotate the model to judge the composition, paint masks along its contours, and refine edges in the 2D texture view. Chromove started with War Thunder liveries and also supports surface design for vehicles, props, and other 3D assets.
 
-[Download the Windows x64 Alpha](https://github.com/HAREKAZE-467/Chromove/releases/tag/v0.1.2) · [Report an issue](https://github.com/HAREKAZE-467/Chromove/issues/new) · [Build instructions (Chinese)](docs/build.md) · [中文说明](README.md)
+[Download the Windows x64 Alpha](https://github.com/HAREKAZE-467/Chromove/releases/tag/v0.1.3) · [Report an issue](https://github.com/HAREKAZE-467/Chromove/issues/new) · [Build instructions (Chinese)](docs/build.md) · [中文说明](README.md)
 
 ![Chromove with the J-35 Nagato Shiromuku livery in a metallic finish](docs/images/Chromove-J35.png)
 
@@ -10,7 +10,7 @@
 
 Where should Nagato’s face sit so a change in the surface angle won’t distort it? Can you still read the lettering along the wing from an oblique view? With the model as your canvas, you can check both as you work.
 
-**0.1.2 public test**　OBJ import now skips degenerate faces so the rest of the mesh can load. [Changelog in Chinese](CHANGELOG.md)
+**0.1.3 public test**　Edit multiple texture sets, switch Codex models, import larger meshes and scan all visible UV faces for seam risks. [Changelog in Chinese](CHANGELOG.md)
 
 ## From Arachne to Chromove
 
@@ -39,14 +39,14 @@ Manual editing requires no AI account. You can connect your own provider or use 
 
 ## Try your first decal
 
-1. Under **Assets** on the [release page](https://github.com/HAREKAZE-467/Chromove/releases/tag/v0.1.2), download `Chromove-0.1.2-Windows-x64.zip` and `SHA256SUMS.txt`. Verify the SHA-256, extract the entire ZIP to a new directory, and open `Chromove.exe`.
+1. Under **Assets** on the [release page](https://github.com/HAREKAZE-467/Chromove/releases/tag/v0.1.3), download `Chromove-0.1.3-Windows-x64.zip` and `SHA256SUMS.txt`. Verify the SHA-256, extract the entire ZIP to a new directory, and open `Chromove.exe`.
 2. Open the sample project, switch to the dual view, and drag a transparent PNG onto the model.
 3. Drag inside the frame to move the decal, drag a corner to resize, or drag the round handle to rotate. Press `Ctrl + T` for Free Transform, `Enter` to confirm, or `Esc` to cancel.
 4. Rotate the model and check the edges in 2D. Save a project copy before exporting textures.
 
 > **Alpha notice**
 >
-> The v0.1.2 Windows x64 portable build is unsigned. Work on copies and inspect exports in a separate directory before replacing game files. Some UV seams need manual review. AI editing and layer separation are experimental. In-game and clean-system installation checks are still pending.
+> The v0.1.3 Windows x64 portable build is unsigned. Work on copies and inspect exports in a separate directory before replacing game files. Some UV seams need manual review. AI editing and layer separation are experimental. In-game and clean-system installation checks are still pending.
 
 ## Feedback and feature requests
 

@@ -27,4 +27,4 @@ npm run package:win
 
 输出默认位于 `workbench/console/release`。可设置 `ARACHNE_PACKAGE_OUTPUT_DIR` 选择新的空目录。未设置签名证书时生成未签名包。源代码保留部分上游文件名以维持工程兼容。
 
-发布版本以 Git 标签为准。本次公测标签为 `v0.1.2`，应用内版本为 `0.1.2`。
+发布版本以 Git 标签为准。本次公测标签为 `v0.1.3`，应用内版本为 `0.1.3`。
