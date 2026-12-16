@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-only
 // Model parameters never own the destination. Keep the complete target snapshot
 // in the renderer; only {target,reference} is disclosed after review.
-import {textureIntent,surfaceTarget,sameSurface} from './chromove-texture-intent.mjs';
+import {textureIntent,surfaceTarget,sameSurface,surfaceName,loadSurfaceTargets} from './chromove-texture-intent.mjs';
 import {previewFrame} from './chromove-candidate.mjs';
 const element=(tag,text,cls)=>{
   const e=document.createElement(tag);
@@ -106,13 +106,13 @@ export function installCandidates(hooks){
       };
       return b;
     }
-    function display(source,data){
+    function display(source,data,auto=false){
       if(!ui())return;
       if(preview)hooks.candidate(null);
       preview=null;
       const thumb=element('img');thumb.alt='贴图候选';thumb.src='data:image/png;base64,'+data;
       card.prepend(thumb);actions.replaceChildren();
-      const label=goal.bounds?'选区外接矩形':goal.decal?'贴花副本':'工程素材';
+      const label=goal.surface?surfaceName(goal.surface):goal.bounds?'选区外接矩形':goal.decal?'贴花副本':'工程素材';
       const aspectOK=!goal.decal||Math.abs(Math.log((source.width/source.height)/goal.aspect))<.015;
       const canCopy=!goal.decal||!goal.textureSet; // Native duplicate supports primary stack only.
       const status=source.width+' × '+source.height+' · '+label;
@@ -133,13 +133,20 @@ export function installCandidates(hooks){
         if(!currentTarget(hooks,goal))throw Error('工程或目标已变更，未回填。可将候选另存为素材。');
         if(hooks.blocked()||hooks.editing())throw Error('请先结束编辑或正在进行的任务');
       }
-      async function save(apply){
+      async function save(apply,scope){
+        if(scope==='model')await loadSurfaceTargets(hooks.read);
+        if(!ui()||writing||!retained.has(card))return;
         if(apply)validate();
         else if(hooks.editing()||hooks.blocked())throw Error('请先结束编辑或正在进行的任务');
         const d=hooks.read();
         if(d?.id!==goal.project)throw Error('工程已切换');
         const body={revision:d.revision,name:'AI 候选.png',data};
-        if(apply&&goal.bounds){
+        if(scope){
+          if(hooks.selection?.()||hooks.view?.()==='asset')throw Error('请先退出选区或素材编辑');
+          body.uvTarget=surfaceTarget(d,scope);
+          if(!body.uvTarget)throw Error('未找到可绘贴图，请重新核对模型');
+          body.name='AI 贴图.png';
+        }else if(apply&&goal.bounds){
           Object.assign(body,regionPlacement(source,goal.bounds));
           if(goal.textureSet)body.textureSet=goal.textureSet;
         }else if(apply&&goal.decal)body.decalTarget={id:goal.decal.id,image:goal.decal.image,copy:true};
@@ -153,6 +160,10 @@ export function installCandidates(hooks){
           if(scale<1){
             const small=canvas(Math.max(1,Math.round(source.width*scale)),Math.max(1,Math.round(source.height*scale)));
             small.getContext('2d').drawImage(source,0,0,small.width,small.height);thumb.src=small.toDataURL('image/png');
+          }
+          if(scope){
+            note.textContent='已应用到'+surfaceName(body.uvTarget)+' · 独立图层，可一步撤销';
+            return;
           }
           note.textContent=(apply?'已新增独立图层':'已存入工程素材')+' · '+result.asset.id.slice(0,8);
         }finally{writing=false;}
@@ -170,12 +181,19 @@ export function installCandidates(hooks){
       if((goal.bounds||goal.decal)&&aspectOK&&canCopy)button('应用为新图层',()=>save(true),true);
       if(!aspectOK)note.textContent='候选与原贴花比例不同，仅允许另存素材';
       if(!canCopy)note.textContent='非主材质的贴花暂不能自动复制，可先另存素材。';
-      button('存入素材库',()=>save(false),!goal.decal&&!goal.bounds);
+      if(!goal.bounds&&!goal.decal&&hooks.view?.()!=='asset'){
+        for(const scope of ['uv','model']){
+          const preferred=goal.surface?.scope===scope;
+          const b=button(scope==='uv'?'铺满当前贴图':'铺满所有贴图',()=>save(true,scope),preferred);
+          if(preferred&&auto&&goal.auto&&hooks.autonomous()&&hooks.visible())b.click();
+        }
+      }
+      button('存入素材库',()=>save(false),!goal.surface&&!goal.decal&&!goal.bounds);
       button('丢弃',()=>{release();card.replaceChildren(element('p','已丢弃候选，没有改动工程。'));});
     }
     if(proposal.kind==='pattern'){
       const c=pattern(proposal,goal.aspect);
-      display(c,enc(c));return;
+      display(c,enc(c),true);return;
     }
     function importLocal(){
       // The app-server may return an opaque fileId or a savedPath with no
@@ -209,11 +227,11 @@ export function installCandidates(hooks){
       if(proposal.operation!=='generate'&&!ref)throw Error('未指定参考图，请选择或粘贴图片。');
       note.textContent='正在准备图像请求…';
       const ready=await hooks.stage({...proposal,ref,goal,valid:()=>ui()&&currentTarget(hooks,goal),
-        async complete(result){
+        async complete(result,auto){
           if(!ui())return;
           if(result.text){note.textContent=result.text;actions.replaceChildren();return;}
           const im=element('img');im.src='data:image/png;base64,'+result.data;await im.decode();
-          const c=canvas(result.width,result.height);c.getContext('2d').drawImage(im,0,0);display(c,result.data);
+          const c=canvas(result.width,result.height);c.getContext('2d').drawImage(im,0,0);display(c,result.data,auto);
         },status:(text,code)=>{
           if(!ui())return;
           note.textContent=text;

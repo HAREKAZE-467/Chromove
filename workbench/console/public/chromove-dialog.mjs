@@ -1,3 +1,4 @@
+import {surfaceName} from './chromove-texture-intent.mjs';
 import {projectPrompt} from './chromove-brief.mjs';
 // SPDX-License-Identifier: GPL-3.0-only
 import {selection,connected} from './chromove-connections.mjs';
@@ -19,6 +20,7 @@ export function installDialog(tree,{adopt,settings,projectId,candidates,sent}){
   function connect(next,id){
     if(key===next)return;
     const interrupted=busy(snapshot?.rounds.at(-1))||pending;
+    if(key&&snapshot?.draft)input.value='';
     key=next;owner=id;++sequence;clearTimeout(timer);
     pending=false;snapshot=null;draftTarget=submitted=null;
     candidates?.clear();nodes.clear();history.replaceChildren();
@@ -40,6 +42,9 @@ export function installDialog(tree,{adopt,settings,projectId,candidates,sent}){
     $('usage-caption').textContent=ready?'允许本轮使用 '+(codex?'ChatGPT 账号':name+' 已配置服务的')+'额度，费用未知':'';
     if(draft?.context)$('service-note').textContent='随本轮发送：目标类型（'+targetNames[draft.context.target]+'）及有无参考图。不发送图层名、路径或像素。需要图像服务时再核对一次。';
     if(draft?.context&&!connected()?.toolsReady)$('service-note').textContent='本机客户端未开启会话工具，本轮仅返回文字。生图请从 ＋ 手动发起。';
+    if(draft&&draftTarget?.surface&&connected()?.toolsReady)
+      $('service-note').textContent+=' 本机目标为'+surfaceName(draftTarget.surface)+'。每张贴图使用同一幅图，'+
+        (draftTarget.auto?'自动新增可撤销图层。':'写入前由你确认。');
     $('review-text').hidden=!draft;
     $('outbound').textContent=draft?.text??'';
     $('chat-budget').textContent=draft?[draft.selection?.model,draft.selection?.effort].filter(Boolean).join(' · ')+'　'+draft.text.length+' 字符 · 无附件　'+usageLine(draft.budget):'';

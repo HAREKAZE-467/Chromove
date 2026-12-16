@@ -5,13 +5,13 @@ import {registeredTextureSlots,registerTextureSlots,projectDocument} from './mat
 // Ambiguous requests, exclusions and questions require an explicit choice.
 export function textureIntent(input){
   const s=input.normalize('NFKC').replace(/\s+/g,'').toLowerCase();
-  if(/不要|不用|不需要|别|禁止|暂不|先不|仅供|只存|只要素材|仅存|不动|不改|不铺|不贴|除外|除了|保留原|只生成|只做素材|[?？]|吗$|如何|怎么|能否|建议|分析|解释|示例|参考图|海报/.test(s))return null;
+  if(/不|别|禁止|仅|只|除外|除了|保留原|[?？]|吗$|如何|怎么|能否|建议|分析|解释|示例|参考图|海报/.test(s))return null;
   if(!/制作|设计|生成|画|做|铺|贴上|涂|覆盖|应用|换成|改成|填充|包裹|贴到/.test(s))return null;
   const here=/(当前|这张|选中的?)(贴图|纹理集|材质|uv)/.test(s);
   const all=/全(?:部的?)?(贴图|纹理集|材质|模型)|所有(的)?(贴图|材质|纹理集|面)|整个模型|整机|整车|六个?面|每个面|全部表面/.test(s);
-  if(/选区|贴花|局部|图层|正面|背面|顶面|底面|左侧|右侧|单面|一面|单独|其中|只给|仅给|侧面|部件|某个|部分|只在|仅在|顶部|底部/.test(s)||here&&all)return null;
+  if(/选区|贴花|局部|图层|正面|背面|顶面|底面|左侧|右侧|单面|一面|单独|其中|侧面|部件|某个|部分|顶部|底部/.test(s)||here&&all)return null;
   if(here)return 'uv';
-  if(all||/(给|为|把|在)(这个|当前的?|整个|我的|该)?(3d)?(立方体|正方体|模型|盒子).*(贴图|涂装|包装|纹理|图案|外观)/.test(s))return 'model';
+  if(all||/(给|为|把|在)(这个|当前的?|整个|我的|该)?(3d)?(立方体|正方体|模型|盒子)(做|制作|设计|生成|画|铺|涂|换成|包裹|应用|加上).*(贴图|涂装|包装|纹理|图案|外观)/.test(s))return 'model';
   return null;
 }
 

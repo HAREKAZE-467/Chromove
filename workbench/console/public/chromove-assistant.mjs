@@ -51,7 +51,9 @@ export function installAssistant(hooks){
   const {root,tree}=panel;
   panel.panel.innerHTML=template;
   const $=id=>tree.getElementById(id),query=s=>tree.querySelector(s);
-  const candidates=installCandidates({...hooks,
+  const autonomous=()=>!root.hidden&&tab==='home'&&mode==='autonomous'&&!$('confirm').checked&&
+    $('writes').checkValidity()&&Number($('writes').value)>0;
+  const candidates=installCandidates({...hooks,autonomous,
     busy:()=>images.phase!=='idle',blocked:()=>blocked(),visible:()=>tab==='home'&&!root.hidden,
     stage:q=>images.stage(q)});
   const dialog=installDialog(tree,{projectId:()=>project,candidates,
@@ -80,10 +82,9 @@ export function installAssistant(hooks){
     ask:text=>{page('codex');$('question').value=text;$('question').focus();}
   });
   const attach=attachmentInput(tree,notice);
-  const images=installImages(tree,{...hooks,blocked,target:()=>layer(),imported:id=>{syncTarget(tab==='home'?'':target,id);render();},
+  const images=installImages(tree,{...hooks,blocked,continueEdit:()=>page('images'),target:()=>layer(),imported:id=>{syncTarget(tab==='home'?'':target,id);render();},
     note:(title,text)=>log(title,text),
-    autonomous:()=>tab==='home'&&mode==='autonomous'&&!$('confirm').checked&&
-      $('writes').checkValidity()&&Number($('writes').value)>0,
+    autonomous,
     phase(next,kind){
       if(tab!=='home')return;
       $('image-actions').hidden=next==='idle';
@@ -278,6 +279,7 @@ export function installAssistant(hooks){
           if(input.value.trim()!==text||file!==attach.file)throw Error('输入已变化，请重新核对');
         }
         const goal=candidates.snap(file,text);
+        goal.auto=!!goal.surface&&autonomous()&&connected().toolsReady;
         if(!connected().toolsReady&&file)throw Error('当前版本未启用对话工具，请从 ＋ 选择「修改图片」或「分析图片」。');
         await dialog.preview(text,goal);return;
       }
@@ -490,7 +492,9 @@ export function installAssistant(hooks){
     query('form').hidden=!mini&&tab!=='chat';
     $('dialog-actions').hidden=mini||!['codex','home'].includes(tab);
     if(home)$('chat-context').textContent=selection?'已选范围 · 不自动附图':layer()?.name?'目标 · '+layer().name:asset?'参考 · '+doc()?.paint.assets[asset]?.name:'';
-    $('options').hidden=!!live;
+    $('options').hidden=!!live||!(tab==='chat'||home&&mode==='autonomous');
+    $('options').querySelector('summary').textContent=home?
+      '自主写入 · '+(autonomous()?'每轮可自动应用，外发仍需确认':'写入前停下确认'):'本次任务选项';
     if(!panel.pop())pinned=false;
     btn('pin').hidden=!panel.pop()||!window.arachneDesktop?.pinAssistant;
     btn('pin').setAttribute('aria-pressed',String(pinned));
@@ -579,6 +583,7 @@ export function installAssistant(hooks){
       save();render();
     };
   }
+  $('confirm').onchange=$('writes').onchange=render;
   $('target').onchange=()=>{target=$('target').value;render();};
   $('candidate').onchange=()=>{asset=$('candidate').value;$('asset').value=asset;render();};
   $('asset').onchange=()=>{asset=$('asset').value;render();};

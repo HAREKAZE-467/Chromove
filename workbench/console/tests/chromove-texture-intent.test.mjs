@@ -10,7 +10,7 @@ test('only affirmative whole-map briefs suggest a destination',()=>{
   for(const s of ['给这个立方体做一套复古星空主题的包装设计','给这个模型制作贴图','把六个面都铺成蓝白条纹','将花纹应用到所有贴图'])
     assert.equal(textureIntent(s),'model',s);
   assert.equal(textureIntent('把当前贴图换成复古星空'),'uv');
-  for(const s of ['怎么给整个模型做贴图？','给模型做贴图但不要覆盖全部贴图','给模型做一张正面贴图','只存素材','给模型做贴图，只在左侧','给选区做贴图','生成一张图片','让二维贴花右移 12.5%'])
+  for(const s of ['怎么给整个模型做贴图？','给模型做贴图但不要覆盖全部贴图','给模型做一张正面贴图','给模型的把手做贴图','给立方体做纹理但不覆盖所有贴图','只存素材','给模型做贴图，只在左侧','给选区做贴图','生成一张图片','让二维贴花右移 12.5%'])
     assert.equal(textureIntent(s),null,s);
 });
 test('local surface snapshot excludes names, assets and identifiers from agent context',()=>{

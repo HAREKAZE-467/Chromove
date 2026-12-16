@@ -96,15 +96,15 @@ export const template=`
       <label class="row">工程图片<select id="asset"></select></label>
       <div id="examples" class="buttons"></div>
       <div id="notes"></div>
-      <details id="options">
+    </section>
+    <details id="options">
         <summary>本次任务选项</summary>
         <label><input type="checkbox" id="verify" checked>调整前后检查贴花</label>
         <label><input type="checkbox" id="confirm" checked>写入前停下确认</label>
         <label class="row">写入上限<input id="writes" type="number" min="0" max="64" value="1"></label>
         <label class="row">设计偏好<select id="quality"><option value="balanced">均衡</option><option value="quality">质量优先</option><option value="speed">速度优先</option><option value="cost">成本优先</option></select></label>
         <p>本地指令作用于所选目标。图像和对话需要另行核对发送内容。</p>
-      </details>
-    </section>
+    </details>
     <section id="codex" hidden>
       <div class="eyebrow" id="dialog-model">本机智能体 · 文字会话</div>
       <div id="answers" role="log" aria-label="会话消息" aria-relevant="additions"></div>
@@ -149,6 +149,7 @@ export const template=`
         <p id="image-budget"></p>
         <label><input type="checkbox" id="image-accept">允许本次发送和用量，费用未知</label>
       </div>
+      <label class="row" id="image-destination-row" hidden>应用方式<select id="image-destination"></select></label>
       <div id="image-pair" hidden>
         <figure><img id="image-before" alt="输入素材"><figcaption id="image-before-label"></figcaption></figure>
         <figure><img id="image-after" alt="处理结果"><figcaption id="image-after-label"></figcaption></figure>

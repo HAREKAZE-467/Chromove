@@ -5270,7 +5270,11 @@ const assistant=installAssistant({
     },error);
     if(!saved||id!==doc?.id)throw Error(error.textContent||'写入未完成');
     if(group)return result;
-    if(body.decalTarget){
+    if(body.uvTarget){
+      imageShelf.reset();renderAssets();syncModelAssets();
+      const added=doc.paint.layers.findLast(l=>l.kind==='decal'&&l.image===result.asset.id&&l.space==='uv');
+      if(added){setSelection([added.id]);render(true);areaSystem?.materialSelectionChanged();}
+    }else if(body.decalTarget){
       const copy=body.decalTarget.copy&&doc.paint.layers.findLast(l=>l.kind==='decal'&&l.image===result.asset.id&&l.id!==target.id);
       setSelection([copy?.id||target.id]);render(true);areaSystem?.materialSelectionChanged();
     }else{imageShelf.reset();libraryUI.showImages();renderAssets();selectModelAsset(result.asset.id);syncModelAssets();}

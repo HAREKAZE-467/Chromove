@@ -1619,7 +1619,35 @@ export async function importBinaryPaint(id,request,stage,chunks){
 export function importPreparedPaint(doc,request,stage,asset){
   if(doc.workflowType!==PAINT)throw Error('请选择涂装工程');
   const png=stagedPaintAsset(doc,stage,asset,request.name);
+  if(request.uvTarget!==undefined)return importUVTexture(doc,request,png);
   return withSlotAssets(doc,request,(view,write)=>applyImportedPaint(doc,request,png,view,write));
+}
+// Reuse the native per-slot edits, including lazy GLB material seeding. Every
+// layer has its own id, but the PNG and all recipients share one undo entry.
+async function importUVTexture(doc,request,png){
+  const {revision,uvTarget}=fields(request,['revision','data','name','uvTarget']);
+  if(doc.revision!==revision)throw revisionError(doc);
+  const {scope,slots}=fields(uvTarget,['scope','slots']);
+  if(!['uv','model'].includes(scope)||!Array.isArray(slots)||!slots.length||slots.length>128||
+    (scope==='uv'&&slots.length!==1)||slots.some(s=>typeof s!=='string'||!s.trim())||new Set(slots).size!==slots.length)
+    throw Error('请选择当前贴图或整个模型，每次最多写入 128 张不同贴图');
+  const registered=await renderSceneObjects(doc);
+  const available=registered.textureSlots;
+  if(slots.some(s=>!Object.hasOwn(available,s))||scope==='model'&&slots.length!==Object.keys(available).length)
+    throw Error('可绘贴图已变化，请重新核对应用范围');
+  const {id:image,width:w,height:h}=png.entry;
+  const operations=slots.map(name=>({op:'textureSet',name,edit:{op:'add',kind:'decal',patch:{
+    name:png.label,image,space:'uv',x:.5,y:.5,scale:1,uvScale:[Math.max(1,h/w),Math.max(1,w/h)]
+  }}}));
+  const seeds=await prepareTextureSetMaps(doc,{revision,operations},registered);
+  try{
+    return writePaintAsset(doc,revision,png,'AI 贴图 · '+slots.length+' 张',next=>{
+      applyOperations(next,operations,registered,{textureSeeds:seeds});
+      installSlotSeeds(next,seeds);
+    });
+  }finally{
+    if(seeds)await fsp.rm(seeds.folder,{recursive:true,force:true});
+  }
 }
 // Use the same native duplicate operation for the temporary preview and one-step commit.
 export function copyCandidateLayer(doc,id,image){

@@ -1,3 +1,4 @@
+import {loadSurfaceTargets,surfaceTarget,surfaceName,sameSurface,textureIntent} from './chromove-texture-intent.mjs';
 import {projectPrompt} from './chromove-brief.mjs';
 import {creativeFetch,connected,selection as activeModel} from './chromove-connections.mjs';
 // SPDX-License-Identifier: GPL-3.0-only
@@ -19,7 +20,7 @@ export function installImages(tree,hooks){
   const owner=crypto.randomUUID();
   const kind=()=>$('kind').value,service=()=>profiles?.find(p=>p.id===$('service').value);
   const offline=()=>['upscale','cutout'].includes(kind());
-  let destination,followup,allowCopy=false,agentJob=null,elapsed;
+  let placement,delivery,deliveryLabel,destination,followup,allowCopy=false,agentJob=null,elapsed;
   let profiles,revision,phase='idle',controller,ticket,origin,reference,candidate,version=0,expiry;
   const lists=new Map(),models=new Map();
   const key=()=>kind()+'|'+$('service').value;
@@ -58,6 +59,8 @@ export function installImages(tree,hooks){
     $('send').hidden=phase!=='review';
     $('send').disabled=!$('accept').checked;
     $('import').hidden=phase!=='result'||!candidate;
+    $('destination-row').hidden=!delivery||!(phase==='result'||phase==='review');
+    $('import').textContent=placement?'确认应用':'加入工程素材';
     $('again').hidden=$('import').hidden||offline();
     $('reset').hidden=['idle','saving'].includes(phase);
     $('reset').textContent=waiting?'停止':phase==='review'?'取消并修改':'返回';
@@ -107,6 +110,7 @@ export function installImages(tree,hooks){
     agentJob?.status('已取消图像请求或本轮预览已过期。','review_cancelled');agentJob=null;
     controller?.abort();controller=null;
     if(ticket)void api('cancel',{ticket}).catch(()=>{});
+    placement=delivery=deliveryLabel=null;
     ticket=origin=reference=candidate=destination=followup=null;allowCopy=false;
     $('accept').checked=false;
     for(const n of ['recipient','description','manifest','analysis','budget'])$(n).textContent='';
@@ -168,6 +172,23 @@ export function installImages(tree,hooks){
     candidate=result;
     showRef(png(result.data),'结果 · '+result.width+' × '+result.height,true);
   }
+  function chooseDelivery(){
+    if(!delivery)return;
+    placement=delivery.get($('destination').value);
+    $('import').textContent=placement?'确认应用':'加入工程素材';
+    if(phase==='review'){
+      $('accept').checked=false;$('send').disabled=true;
+      $('manifest').textContent=deliveryLabel+(allowCopy?' · 返回后自动':' · 确认后')+
+        (placement?'新增图层到'+surfaceName(placement)+'，每张使用同一张图':'存为素材');
+    }
+  }
+  $('destination').onchange=chooseDelivery;
+  function checkPlacement(){
+    const d=hooks.read();
+    current();
+    if(d.textureSetName!==origin.textureSet||hooks.selection?.()||hooks.view?.()==='asset'||!sameSurface(d,placement))
+      throw Error('应用目标已变化，请保留候选或仅存为素材');
+  }
   async function perform(action){
     if(!({idle:['prepare','probe'],review:['send'],result:['save','again']}[phase]??[]).includes(action))return;
     const seq=++version;
@@ -182,8 +203,17 @@ export function installImages(tree,hooks){
         lists.set(s.id,result.models);settings();message('已列出 '+result.models.length+' 个模型，点击模型名输入框选择。');return;
       }
       if(action==='save'||action==='again'){
-        if(hooks.editing())throw Error('请先结束当前编辑');
+        if(hooks.editing()||hooks.blocked())throw Error('请先结束当前编辑或任务');
         if(hooks.read()?.id!==origin.project)throw Error('工程已切换');
+        if(action==='save'&&placement){
+          checkPlacement();
+          state('saving');message('正在写入贴图…');
+          const saved=await hooks.write(origin.project,{revision:origin.revision,name:'AI 贴图.png',data:candidate.data,uvTarget:placement},false);
+          if(seq!==version)return;
+          const note='已应用到'+surfaceName(placement)+'，可一步撤销。';
+          reset();sync(saved.asset.id);hooks.imported(saved.asset.id);
+          hooks.note?.('贴图应用',note);message(note);return;
+        }
         state('saving');message('正在加入工程素材…');
         const ok=await hooks.save(candidate.data,labels[kind()]+'.png',origin.project);
         if(seq!==version)return;
@@ -191,6 +221,7 @@ export function installImages(tree,hooks){
         const saved=hooks.asset();
         reset();sync(saved);hooks.imported(saved);
         if(action==='again'&&saved&&$('source').value===saved){
+          hooks.continueEdit?.();
           $('kind').value='edit';$('prompt').value='';settings();$('prompt').focus();
           message('已保留上一版，请输入修改意见，核对后再发送。');
         }else message('已加入工程素材，原图层保持不变。');
@@ -201,11 +232,22 @@ export function installImages(tree,hooks){
         if(!['chat','generate'].includes(op)&&!asset&&!agentJob?.ref)throw Error('请先选择工程图片');
         if(!offline()&&(!$('model').value.trim()||!$('prompt').value.trim()))throw Error('请填写模型和要求');
         if(op==='cutout'&&(!$('tolerance').value||!$('tolerance').checkValidity()))throw Error('容差范围是 0 至 100');
-        origin={project:doc.id,revision:doc.revision};
+        origin={project:doc.id,revision:doc.revision,textureSet:doc.textureSetName};
         const layer=hooks.target?.();
         destination=!agentJob&&op==='edit'&&layer?.image===asset?
           {...origin,textureSet:doc.textureSetName,target:{id:layer.id,image:layer.image,name:layer.name}}:null;
         state('working');message('正在本机准备预览…');
+        if(!agentJob&&['generate','edit'].includes(op)&&!destination&&!hooks.selection?.()&&hooks.view?.()!=='asset'){
+          const intent=textureIntent($('prompt').value);
+          try{await loadSurfaceTargets(hooks.read);}catch(e){if(intent==='model')throw e;}
+          if(seq!==version)return;
+          current();
+          const model=surfaceTarget(doc,'model');
+          delivery=new Map([['asset',null],['uv',surfaceTarget(doc,'uv')],...(model?[['model',model]]:[])]);
+          $('destination').replaceChildren(...Array.from(delivery,([key,value])=>new Option(value?surfaceName(value):'仅存为素材',key)));
+          if(intent&&!delivery.has(intent))throw Error('可绘范围未就绪，请核对模型');
+          $('destination').value=intent||'asset';
+        }
         if(!['chat','generate'].includes(op)){
           const supplied=agentJob?.ref;
           const temporary=supplied instanceof Blob?URL.createObjectURL(supplied):null;
@@ -223,7 +265,7 @@ export function installImages(tree,hooks){
         const prompt=await projectPrompt(origin.project,$('prompt').value);
         if(seq!==version)return;
         current();
-        const result=await api('preview',{...origin,kind:op,provider:service().id,model:$('model').value.trim(),
+        const result=await api('preview',{project:origin.project,revision:origin.revision,kind:op,provider:service().id,model:$('model').value.trim(),
           prompt,...(reference?{...(agentJob?.ref&&typeof agentJob.ref!=='string'?{studioSource:'region'}:{asset}),data:reference.data}:{})},signal);
         if(seq!==version){void api('cancel',{ticket:result.ticket}).catch(()=>{});return;}
         ticket=result.ticket;current();
@@ -231,17 +273,23 @@ export function installImages(tree,hooks){
         $('description').textContent=result.prompt;
         $('budget').textContent=result.prompt.length+' 字符 · '+usageLine(result.budget);
         $('manifest').textContent=labels[op]+(reference?' · 1 张 PNG · '+Math.ceil(result.reference.bytes/1024)+' KiB':' · 无附件');
-        allowCopy=!agentJob&&!!hooks.autonomous?.()&&['edit','generate'].includes(op);
-        if(allowCopy)$('manifest').textContent+=destination?' · 返回后应用到 '+destination.target.name+' 的副本，比例不符只入库':' · 返回后自动加入工程素材';
+        allowCopy=!!hooks.autonomous?.()&&['edit','generate'].includes(op)&&(!agentJob||agentJob.goal.auto);
+        if(delivery){
+          deliveryLabel=$('manifest').textContent;
+          placement=delivery.get($('destination').value);
+        }else if(agentJob?.goal.surface&&op!=='vision'){
+          $('manifest').textContent+=(allowCopy?' · 自动新增图层到':' · 待确认应用到')+surfaceName(agentJob.goal.surface)+'，每张使用同一张图';
+        }else if(allowCopy)$('manifest').textContent+=destination?' · 返回后应用到 '+destination.target.name+' 的副本，比例不符只入库':' · 返回后自动加入工程素材';
         else if(destination)$('manifest').textContent+=' · 预览到 '+destination.target.name;
         if(reference)showRef(png(reference.data),'发送副本 · '+reference.width+' × '+reference.height);
         $('accept').checked=false;
         agentJob?.status('请核对下方内容，确认后才会发给图像服务。');
-        state('review');message('只授权本次请求。60 秒后预览失效。');
+        state('review');chooseDelivery();message('只授权本次请求。60 秒后预览失效。');
         expiry=setTimeout(()=>{if(version===seq){reset();message('预览已过期，请重新核对。');}},60000);
         return;
       }
       if(agentJob&&!agentJob.valid())throw Error('工程或目标已变化，未发送。');
+      if(placement)checkPlacement();
       current();clearTimeout(expiry);
       state('sending');message('等待服务返回…');
       const result=await api('send',{ticket,acceptUsage:$('accept').checked},signal);
@@ -249,7 +297,7 @@ export function installImages(tree,hooks){
       ticket=null;
       if(agentJob){
         const job=agentJob;
-        await job.complete(result);
+        await job.complete(result,allowCopy);
         if(seq===version){agentJob=null;reset();}
         return;
       }
@@ -275,8 +323,9 @@ export function installImages(tree,hooks){
       }
       state('result');
       if(candidate&&allowCopy&&hooks.autonomous?.()&&!hooks.editing()&&!hooks.blocked()){
-        current();
-        const goal=destination,apply=goal&&hooks.target()?.id===goal.target.id&&
+        if(placement)return perform('save');
+        try{current();}catch(e){message(e.message+'。候选已保留，可另存为素材。');return;}
+        const goal=destination,apply=goal&&!goal.textureSet&&hooks.layer()===goal.target.id&&hooks.target()?.id===goal.target.id&&
           result.width*reference.height===result.height*reference.width;
         const body={revision:origin.revision,data:result.data,name:labels[kind()]+' · 候选.png',
           ...(apply?{decalTarget:{id:goal.target.id,image:goal.target.image,copy:true}}:{})};
@@ -306,7 +355,7 @@ export function installImages(tree,hooks){
         const items=answers.querySelectorAll('.visual-activity');if(items.length>8)items[0].remove();
       }
       message((result.text?'已收到分析。':'候选图尚未加入工程。')+(result.tokens?'输入 '+result.tokens.input+' · 输出 '+result.tokens.output+' tokens':'服务未返回用量。'));
-      if(destination&&candidate){
+      if(destination&&candidate&&!destination.textureSet){
         const goal=destination;
         if(result.width*reference.height!==result.height*reference.width){
           message('候选比例与原图不一致，已保留图片，可加入工程素材。');
