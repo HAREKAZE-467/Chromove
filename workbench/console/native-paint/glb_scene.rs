@@ -257,16 +257,14 @@ impl ScenePlan {
                     let indices = optional_index(accessors, primitive.indices)?;
                     let indexed = if indices == ABSENT { positions } else { &accessors[indices as usize] };
                     let count = indexed.count;
-                    if count == 0 || count > 3_000_000 {
+                    if count == 0 || count > u32::MAX as u64 {
                         return Err("GLB 顶点数据越界");
                     }
                     if count % 3 != 0 {
                         return Err("GLB 三角形索引无效");
                     }
-                    plan.triangle_count += count as usize / 3;
-                    if plan.triangle_count > 1_000_000 {
-                        return Err("GLB 场景最多支持 100 万个三角形");
-                    }
+                    plan.triangle_count = plan.triangle_count.checked_add(count as usize / 3)
+                        .ok_or("GLB 场景展开时三角面计数溢出")?;
                     let material = match primitive.material {
                         Some(Some(key)) if key < material_count + usize::from(fallback != ABSENT) => key as isize,
                         Some(Some(_)) => return Err(REFERENCE),

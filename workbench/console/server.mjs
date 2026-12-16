@@ -223,7 +223,7 @@ let importingFiles=false;
 const maxModel=modelUploadLimit();
 const modelImportRoutes={'/api/projects/model-import':'glb','/api/projects/gltf-import':'gltf','/api/projects/obj-import':'obj'};
 async function withFileImport(req,limit,message,receive,parent=DATA){
-  if(Number(req.headers['content-length'])>limit)throw Object.assign(Error(message),{status:413});
+  if(Number(req.headers['content-length'])>limit)throw Object.assign(Error(message+'（请求 '+req.headers['content-length']+' 字节，上限 '+limit+' 字节）'),{status:413});
   if(importingFiles)throw Object.assign(Error('已有模型或贴图正在导入'),{status:429});
   importingFiles=true;
   let scratch;
@@ -235,7 +235,7 @@ async function withFileImport(req,limit,message,receive,parent=DATA){
     finally{importingFiles=false;}
   }
 }
-function receiveGlb(req,register,{maxBytes=maxModel,sizeError='GLB 不能超过 128 MiB'}={}){
+function receiveGlb(req,register,{maxBytes=maxModel,sizeError='GLB 输入超出 32 位格式长度'}={}){
   return withFileImport(req,maxBytes,sizeError,async(scratch,parts)=>{
     const input=path.join(scratch,'incoming.glb');
     await stageRawUpload(parts,input,maxBytes,sizeError);

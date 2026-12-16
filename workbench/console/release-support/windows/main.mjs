@@ -330,12 +330,14 @@ async function start(){
         {name:'模型与压缩包',extensions:format?['obj','zip']:['obj','glb','gltf','svg','zip']},
         {name:'配套文件',extensions:['mtl','bin','png','jpg','jpeg','webp']}]});
     if(result.canceled||!trustedClipboard(event))return null;
-    const files=result.filePaths,limit=128*1024*1024;
+    // IPC temporarily holds both File and ArrayBuffer copies.
+    const files=result.filePaths,limit=Math.min(0xffffffff,Math.floor((process.availableMemory?.()||Infinity)/2));
     if(files.length>25)throw Error('请选择一个模型和不超过 24 个附件');
     let remaining=limit;
     async function local(file){
       const stat=await fs.promises.lstat(file);
-      if(!stat.isFile()||stat.size>remaining)throw Error('模型包超过 128 MiB 或文件类型不支持');
+      if(!stat.isFile())throw Error('模型读取需要普通文件');
+      if(stat.size>remaining)throw Error('桌面文件读取合计 '+(limit-remaining+stat.size)+' 字节，可用传输预算 '+limit+' 字节');
       remaining-=stat.size;
       return new File([await fs.promises.readFile(file)],path.basename(file));
     }

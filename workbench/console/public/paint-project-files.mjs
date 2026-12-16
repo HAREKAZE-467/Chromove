@@ -3,13 +3,13 @@ import {setupImportCheck,inspect} from './chromove-model-review.mjs';
 import {syncSelectMenu} from './paint-select.mjs';
 import {projectTemplates} from './project-templates.mjs';
 import {fillWorkingSpaces} from './image-color-spaces.mjs';
-import {inspectGltf,inspectObj} from './uv-selection-geometry.mjs';
+import {inspectGltf,inspectObj,modelUploadLimit} from './uv-selection-geometry.mjs';
 import {createModelFileBrowser} from './model-file-browser.mjs';
 
 const MiB=1024*1024;
 
 async function checkGlb(file){
-  if(file.size>128*MiB)throw Error('GLB 不能超过 128 MiB');
+  if(file.size>modelUploadLimit())throw Error('GLB 文件读取：'+file.size+' 字节，格式上限 '+modelUploadLimit()+' 字节');
   if(file.size<20)throw Error('请选择有效的 GLB 2.0 模型');
   const header=new DataView(await file.slice(0,20).arrayBuffer()),jsonEnd=20+header.getUint32(12,true);
   if(header.getUint32(0,true)!==0x46546c67||header.getUint32(4,true)!==2||header.getUint32(8,true)!==file.size||
@@ -51,7 +51,7 @@ async function checkModel(files,selectedFormat){
     let entries,invalid;
     try{entries=await checkGlb(file);}
     catch(error){
-      if(file.size>128*MiB||file.size<20)throw error;
+      if(file.size>modelUploadLimit()||file.size<20)throw error;
       // Keep the repair action reachable if the native picker rejects missing UVs.
       const report=await inspect(file).catch(()=>null);
       if(!report?.issues.length)throw error;
@@ -70,7 +70,7 @@ async function checkModel(files,selectedFormat){
   if(new Set(attachments.map(item=>fileNameKey(item.name))).size!==attachments.length)
     throw Error('配套文件不能重名');
   const size=files.reduce((bytes,item)=>bytes+item.size,0);
-  if(size>128*MiB)throw Error(label+' 和配套文件合计不能超过 128 MiB');
+  if(size>modelUploadLimit())throw Error(label+' 输入合计 '+size+' 字节，传输上限 '+modelUploadLimit()+' 字节');
   if(format==='obj'){
     const model={file,format,attachments,size};
     try{return {...model,entries:await inspectObj(file)};}

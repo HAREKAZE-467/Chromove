@@ -6,7 +6,7 @@ const basename=s=>s.split('/').at(-1);
 const folder=s=>s.slice(0,s.lastIndexOf('/')+1);
 const model=/\.(obj|glb|gltf)$/i;
 const supported=/\.(obj|glb|gltf|mtl|bin|png|jpe?g|webp)$/i;
-const limit=128*1024*1024;
+const limit=0xffffffff; // GLB length and single transfer boundary
 export function fileEntries(files){
   return Array.from(files,file=>({name:slash(file.webkitRelativePath||file.name),size:file.size,get:()=>file}));
 }
@@ -21,19 +21,28 @@ export async function folderEntries(dir,root='',entries=[]){
 }
 export async function archiveEntries(file,indexOnly=false){
   const {unzipSync}=await import('three/addons/libs/fflate.module.js');
-  if(file.size>limit)throw Error('模型压缩包不能超过 128 MiB');
+  if(file.size>limit)throw Error('ZIP 读取 '+file.size+' 字节，传输上限 '+limit+' 字节');
   const data=new Uint8Array(await file.arrayBuffer()),seen=new Set();
-  let total=0;
-  const entries=[],files=unzipSync(data,{filter:entry=>{
+  const entries=[];
+  unzipSync(data,{filter:entry=>{
     const name=slash(entry.name);
     if(/(^|\/)(manifest\.json|project\.json|[^/]+\.arcd)$/i.test(name))entries.project=true;
     if(!supported.test(name)||name.startsWith('__MACOSX/'))return false;
     if(/^\/|^[A-Za-z]:/.test(name)||name.split('/').some(p=>!p||p==='..'||p==='.')||name.includes('\0'))throw Error('压缩包内含无效路径');
     if(seen.has(key(name)))throw Error('压缩包内有重复文件 '+name);
     seen.add(key(name));
-    if((total+=entry.originalSize)>limit||seen.size>4096)throw Error('模型包解压后超过 128 MiB 或 4096 个文件');
-    entries.push({name,size:entry.originalSize,get:()=>new File([files[entry.name]],basename(name))});
-    return !indexOnly;
+    if(seen.size>4096)throw Error('ZIP 索引 '+seen.size+' 个文件，上限 4096');
+    // Index first. Do not inflate unrelated models or images in the archive.
+    entries.push({name,size:entry.originalSize,get:()=>{
+      if(indexOnly)throw Error('请重新打开压缩包读取文件');
+      const available=globalThis.performance?.memory;
+      const budget=available?Math.min(limit,Math.floor((available.jsHeapSizeLimit-available.usedJSHeapSize)/2)):limit;
+      if(entry.originalSize>budget)throw Error('ZIP 解压 '+name+' 需要 '+entry.originalSize+' 字节，可用预算 '+budget+' 字节');
+      const unpacked=unzipSync(data,{filter:item=>item.name===entry.name})[entry.name];
+      if(unpacked?.length!==entry.originalSize)throw Error('ZIP 长度不一致 '+name);
+      return new File([unpacked],basename(name));
+    }});
+    return false;
   }});
   return entries;
 }
@@ -59,9 +68,10 @@ export async function collectModel(entries,name,choose){
       if(chosen.get(id).entry!==e)throw Error('引用了两个同名文件，请改名后重试 '+basename(e.name));
       return null;
     }
-    if(chosen.size>=25||total+(e.size||0)>limit)throw Error('请将模型和配套文件限制在 128 MiB、24 个附件内');
+    if(chosen.size>=25)throw Error('请将模型配套文件限制在 24 个附件内');
+    if(total+(e.size||0)>limit)throw Error('模型读取合计 '+(total+e.size)+' 字节，传输上限 '+limit+' 字节');
     const file=await e.get();
-    if((total+=file.size)>limit)throw Error('模型和配套文件合计超过 128 MiB');
+    if((total+=file.size)>limit)throw Error('模型读取合计 '+total+' 字节，传输上限 '+limit+' 字节');
     chosen.set(id,{entry:e,file});
     return file;
   }

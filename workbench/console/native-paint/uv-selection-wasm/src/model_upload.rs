@@ -12,6 +12,7 @@ const MAX_ATTACHMENTS: usize = 24;
 const MAX_MATERIAL_IMAGES: usize = 16;
 const MAX_MATERIAL_IMAGE_BYTES: u64 = 96 * 1024 * 1024;
 const MULTIPART_OVERHEAD: usize = 64 * 1024;
+const MATERIAL_BYTES: usize = 128 * 1024 * 1024;
 const MATERIAL_SIZE_ERROR: &str = "整批材质贴图不能超过 128 MiB";
 
 #[derive(Clone, Copy, Deserialize, PartialEq)]
@@ -41,9 +42,9 @@ impl Format {
 
     fn size_error(self) -> String {
         if self == Self::Glb {
-            "GLB 不能超过 128 MiB".into()
+            "GLB 文件超过 32 位格式长度".into()
         } else {
-            format!("{} 和配套文件合计不能超过 128 MiB", self.label())
+            format!("{} 和配套文件超出 32 位模型传输范围", self.label())
         }
     }
 }
@@ -180,7 +181,7 @@ fn options(
     let multipart = format != Format::Glb;
     json!({
         "name":name, "material":material, "upAxis":up_axis, "preserveTextures":textures == "preserve",
-        "maxBytes":MAX_MODEL_BYTES + if multipart { MULTIPART_OVERHEAD } else { 0 },
+        "maxBytes":MAX_MODEL_BYTES as u64 + if multipart { MULTIPART_OVERHEAD as u64 } else { 0 },
         "sizeError":format.size_error(), "attachmentLimit":MAX_ATTACHMENTS,
         "formatError":format!("{} 上传数据不完整，请重新选择文件",format.label())
     })
@@ -224,7 +225,7 @@ fn files(format: Format, models: &[Option<Upload>], attachments: &[Option<Upload
         .clone()
         .fold(model.bytes, |total, file| total.saturating_add(file.bytes));
     if size > MAX_MODEL_BYTES as u64 {
-        return error(format.size_error(), 413);
+        return error(format!("上传检查：{}，实际 {size} 字节，上限 {MAX_MODEL_BYTES} 字节", format.label()), 413);
     }
     let mut names = HashSet::new();
     for (index, file) in attachments.enumerate() {
@@ -244,7 +245,7 @@ fn material_options(content_type: Option<&str>, revision: Option<&str>) -> Value
         return error("工程修订无效", 400);
     };
     json!({
-        "revision":revision, "maxBytes":MAX_MODEL_BYTES + MULTIPART_OVERHEAD,
+        "revision":revision, "maxBytes":MATERIAL_BYTES + MULTIPART_OVERHEAD,
         "sizeError":MATERIAL_SIZE_ERROR,
         "formatError":"贴图上传数据不完整，请重新选择文件",
         "fileLimit":MAX_MATERIAL_IMAGES,
@@ -274,7 +275,7 @@ fn material_files(images: &[Option<Upload>]) -> Value {
         || files
             .clone()
             .fold(0_u64, |bytes, image| bytes.saturating_add(image.bytes))
-            > MAX_MODEL_BYTES as u64
+            > MATERIAL_BYTES as u64
     {
         return error(
             format!("单张源贴图不能超过 96 MiB，{MATERIAL_SIZE_ERROR}"),

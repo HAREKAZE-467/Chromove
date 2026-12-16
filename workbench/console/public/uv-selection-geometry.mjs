@@ -1800,7 +1800,7 @@ export function validatePaintStroke(stroke,mask,image=false){
 
 export function modelUploadLimit(){
   requireKernel();
-  return kernel.model_upload_limit();
+  return kernel.model_upload_limit() >>> 0;
 }
 export const planFileUpload=request=>projectJSON('plan_file_upload',request);
 export const inspectGltf=(bytes,attachmentNames)=>projectJSON('inspect_gltf',attachmentNames,bytes);

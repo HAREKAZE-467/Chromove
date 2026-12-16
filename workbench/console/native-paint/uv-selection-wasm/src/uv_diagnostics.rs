@@ -121,9 +121,7 @@ fn inspect(parts: Vec<Input>) -> Result<Value, &'static str> {
         {
             return Err("UV 三角面索引无效");
         }
-        if part.indices.len() / 3 + ratio.len() > 1_000_000 {
-            return Err("一次最多检查一百万个三角面");
-        }
+        ratio.try_reserve(part.indices.len() / 3).map_err(|_| "UV 检查时可用内存不足")?;
         for tri in part.indices.chunks_exact(3) {
             let index = ratio.len();
             let mut uv = [0, 1, 2].map(|i| part.uv[tri[i]]);

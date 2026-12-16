@@ -137,7 +137,7 @@ impl Obj {
             libraries: Vec::new(), materials: IndexMap::from([(DEFAULT_MATERIAL.into(), ())]),
         };
         let mut smoothing_names = IndexMap::<String, ()>::new();
-        let (mut explicit_object, mut smoothing, mut material, mut count) = (false, None, 0, 0);
+        let (mut explicit_object, mut smoothing, mut material, mut count) = (false, None, 0, 0usize);
         let mut skipped = 0usize;
         statements(file, |kind, text| {
             match kind {
@@ -189,14 +189,13 @@ impl Obj {
                         skipped += 1;
                         return Ok(());
                     };
-                    count += triangles.len();
-                    if count > 1_000_000 { return Err("最多支持 100 万个三角形".into()); }
+                    count = count.checked_add(triangles.len()).ok_or("OBJ 三角化计数溢出")?;
                     model.objects.last_mut().unwrap().faces.push(Face { corners, triangles, normal, material, smoothing });
                 }
                 _ => {}
             }
-            if model.points.len().max(model.uv.len()).max(model.normals.len()) > 3_000_000 || model.objects.len() > 10_000 {
-                return Err("OBJ 的顶点、UV、法线或物体数量过多".into());
+            if model.objects.len() > 10_000 {
+                return Err("OBJ 解析时物体数量超出 10000".into());
             }
             Ok(())
         })?;
@@ -227,7 +226,9 @@ impl GlbBuilder {
         let mut view = json!({"buffer":0, "byteOffset":self.binary.len(), "byteLength":bytes.len()});
         if let Some(target) = target { view["target"] = json!(target); }
         let length = self.binary.len().checked_add(bytes.len().next_multiple_of(4))
-            .filter(|n| *n <= MAX_MODEL_BYTES).ok_or("转换后的模型超过 128 MiB")?;
+            .filter(|n| *n <= MAX_MODEL_BYTES).ok_or("OBJ 转 GLB 超过格式的 32 位长度范围")?;
+        self.binary.try_reserve(length - self.binary.len())
+            .map_err(|_| format!("OBJ 网格展开无法分配 {length} 字节"))?;
         self.binary.extend_from_slice(bytes);
         self.binary.resize(length, 0);
         self.views.push(view);
@@ -286,7 +287,7 @@ impl GlbBuilder {
         }
         let metadata = serde_json::to_vec(&scene)?;
         if metadata.len().next_multiple_of(4) + self.binary.len() + 28 > MAX_MODEL_BYTES {
-            return Err("转换后的模型超过 128 MiB".into());
+            return Err("OBJ 转 GLB 超过格式的 32 位长度范围".into());
         }
         write_glb(path, &metadata, &self.binary)?;
         Ok(())

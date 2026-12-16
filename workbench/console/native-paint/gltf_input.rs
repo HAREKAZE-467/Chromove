@@ -6,7 +6,8 @@ use std::collections::HashMap;
 use std::collections::HashSet;
 use unicode_normalization::UnicodeNormalization;
 
-pub(crate) const MAX_MODEL_BYTES: usize = 128 * 1024 * 1024;
+// GLB has one unsigned 32-bit length field, including its header and padding.
+pub(crate) const MAX_MODEL_BYTES: usize = u32::MAX as usize;
 
 pub(crate) fn parse(data: &[u8], glb: bool) -> Result<Value, String> {
     let clean = data.strip_prefix(b"\xef\xbb\xbf").unwrap_or(data);

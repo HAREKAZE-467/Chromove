@@ -43,7 +43,6 @@ fn plan(request: Request) -> Result<Value, &'static str> {
     let mut changes = Vec::new();
     let mut modified = false;
     let name = request.name.as_deref().unwrap_or("");
-    let mut total = 0;
     if request.parts.is_empty() {
         return Err("请选择物体、材质槽或面");
     }
@@ -80,7 +79,6 @@ fn plan(request: Request) -> Result<Value, &'static str> {
     };
     for part in request.parts {
         if part.count == 0
-            || part.count > 1_000_000
             || part
                 .material
                 .is_some_and(|id| id >= request.materials.len())
@@ -103,9 +101,7 @@ fn plan(request: Request) -> Result<Value, &'static str> {
         }
         let mut item = json!({"to":to});
         if let Some(selected) = part.selected {
-            total += part.count;
             if selected.is_empty()
-                || total > 1_000_000
                 || selected.iter().any(|&i| i >= part.count)
                 || part.groups.as_ref().is_some_and(|g| g.len() != part.count)
             {
@@ -113,11 +109,19 @@ fn plan(request: Request) -> Result<Value, &'static str> {
             }
             let group = |i: usize| part.groups.as_ref().map_or(i, |g| g[i]);
             let ids: HashSet<_> = selected.into_iter().map(group).collect();
-            let picked: Vec<_> = (0..part.count)
-                .filter(|&i| ids.contains(&group(i)))
-                .collect();
-            if picked.len() != part.count {
-                item["picked"] = json!(picked);
+            if part.groups.is_none() {
+                if ids.len() != part.count {
+                    let mut picked: Vec<_> = ids.into_iter().collect();
+                    picked.sort_unstable();
+                    item["picked"] = json!(picked);
+                }
+            } else {
+                let picked: Vec<_> = (0..part.count)
+                    .filter(|&i| ids.contains(&group(i)))
+                    .collect();
+                if picked.len() != part.count {
+                    item["picked"] = json!(picked);
+                }
             }
         }
         modified |= part.material != Some(to);
