@@ -5,6 +5,7 @@ let catalogue;
 const modelKey=doc=>JSON.stringify([doc.id,doc.source.reviewSource,doc.source.files?.[doc.source.reviewSource]]);
 export function registerTextureSlots(doc,slots){
   catalogue={key:modelKey(doc),slots};
+  if(typeof window!=='undefined')window.dispatchEvent(new Event('chromove-texture-slots'));
 }
 export function registeredTextureSlots(doc){
   return catalogue?.key===modelKey(doc)?catalogue.slots:null;

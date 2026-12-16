@@ -66,6 +66,7 @@ enum Coordinates {
 pub(super) struct BrushScratch {
     slots: Vec<u32>,
     candidates: Vec<usize>,
+    shared_uv: Option<SharedUv>,
 }
 
 impl BrushIndex {
@@ -167,11 +168,12 @@ impl BrushIndex {
         let BrushSurface {
             positions,
             owners,
+            shared,
             mesh,
             allowed,
         } = surface;
         scratch.slots.resize(allowed.len(), 0);
-        let BrushScratch { slots, candidates } = scratch;
+        let BrushScratch { slots, candidates, shared_uv } = scratch;
         let mut ids = Vec::new();
         let mut weights = Vec::<f32>::new();
         let mut record = |id: i32, weight: f32| {
@@ -261,6 +263,16 @@ impl BrushIndex {
             }
             _ => unreachable!("brush index uses the registered position format"),
         }
+        if let Some((atlas, step)) = shared {
+            if shared_uv.is_none() {
+                *shared_uv = Some(SharedUv::load(mesh)?);
+            }
+            let mut hits = Vec::new();
+            self.hits(stroke, mesh, candidates, |hit| hits.push(hit));
+            if let Some(uv) = shared_uv {
+                uv.sample(mesh, atlas, step, &mut hits, radius, softness as f32, &mut record);
+            }
+        }
         for &id in &ids {
             slots[id as usize] = 0;
         }
@@ -270,8 +282,94 @@ impl BrushIndex {
 
 pub(super) struct BrushSurface<'a> {
     pub(super) positions: &'a Positions,
+    pub(super) shared: Option<(&'a crate::material_atlas::MaterialAtlas, usize)>,
     pub(super) owners: &'a FaceIndices,
     pub(super) mesh: &'a MaterialMesh,
     // Historically bound strokes may only write to currently writable UVs.
     pub(super) allowed: &'a [u8],
+}
+
+// Keep all receivers of a shared texel. The first owner alone cannot represent
+// mirrored geometry. Rasterize only faces near this stroke, using the same
+// texel centers as registration and the same max coverage as regular ink.
+struct SharedUv {
+    faces: Vec<[[f32; 2]; 3]>,
+    target: Option<Vec<u8>>,
+}
+
+impl SharedUv {
+    fn load(mesh: &MaterialMesh) -> Result<Self> {
+        use crate::registration_cache::CacheReader;
+        let mut file = CacheReader::open(&mesh.bundle.join("surfaces.npz"))?;
+        let count = mesh.valid.len();
+        let mut target: Option<Vec<u8>> = if file.has_array("paint_target") {
+            Some(file.array("paint_target", &[Some(count)], 1)?)
+        } else { None };
+        if !file.has_array("uv") {
+            return Ok(Self { faces: Vec::new(), target: None });
+        }
+        let shape = &[Some(count), Some(3), Some(2)];
+        let mut faces: Vec<[[f32; 2]; 3]> = match file.array_format("uv")?.1 {
+            4 => file.array("uv", shape, 1)?,
+            8 => file.array::<[[f64; 2]; 3]>("uv", shape, 1)?.into_iter()
+                .map(|tri| tri.map(|uv| uv.map(|v| v as f32))).collect(),
+            _ => return Err("共享表面 UV 格式无效".into()),
+        };
+        let mut valid = mesh.valid.iter();
+        faces.retain(|_| valid.next().is_some_and(|&v| v != 0));
+        if let Some(flags) = &mut target {
+            let mut valid = mesh.valid.iter();
+            flags.retain(|_| valid.next().is_some_and(|&v| v != 0));
+        }
+        Ok(Self { faces, target })
+    }
+
+    fn sample(&self, mesh: &MaterialMesh, atlas: &crate::material_atlas::MaterialAtlas,
+        step: usize, hits: &mut [Hit], radius: f32, softness: f32, record: &mut impl FnMut(i32, f32)) {
+        use crate::registration_atlas::triangle_samples;
+        if hits.is_empty() { return; }
+        let mut lo = [f32::INFINITY; 3];
+        let mut hi = [f32::NEG_INFINITY; 3];
+        for hit in hits.iter() {
+            for k in 0..3 {
+                lo[k] = lo[k].min(hit.point[k] - radius);
+                hi[k] = hi[k].max(hit.point[k] + radius);
+            }
+        }
+        let axis = (0..3).max_by(|&a,&b| (hi[a]-lo[a]).total_cmp(&(hi[b]-lo[b]))).unwrap();
+        hits.sort_unstable_by(|a,b| a.point[axis].total_cmp(&b.point[axis]));
+        let side = atlas.side;
+        for (face, &uv) in self.faces.iter().enumerate() {
+            if mesh.protected[face] != 0 || self.target.as_ref().is_some_and(|v| v[face] == 0) { continue; }
+            let tri = mesh.target[face];
+            if (0..3).any(|k| tri.iter().all(|p| p[k]<lo[k]) || tri.iter().all(|p| p[k]>hi[k])) { continue; }
+            let object = mesh.objects.get(face);
+            let normal = mesh.normals[face];
+            if !hits.iter().any(|h| Some(h.object)==object && dot(normal,h.normal)>0.25) { continue; }
+            let mut visit = |id: usize, pos: [f64; 3]| {
+                if atlas.collision[id] == 0 || atlas.protected[id] != 0 { return; }
+                // Pre-upgrade caches have no material table. Do not cross slots.
+                if self.target.is_none() && atlas.owner.get(id) != Some(face as i64) { return; }
+                let p = pos.map(|v| v as f32);
+                let start = hits.partition_point(|h| h.point[axis] < p[axis]-radius);
+                for hit in &hits[start..] {
+                    if hit.point[axis] > p[axis]+radius { break; }
+                    if Some(hit.object)!=object || dot(normal,hit.normal)<=0.25 { continue; }
+                    let d = difference(p,hit.point);
+                    if let Some(distance) = spatial_stamp_distance(d,dot(d,hit.normal),radius,radius*0.43) {
+                        let weight = spatial_stamp_opacity(distance,softness,hit.strength as f32);
+                        record(id as i32,weight);
+                        if weight >= 1.0 { break; }
+                    }
+                }
+            };
+            let vertices = tri.map(|p| p.map(f64::from));
+            let coords = uv.map(|p| p.map(f64::from));
+            match step {
+                16 => triangle_samples::<16>(side,0..side,vertices,coords,&mut visit),
+                8 => triangle_samples::<8>(side,0..side,vertices,coords,&mut visit),
+                _ => triangle_samples::<1>(side,0..side,vertices,coords,&mut visit),
+            };
+        }
+    }
 }

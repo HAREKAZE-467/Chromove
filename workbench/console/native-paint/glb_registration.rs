@@ -155,10 +155,13 @@ impl SceneMetadata {
     fn repeat_uv_tiles(&mut self, model: &RegisteredGlb<'_>) -> Result<HashMap<isize, [i32; 2]>> {
         let mut bounds = HashMap::new();
         for binding in &model.plan.primitives {
-            let Some(uv) = model.primitive(binding)?.uv else { continue; };
+            let primitive = model.primitive(binding)?;
+            let Some(uv) = primitive.uv.as_ref() else { continue; };
             let (low, high) = bounds.entry(binding.material)
                 .or_insert(([f64::INFINITY; 2], [f64::NEG_INFINITY; 2]));
-            for index in 0..uv.shape.count {
+            // OBJ groups can share one accessor. Only indexed corners belong
+            // to this material, including when adjacent groups use other tiles.
+            for index in primitive.vertex_order() {
                 let point = uv.vector::<2>(index);
                 for axis in 0..2 {
                     low[axis] = low[axis].min(point[axis]);
@@ -200,6 +203,13 @@ impl SceneMetadata {
     }
 
     fn node_name(&self, index: usize) -> &str { &self.node_names[index] }
+}
+
+// Older registrations missed offsets when several primitives shared UVs.
+// Recover from the immutable GLB without rewriting it or its binding hash.
+pub(crate) fn registered_repeat_tiles(model: &RegisteredGlb<'_>) -> Result<HashMap<isize, [i32; 2]>> {
+    let mut scene = SceneMetadata::prepare(model)?;
+    scene.repeat_uv_tiles(model)
 }
 
 pub(crate) struct Hierarchy {

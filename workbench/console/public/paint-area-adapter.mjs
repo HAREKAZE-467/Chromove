@@ -85,7 +85,8 @@ export function setupPaintAreas(hooks){
       if(sourcePaint!==doc.paint){
         sourcePaint=doc.paint;mainSources=materialImageSources(sourcePaint.imageDocuments,sourcePaint.layers);
       }
-      const slotDraft=['image','textureSet'].includes(edit?.op)?op:null;
+      const projected=edit?.op==='update'&&edit.id?.startsWith('surface-')&&edit.patch?.projector;
+      const slotDraft=['image','textureSet'].includes(edit?.op)||projected?op:null;
       for(const editor of visibleEditors){
         if(editor.kind==='viewport'&&editor.isReady())editor.viewport.previewSlotEdit(slotDraft);
         if(editor.kind==='uv')editor.previewSlotEdit?.(slotDraft);
@@ -126,7 +127,7 @@ export function setupPaintAreas(hooks){
     if(artwork)key.push(artwork);
     return {id:doc.id,revision:doc.revision,textureSet:doc.textureSetName,tileBase:doc.pendingTextureSet||undefined,textureLimit:textureLayout(doc,doc.source.material).size,sizedMaterial:textureLayout(doc,doc.source.material).size===512,inspectMask,isolatedLayer,artwork,modeling:!!doc.modeling?.steps?.length,
       projectedDecals:!inspectMask&&doc.paint.layers.some(layer=>layer.projector),
-      nativeMaterial:true,detail:false,key:JSON.stringify(key),
+      nativeMaterial:true,interactive:!target,detail:!target&&textureLayout(doc,doc.source.material).size>512,detailDelay:1200,key:JSON.stringify(key),
       reuseKey:!artwork&&renderEdit?.id===doc.id&&renderEdit.to===doc.revision?JSON.stringify([doc.id,renderEdit.from,doc.source.material,inspectMask,isolatedLayer]):undefined};
   }
   const offscreen=()=>({viewport:{showLivePaint(){}},canvas:document.createElement('canvas'),guide:document.createElement('canvas'),renderCanvas:false});
@@ -226,7 +227,7 @@ export function setupPaintAreas(hooks){
       if(!uv())areas.toggleCompanion(areaId,'uv');
       await new Promise(resolve=>requestAnimationFrame(resolve));
       if(project.document?.id!==origin||project.layerId!==materialId)return;
-      if(!uv()?.editSurfacePath?.())throw Error('请切换到主材质，结束选区后再编辑路径');
+      if(!uv()?.editSurfacePath?.())throw Error('请先结束选区，再编辑当前贴图组的路径');
     },
     refineSurfacePath(documentId,layerId){
       if(!areas.switchWorkspace('drawing')){hooks.error('请先确认当前编辑');return;}

@@ -1,4 +1,4 @@
-import {Float32BufferAttribute,TextureLoader} from 'three';
+import {Float32BufferAttribute,TextureLoader,RepeatWrapping} from 'three';
 import {GLTFLoader} from 'three/addons/loaders/GLTFLoader.js';
 
 export function createViewportModelLoader(){
@@ -12,6 +12,36 @@ export function createViewportModelLoader(){
       json.scene=0;
     }
   },afterRoot({scenes}){
+    // Legacy GLBs can lack per-slot tile metadata. Measure only the corners
+    // drawn by this primitive. Shared attributes also contain unrelated UVs.
+    const domains=new Map();
+    for(const scene of scenes)scene.traverse(({material:m,geometry:g})=>{
+      const uv=g?.getAttribute('uv'),name=m?.userData?.sourceMaterial;
+      if(!name||!uv||m.userData.chromoveRepeatUvTile)return;
+      let d=domains.get(name);
+      if(!d){d={min:[Infinity,Infinity],max:[-Infinity,-Infinity],materials:new Set()};domains.set(name,d);}
+      d.materials.add(m);
+      const index=g.index;
+      for(let i=0,count=index?.count??uv.count;i<count;i++){
+        const id=index?index.getX(i):i,x=uv.getX(id),y=uv.getY(id);
+        d.min[0]=Math.min(d.min[0],x);d.max[0]=Math.max(d.max[0],x);
+        d.min[1]=Math.min(d.min[1],y);d.max[1]=Math.max(d.max[1],y);
+      }
+    });
+    for(const d of domains.values()){
+      const tile=d.min.map(Math.floor);
+      if(!tile.some(Boolean)||!tile.every((v,i)=>Math.abs(v)<=2147483647&&d.max[i]<=v+1))continue;
+      const repeats=m=>{
+        const spec=parser.json.materials?.[parser.associations.get(m)?.materials];
+        if(!spec||spec.extensions)return false;
+        const pbr=spec.pbrMetallicRoughness;
+        if([pbr?.baseColorTexture,pbr?.metallicRoughnessTexture,spec.normalTexture,
+            spec.occlusionTexture,spec.emissiveTexture].some(t=>t?.extensions))return false;
+        return [m.map,m.metalnessMap,m.normalMap,m.aoMap,m.emissiveMap].every(t=>!t||t.channel||
+          ((!tile[0]||t.wrapS===RepeatWrapping)&&(!tile[1]||t.wrapT===RepeatWrapping)));
+      };
+      if([...d.materials].every(repeats))for(const m of d.materials)m.userData.chromoveRepeatUvTile=tile;
+    }
     const shifted=new WeakMap();
     for(const scene of scenes)scene.traverse(mesh=>{
       const tile=mesh.material?.userData.chromoveRepeatUvTile;

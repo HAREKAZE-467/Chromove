@@ -205,6 +205,9 @@ pub(crate) fn load_model_surface<'a>(
         .map(|region| ProtectionRegion { low: region.min, high: region.max }).collect()).collect();
     let mut labels = HashMap::new();
     let mut inputs = Vec::new();
+    let tiles = if frames_only { HashMap::new() } else {
+        crate::glb_registration::registered_repeat_tiles(model)?
+    };
     for (i, binding) in model.plan.primitives.iter().enumerate() {
         let name = &node_names[binding.node];
         if settings.registered_objects.as_ref().is_some_and(|names| !names.contains(name)) { continue; }
@@ -217,7 +220,9 @@ pub(crate) fn load_model_surface<'a>(
             (std::mem::take(&mut replay.vertices[i]), replay.changed[i])
         } else { (rows(&primitive.positions), false) };
         let uv = if frames_only { None } else {
-            let [u_offset, v_offset] = model.repeat_uv_tile(binding.material);
+            let [u_offset, v_offset] = tiles.get(&binding.material)
+                .map(|tile| tile.map(f64::from))
+                .unwrap_or_else(|| model.repeat_uv_tile(binding.material));
             primitive.uv.as_ref().map(|input| (0..input.shape.count).map(|index| {
                 let [u, v] = input.vector::<2>(index);
                 [u - u_offset, v - v_offset]
@@ -330,12 +335,13 @@ pub(crate) fn member(name: &str) -> Result<&str> {
     Ok(name)
 }
 
-fn write_surfaces(dir: &Path, surface: &Surface) -> Result<()> {
+fn write_surfaces(dir: &Path, surface: &Surface, selected: i32) -> Result<()> {
     let count = surface.positions.len();
     let tri = [count, 3, 3];
     let xyz = [count, 3];
     let one = [count];
     let uv_shape = [count, 3, 2];
+    let target: Vec<u8> = surface.materials.iter().map(|&id| u8::from(id == selected)).collect();
     let uv: Vec<_> = surface.uv.as_flattened().as_flattened().iter().map(|&value| value as f32).collect();
     write_npz(&dir.join("surfaces.npz"), [
         ("positions", NumericArray::new(surface.positions.as_flattened().as_flattened(), &tri)),
@@ -345,6 +351,7 @@ fn write_surfaces(dir: &Path, surface: &Surface) -> Result<()> {
         ("polygon_ids", NumericArray::new(&surface.polygons, &one)),
         ("protected", NumericArray::flags(&surface.protected, &one)),
         ("uv_valid", NumericArray::flags(&surface.valid, &one)),
+        ("paint_target", NumericArray::flags(&target, &one)),
         ("uv", NumericArray::new(&uv, &uv_shape)),
     ].into_iter().map(Ok))
 }
@@ -463,14 +470,14 @@ fn build(output: &Path, source: &Source, model: &RegisteredGlb<'_>, modeling: Op
     fs::create_dir(&guide)?;
     write_json(&cache.join("resolved_config.json"), registration.settings)?;
     write_json(&guide.join("cameras.json"), registration.cameras)?;
-    write_surfaces(&guide, &surface)?;
+    let selected = labels.get(source.material.as_str()).copied().unwrap_or(-1);
+    write_surfaces(&guide, &surface, selected)?;
 
     let receivers = Receivers::from_surface(&surface);
     let count = receivers.points.len();
     let visible = write_projections(&mapping, &guide, &settings, &cameras, &surface, &receivers)?;
     drop(surface);
     stage("栅格化原 UV 并核对保护区")?;
-    let selected = labels.get(source.material.as_str()).copied().unwrap_or(-1);
     let selection = receivers.selection(selected);
     let baseline = edited.then(|| baseline_flags(source)).transpose()?;
     let atlas = if selected < 0 && model.detached_material(&source.material) {

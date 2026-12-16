@@ -1,4 +1,4 @@
-import {requestMaterial,requestMaterialDetail} from './material-preview-requests.mjs';
+import {requestMaterial,requestSavedPreview,requestMaterialDetail} from './material-preview-requests.mjs';
 import {createImageOpacityPreview} from './image-opacity-preview.mjs';
 import {matchesLayerPatch} from './image-layout.mjs';
 import {createMovePreview,isMoveSelection,isTransformPreview} from './image-move-preview.mjs';
@@ -313,8 +313,9 @@ export function createLiveView({viewport,canvas,guide,context:readContext,localB
       const body=JSON.stringify(rgba?{revision,...draft,documentId:request.documentId,inspectMask:request.inspectMask,resolution,window,...(window&&request.nativeCanvas?{windowOnly:true}:{}),...(request.imageGeometry?{documentView:true}:{})}:{revision,...draft,artwork:!operation?context()?.artwork:undefined,textureSet:request.textureSet,tileBase:request.tileBase,inspectMask,isolatedLayer,uvGuide:true,resolution:size,format:'pbr8'});
       const url='/api/projects/'+id+'/paint/'+(rgba?'image-live':'live');
       const init={method:'POST',headers:{'Content-Type':'application/json'},signal:request.controller.signal,body};
-      const send=size===detailSize?requestMaterialDetail:rgba?fetch:requestMaterial;
-      const response=await transport(()=>send(url,init,operation?2:rgba?1:request.textureSet?0:1));
+      const send=size===detailSize?requestMaterialDetail:rgba?fetch:
+        size===512&&!operation&&!window?requestSavedPreview:requestMaterial;
+      const response=await transport(()=>send(url,init,operation?2:request.backgroundSlot?0:1));
       // A superseded response can still have megabytes left to deliver. Release
       // its HTTP connection so subsequent strokes and saves can go through.
       if(!isCurrent()){request.controller.abort();return;}
@@ -493,11 +494,11 @@ export function createLiveView({viewport,canvas,guide,context:readContext,localB
     const pathSize=path&&size!==detailSize?Math.max(512,fastSize(state)):undefined;
     const plan=planFrame(pathSize?{...state,nativeCanvas:false}:state,strokes,size??pathSize??projectionSize,savedWindow);
     const {target,continued,windowKind}=plan;
-    // The material compositor supports 512 and 4096. Smaller texture sets
-    // are downsampled once on receipt, never shown as a coarse first pass.
+    // Interactive material views refine the saved revision only after input
+    // settles. Explicit detail, exports and isolated views retain full fidelity.
     const native=state.nativeMaterial&&!rgba&&(!operation||projectionDraft(operation)||
       strokes.every(op=>op?.op==='stroke'));
-    size=native?(state.textureLimit===512?512:detailSize):plan.size;
+    size=native?(state.textureLimit===512||(state.interactive&&size!==detailSize&&!projectionDraft(operation))?512:detailSize):plan.size;
     if(!continued||size===detailSize||path){
       clearTimeout(detailTimer);
       detailTimer=null;
@@ -524,6 +525,16 @@ export function createLiveView({viewport,canvas,guide,context:readContext,localB
       // The exact foreground is already queued. Obsolete transform drafts
       // would make that same worker finish a render before it can supply it.
       intent.waitingMove=true;lanes.retireFast();return;
+    }
+    if(native&&state.interactive&&operation&&strokes.every(edit=>edit.op==='stroke')){
+      // Coalesce drafts. The depth-tested viewport ink is already on screen.
+      const request=intent;
+      lanes.dropPending();
+      brushConfirmation=setTimeout(()=>{
+        brushConfirmation=null;
+        if(intent===request&&context()?.key===request.key)send(request);
+      },110);
+      return;
     }
     if(operation&&localBrush&&drawBrush(state,strokes)){
       // Exact local pixels are visible. Give subsequent input and tile reads
@@ -641,6 +652,8 @@ export function createLiveView({viewport,canvas,guide,context:readContext,localB
     const state=context();
     if(detailTimer!==null||!state?.detail||intent?.key!==state.key||intent.operation||intent.size===detailSize||
        detailFailure?.key===state.key||baseFrame?.request.key===state.key&&baseFrame.request.size>=detailSize)return;
+    // Do not cancel a cold surface build merely because the idle timer elapsed.
+    if(state.interactive&&baseFrame?.request.key!==state.key)return;
     // Count idle time from the committed revision while its fast frame loads.
     const group=intent.group;
     detailTimer=setTimeout(()=>{

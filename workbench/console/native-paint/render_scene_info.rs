@@ -14,6 +14,13 @@ struct Scene {
     meshes: Vec<Mesh>,
     #[serde(default)]
     materials: Vec<Material>,
+    #[serde(default)]
+    accessors: Vec<Accessor>,
+}
+
+#[derive(Deserialize)]
+struct Accessor {
+    count: Option<u64>,
 }
 
 #[derive(Deserialize)]
@@ -29,12 +36,16 @@ struct Mesh {
 
 #[derive(Deserialize)]
 struct Primitive {
+    indices: Option<usize>,
+    mode: Option<u32>,
     material: Option<usize>,
     attributes: Attributes,
 }
 
 #[derive(Deserialize)]
 struct Attributes {
+    #[serde(rename = "POSITION")]
+    position: Option<usize>,
     #[serde(rename = "TEXCOORD_0")]
     uv: Option<IgnoredAny>,
 }
@@ -137,11 +148,23 @@ pub(super) fn inspect<'a>(
     let scene: Scene = serde_json::from_slice(description).map_err(|_| "GLB 场景描述无效")?;
     let flags: Value = serde_json::from_slice(saved_flags).map_err(|_| "物体渲染显隐无效")?;
     let mut object_slots = Vec::new();
+    let mut triangles = vec![0u64; scene.materials.len()];
     for (node_index, node) in scene.nodes.iter().enumerate() {
         let Some(index) = node.mesh else { continue };
         let mesh = scene.meshes.get(index).ok_or("GLB 物体引用了无效网格")?;
         let mut slots = IndexSet::new();
         for primitive in &mesh.primitives {
+            if primitive.attributes.uv.is_some() {
+                let count = primitive.indices.or(primitive.attributes.position)
+                    .and_then(|i| scene.accessors.get(i)).and_then(|a| a.count).unwrap_or(0);
+                if let Some(total) = primitive.material.and_then(|i| triangles.get_mut(i)) {
+                    *total = total.saturating_add(match primitive.mode.unwrap_or(4) {
+                        4 => count / 3,
+                        5 | 6 => count.saturating_sub(2),
+                        _ => 0,
+                    });
+                }
+            }
             if let Some(index) = primitive.material {
                 let material = scene.materials.get(index).ok_or("GLB 网格引用了无效材质")?;
                 if let Some(name) = &material.name {
@@ -196,6 +219,7 @@ pub(super) fn inspect<'a>(
                 "roughness": pbr.roughness_factor.unwrap_or(1.0),
                 "metallic": pbr.metallic_factor.unwrap_or(1.0),
             },
+            "triangleCount": triangles[index],
             "textured": pbr.base_color_texture.is_some() || pbr.metallic_roughness_texture.is_some(),
         })))
     }).collect();

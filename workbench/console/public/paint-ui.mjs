@@ -2,7 +2,8 @@ import {checkCandidate} from './chromove-candidate.mjs';
 import {openMaterialTool} from './material-viewport-tools.mjs';
 import {createCliFollow} from './cli-follow.mjs';
 import {levelsHistogram,levelChannels,anchorChannels,levelLabel} from './material-levels.mjs';
-import {materialView,projectDocument,targetMaterialEdit,instanceTargets,instancePeers} from './material-focus.mjs';
+import {mergeStacks,scopeTitle} from './unified-layers.mjs';
+import {registeredTextureSlots,materialView,projectDocument,targetMaterialEdit,instanceTargets,instancePeers} from './material-focus.mjs';
 import {createInlineBlendSelect,createInlineOpacityScrub,layerMixControls} from './material-layer-controls.mjs';
 import {imageColorSpaces} from './image-color-spaces.mjs';
 import {fillPngSpaceSelect} from './render-limits.mjs';
@@ -1904,7 +1905,7 @@ async function renderTexture(){
 }
 function syncLayerSelection(){
   const maskId=paintTarget==='mask'?selected:null;
-  for(const row of $('layers').querySelectorAll('.layer-row')){
+  for(const row of $('layers').querySelectorAll('.layer-row[data-layer-id]')){
     const {layerId}=row.dataset;
     row.toggleAttribute('data-active-layer',layerId===selected);
     row.querySelector('.layer-select').setAttribute('aria-pressed',String(selection.has(layerId)));
@@ -2250,6 +2251,66 @@ const layerPlacementView={
 };
 const stackBlank=$('layers').nextElementSibling;
 materialLayerDrag.bindStackEnd(stackBlank,layerPlacementView);
+let allMaps=true;
+const mapScope=localButton('全部贴图',()=>{
+  allMaps=!allMaps;renderLayers();
+});
+mapScope.className='layer-map-switch';
+mapScope.hidden=true;
+$('layer-search').before(mapScope);
+
+// A foreign row selects its real owner first. Normal editing, drag ordering
+// and masks then use the existing local controls and revision guards.
+window.addEventListener('chromove-texture-slots',()=>{
+  if(!doc)return;
+  const names=Object.keys(registeredTextureSlots(doc)??{});
+  for(const badge of $('layers').querySelectorAll('[data-texture-slot]'))
+    badge.textContent=scopeTitle([badge.dataset.textureSlot],names);
+});
+function otherMapRow({name,row:{layer:l,depth,visible,lockOwner}},channel){
+  const row=element('div');
+  row.className='layer-row foreign-map-row';
+  row.dataset.slot=name;row.dataset.foreignId=l.id;
+  row.style.setProperty('--layer-depth',depth);
+  row.toggleAttribute('data-layer-hidden',!l.visible);
+  row.toggleAttribute('data-inherited-hidden',l.visible&&!visible);
+  row.toggleAttribute('data-locked',!!lockOwner);
+  row.toggleAttribute('data-channel-inactive',!!channel&&l.kind!=='group'&&!l.channels?.[channel]);
+  const focus=()=>{
+    if(busy||!areaSystem||areaSystem.isEditing())return false;
+    const p=areaSystem.project;
+    if(p.selectTextureSet(name,l.id,'content')===false||doc.source.material!==name)return false;
+    if(p.layerId!==l.id)p.selectLayer(l.id);
+    return true;
+  };
+  const toggle=localButton('',()=>{
+    if(busy||areaSystem?.isEditing())return;
+    clearLayerIsolation();
+    void run(()=>command([{op:'textureSet',name,edit:{op:'update',id:l.id,patch:{visible:!l.visible}}}]));
+  });
+  toggle.className='layer-visibility';
+  toggle.innerHTML=l.visible?workspaceIcons.eye:workspaceIcons.hidden;
+  toggle.setAttribute('aria-label',(l.visible?'隐藏 ':'显示 ')+l.name);
+  toggle.disabled=!!lockOwner;
+  const thumb=element('span');thumb.className='layer-thumbs';
+  const icon=localButton('',focus);icon.className='layer-thumb';icon.title='选择 '+l.name;
+  if(l.image&&doc.paint.assets[l.image]){
+    const img=element('img');img.alt='';img.loading='lazy';
+    img.src='/api/projects/'+doc.id+'/paint/assets/'+l.image;icon.append(img);
+  }else icon.innerHTML=workspaceIcons[l.kind==='group'?'folder':'layers']||'◇';
+  thumb.append(icon);
+  const button=localButton('',focus);button.className='layer-select';
+  const meta=element('span'),head=element('span'),title=element('span',l.name);
+  meta.className='layer-meta';head.className='layer-head';title.className='layer-title';
+  head.append(title);meta.append(head);button.append(meta);
+  button.title=l.name+' · '+name+' · 点击直接编辑';
+  row.append(toggle,thumb,button);
+  row.oncontextmenu=e=>{
+    e.preventDefault();e.stopPropagation();
+    if(focus())openMaterialLayerMenu(e,l.id);
+  };
+  return row;
+}
 function renderLayers(){
   if(revealedDrop!==selected)revealedDrop=null;
   const pending=endLayerRename();
@@ -2258,7 +2319,20 @@ function renderLayers(){
   }
   const channel=$('layer-channel').value;
   const query=layerSearch.value.trim(),filtering=!!query;
-  const rows=materialLayerRows(doc.paint.layers,{query,collapsed:collapsedFolders,revealId:revealedDrop});
+  const opts={query,collapsed:collapsedFolders,revealId:revealedDrop};
+  const rows=materialLayerRows(doc.paint.layers,opts);
+  const source=projectDocument(doc),sets=source.paint.textureSets??{};
+  const names=[source.source.material,...Object.keys(sets)];
+  if(!names.includes(doc.source.material))names.push(doc.source.material);
+  const slotNames=Object.keys(registeredTextureSlots(source)??{});
+  const combined=names.length>1&&allMaps;
+  mapScope.hidden=names.length<2;
+  mapScope.textContent=combined?'全部贴图 · '+names.length:'仅当前贴图';
+  mapScope.title=combined?'点击只看当前贴图':'点击显示全部贴图的图层';
+  mapScope.setAttribute('aria-pressed',String(combined));
+  const presentation=combined?mergeStacks(names.map(name=>[name,name===doc.source.material?rows:
+    materialLayerRows(name===source.source.material?source.paint.layers:sets[name].layers,opts)]),doc.source.material):
+    rows.map(row=>({row,name:doc.source.material,slots:[doc.source.material]}));
   const stack=$('layers');
   const previous=stack.dataset.projectId===doc.id&&stack.dataset.material===(doc.source.material??'')
     ?new Map([...stack.children].filter(row=>row.dataset.layerId).map(row=>[row.dataset.layerId,row]))
@@ -2267,8 +2341,16 @@ function renderLayers(){
   let replacementFocus=null;
   stack.dataset.projectId=doc.id;stack.dataset.material=doc.source.material??'';
   const nodes=[];
-  for(const entry of rows){
-    const row=renderLayer(entry,channel,filtering,rows),old=previous.get(entry.layer.id);
+  for(const item of presentation){
+    const entry=item.row,local=item.name===doc.source.material;
+    const row=local?renderLayer(entry,channel,filtering,rows):otherMapRow(item,channel);
+    if(combined){
+      const scope=element('small',scopeTitle(item.slots,slotNames));scope.className='layer-map-name';
+      if(item.slots.length===1)scope.dataset.textureSlot=item.name;
+      scope.title=item.slots.join(' / ');row.querySelector('.layer-head').append(scope);
+    }
+    if(!local){nodes.push(row);continue;}
+    const old=previous.get(entry.layer.id);
     if(old){
       if(focused?.parentElement===old&&focused.matches('button')){
         replacementFocus=row.querySelector('.'+CSS.escape(focused.classList[0]));
@@ -2292,7 +2374,7 @@ function renderLayers(){
     }
   }
   stack.replaceChildren(...nodes);
-  $('layer-search-empty').hidden=!filtering||rows.length!==0;
+  $('layer-search-empty').hidden=!filtering||presentation.length!==0;
   syncLayerSelection();
   replacementFocus?.focus({preventScroll:true});
 }

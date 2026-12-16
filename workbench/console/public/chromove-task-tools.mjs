@@ -18,7 +18,7 @@ export function localOrder(text,layer,asset){
     if(!asset)throw Error('请先从素材库选择图片');
     return {id:'save',type:'capture',asset};
   }
-  if(!imageLayer(layer))throw Error('请在主贴图组中选择一张图片贴花');
+  if(!imageLayer(layer))throw Error('请在当前贴图组中选择一张图片贴花');
   if(['检查贴花','检查图层'].includes(input))return {id:'inspect',type:'inspect'};
   const move={id:layer.id,space:layer.projector?'projector':'uv'};
   if(input==='替换图片'){

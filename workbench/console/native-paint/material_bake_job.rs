@@ -5,6 +5,7 @@ mod mask_brush;
 mod mask_strokes;
 mod mask_surface;
 mod paint_layers;
+mod preview_bands;
 mod uv_transfer;
 
 use self::decal::Decal;
@@ -268,6 +269,7 @@ struct AtlasKey {
 }
 
 struct PreviewResources {
+    bands: preview_bands::Bands,
     atlases: IndexMap<AtlasKey, Arc<MaterialAtlas>>,
     meshes: IndexMap<(PathBuf, PathBuf), Arc<MaterialMesh>>,
     images: MaterialImageCache,
@@ -277,6 +279,7 @@ struct PreviewResources {
 impl PreviewResources {
     fn new() -> Self {
         Self {
+            bands: Default::default(),
             atlases: IndexMap::new(), meshes: IndexMap::new(),
             images: MaterialImageCache::preview_cache(), document: None,
         }
@@ -1950,16 +1953,19 @@ impl MaterialPreview {
 
 impl PreparedPreview {
     fn write(
-        self, resources: Option<&mut PreviewResources>, coverage: Option<Arc<MaterialAtlas>>, output: impl Write,
+        self, mut resources: Option<&mut PreviewResources>, coverage: Option<Arc<MaterialAtlas>>, output: impl Write,
     ) -> Result<()> {
         let Self {
             mut stack, source, surface_sources, model_fingerprint, uv_guide, live_format, step, gutter,
         } = self;
         let current = model_fingerprint.as_deref().unwrap_or("original");
-        let scene = stack.load_scene(source, step, false, &surface_sources, current, resources, coverage)?;
+        let scene = stack.load_scene(source, step, false, &surface_sources, current, resources.as_deref_mut(), coverage)?;
         match live_format.as_str() {
-            "legacy" => stack.write_preview::<6>(&scene, gutter, uv_guide, output),
-            "pbr8" => stack.write_preview::<15>(&scene, gutter, uv_guide, output),
+            "legacy" => stack.write_preview::<6>(&scene, gutter, uv_guide, output, None),
+            "pbr8" => {
+                let pixels = resources.map(|r| r.bands.compose(&stack, &scene)).transpose()?;
+                stack.write_preview::<15>(&scene, gutter, uv_guide, output, pixels)
+            },
             _ => Err("实时贴图格式无效".into()),
         }
     }
@@ -1968,10 +1974,11 @@ impl PreparedPreview {
 impl Stack {
     fn write_preview<const STRIDE: usize>(
         &self, scene: &ProjectionScene, gutter: usize, uv_guide: bool, mut output: impl Write,
+        cached: Option<BakePixels<STRIDE>>,
     ) -> Result<()> {
         let atlas = &scene.atlas;
         let side = atlas.side;
-        let mut pixels = self.bake::<STRIDE>(side, Some(scene), false)?;
+        let mut pixels = match cached { Some(p) => p, None => self.bake::<STRIDE>(side, Some(scene), false)? };
         if gutter != 0 {
             extend_bake_gutter(atlas, &mut pixels.maps, None, gutter);
         }
@@ -2068,7 +2075,7 @@ pub fn run_material_previews(mut input: impl BufRead, mut output: impl Write) ->
     let mut direct = direct_coverage::LiveCoverage::default();
     let mut line = String::new();
     while input.read_line(&mut line)? != 0 {
-        let job = PreviewJob::from_line(&line)?;
+        let mut job = PreviewJob::from_line(&line)?;
         line.clear();
         if job.check_inputs {
             if let Err(error) = files.verify(&job.config) {
@@ -2077,6 +2084,7 @@ pub fn run_material_previews(mut input: impl BufRead, mut output: impl Write) ->
             }
         }
         let mut bytes = Vec::new();
+        resources.bands.start(&mut job.config, job.check_inputs);
         let result = if job.check_inputs && job.config["directCoverage"] == true {
             direct.render(job.config, Some(&mut resources), &mut bytes)
         } else {

@@ -228,8 +228,6 @@ function hostsOf(doc,id){
   return names.filter(name=>(name===doc.source.material?doc.paint:doc.paint.textureSets[name]).layers.some(l=>l.id===id));
 }
 function updateRecipients(doc,edit,names,compact){
-  if(edit.op==='stroke'&&edit.stroke?.uv&&names.length>1)
-    throw Error('跨组笔触请在模型上绘制，或先单独创建 UV 层');
   for(const name of names){
     const target=name===doc.source.material?doc:scopedTextureSet(doc,name);
     applyOperations(target,[structuredClone(edit)],undefined,{compact,replica:true});
@@ -514,7 +512,10 @@ function applyOperations(next,operations,registered,{compact=false,textureSeeds,
        ['update','stroke','remove','removeMask'].includes(edit.op)){
       const names=hostsOf(next,edit.id);
       if(!names.includes(op==='textureSet'?o.name:next.source.material))throw Error('目标组中没有此关联图层');
-      updateRecipients(next,edit,names,compact);
+      // UV coordinates belong to a single map. World strokes and layer
+      // properties still share the same identity and atomic history entry.
+      const localUV=edit.op==='stroke'&&edit.stroke?.uv;
+      updateRecipients(next,edit,localUV?[op==='textureSet'?o.name:next.source.material]:names,compact);
       continue;
     }
     if(op==='textureSet'){applyTextureSet(next,o,compact,textureSeeds,registered,created);continue;}
@@ -588,6 +589,16 @@ function applyOperations(next,operations,registered,{compact=false,textureSeeds,
         if(o.kind!=='fill'||o.stroke?.uv!==true||!o.stroke.rect)throw Error('请指定填充层 UV 蒙版');
         validatePaintStroke(o.stroke,true);
         edit.fields.maskStrokes=[o.stroke];
+      }
+      // Commit a new local layer and its first mark in the same history entry.
+      if(o.initialStroke!==undefined){
+        if(op!=='add'||o.kind!=='paint'||o.initialStroke?.marking||issuedId?.startsWith('surface-'))
+          throw Error('首笔仅支持独立绘画图层');
+        const s=o.initialStroke;
+        const stroke=s?.uv===true?{...s,values:{...edit.fields.values,...s.values},
+          channels:{...Object.fromEntries(Object.keys(edit.fields.channels).map(k=>[k,false])),...s.channels}}:s;
+        validatePaintStroke(stroke,false);
+        edit.fields.strokes=[stroke];
       }
       for(const index of edit.plan.selected??[])p.layers[index].parentId=newId;
       p.layers.splice(edit.plan.index,0,edit.fields);

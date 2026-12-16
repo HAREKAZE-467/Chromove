@@ -61,7 +61,7 @@ export function installPurpose(state){
         fonts:[...new Set(d.layers.filter(l=>l.text).map(l=>l.text.font))],
         board:d.layers.some(l=>l.embedded)}));
     const boxes=sources.map(({name,id,width,height,board},i)=>check(list,maps?name:name+' · '+width+' × '+height,id??name,
-      maps?task==='pbr'||i===0:task==='boards'?board||!sources.some(s=>s.board):active?active===id:i===0));
+      maps?true:task==='boards'?board||!sources.some(s=>s.board):active?active===id:i===0));
     if(!boxes.length)element(list,'p','请先打开图像，或在「渲染」中新建海报画板。');
     if(task==='boards'&&boxes.length){
       const shape=s=>s.width===s.height?'square':s.width>s.height?'wide':'tall';

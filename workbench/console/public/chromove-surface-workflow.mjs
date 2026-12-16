@@ -39,6 +39,9 @@ function choose(project,name,id){
   if(name===project.document.source.material&&id&&id!==project.layerId)project.selectLayer(id);
 }
 const local=(doc,name,edit)=>name===doc.source.material?edit:{op:'textureSet',name,edit};
+export function linkedPaintSlots(doc,item){
+  if(item?.kind==='paint'&&linked(item))return recipients(doc,item);
+}
 function recipients(doc,item){
   return [doc.source.material,...Object.keys(doc.paint.textureSets??{})].filter(n=>layers(doc,n).some(l=>l.id===item.id));
 }
@@ -78,7 +81,7 @@ function transformHandles(form,fields,asset,id){
   }
   refresh();
 }
-export function mountSurface({ctx,bridge,toolbar,stage,canvas,signal,view,slot,valid,projector,selectSlot,ink}){
+export function mountSurface({ctx,bridge,toolbar,stage,canvas,signal,view,slot,valid,projector,selectSlot,ink,paintInView,leavePaint}){
   const {project}=ctx,uv=!!canvas,doc=()=>project.document,s=()=>session(project);
   const viewport=()=>uv?bridge.surfacePenModel()?.viewport:view();
   const active=()=>uv?(slot()||doc().source.material):(project.textureSelection?.name||doc().source.material);
@@ -133,8 +136,8 @@ export function mountSurface({ctx,bridge,toolbar,stage,canvas,signal,view,slot,v
   });
   signal.addEventListener('abort',()=>{release();prior?.views.delete(sync);menu?.remove();cancel();},{once:true});
   sync();
-  async function add(name,kind,patch,origin=project.origin()){
-    const names=s().names.length?[...s().names]:[name];
+  async function add(name,kind,patch,origin=project.origin(),names=s().names.length?[...s().names]:[name]){
+    if(names.length>32)throw Error('一次最多联动 32 组，请减少所选贴图');
     if(!names.includes(name))throw Error('此部件不在作用范围，请重新选择贴图组');
     if(names.some(n=>project.textureView.hidden.has(n)))throw Error('作用范围包含隐藏的贴图组，请先显示或排除它');
     if(names.length>1&&patch.space==='uv')throw Error('跨组请使用表面投射或曲面贴合');
@@ -144,6 +147,24 @@ export function mountSurface({ctx,bridge,toolbar,stage,canvas,signal,view,slot,v
     const layer=layers(next,name).findLast(l=>!old.has(l.id)&&l.kind===kind);
     if(layer)choose(project,name,layer.id);
     return layer;
+  }
+  async function linkBoard(names,projecting){
+    if(bridge.busy()||drag||menu?.open||bridge.materialStrokes.size)throw Error('请先结束当前编辑');
+    if(names.length<2||names.length>32)throw Error('请选择 2 至 32 张贴图');
+    const name=names.includes(doc().source.material)?doc().source.material:names[0];
+    if(projecting===undefined){
+      const layer=await add(name,'paint',{name:'联合绘画'},project.origin(),[...names]);
+      if(!layer)throw Error('图层已变化，请检查当前选择');
+      s().tool='move';
+    }else{
+      if(projecting&&names.some(n=>project.textureView.hidden.has(n)))throw Error('请先显示所选贴图组');
+      Object.assign(s(),{tool:'move',intent:projecting?'project':'auto',names:projecting?[...names]:[]});
+    }
+    broadcast();
+  }
+  function projectsTo(names){
+    const state=s();
+    return state.intent==='project'&&names.length>1&&names.length===state.names.length&&names.every(n=>state.names.includes(n));
   }
   function save(name,item,patch,origin){
     return project.commands([local(doc(),name,{op:'update',id:item.id,patch})],origin);
@@ -166,11 +187,17 @@ export function mountSurface({ctx,bridge,toolbar,stage,canvas,signal,view,slot,v
     if(!transform){
       const modes=node('div');box.append(modes);
       for(const [id,label] of Object.entries(titles)){
-        const b=action(modes,label,()=>{state.intent=id;state.tool='move';broadcast();close();});
+        const b=action(modes,label,()=>{state.intent=id;state.tool='move';broadcast();leavePaint?.();close();});
         b.setAttribute('aria-pressed',String(state.intent===id));
       }
       box.append(node('small','跟随落点时，在 UV 画布排版，在模型表面投射。指定后切换视图保持不变。'));
       const scope=node('fieldset');scope.append(node('legend','作用范围 · 不勾选时跟随部件'));box.append(scope);
+      for(const [label,checked] of [['全部可见',true],['清空范围',false]]){
+        action(scope,label,()=>{
+          for(const el of scope.querySelectorAll('input'))el.checked=checked&&!project.textureView.hidden.has(el.value);
+          state.names=Array.from(scope.querySelectorAll('input:checked'),el=>el.value);broadcast();
+        });
+      }
       const install=names=>{
         if(!box.open||s()!==state)return;
         scope.querySelectorAll('label').forEach(n=>n.remove());
@@ -195,7 +222,7 @@ export function mountSurface({ctx,bridge,toolbar,stage,canvas,signal,view,slot,v
       mask.onchange=()=>bridge.setMaskInk(Number(mask.checked));maskLabel.append(mask);strip.append(maskLabel);
       box.append(strip);
       const actions=node('div');box.append(actions);
-      action(actions,'选择 / 移动',()=>{state.tool='move';broadcast();close();});
+      action(actions,'选择 / 移动',()=>{state.tool='move';broadcast();leavePaint?.();close();});
       action(actions,'新建绘画层',()=>{close();return switchTool('new');});
       if(item?.kind==='paint')action(actions,'画笔',()=>{close();return switchTool('paint');});
       if(item)action(actions,'蒙版笔刷',()=>{close();return switchTool('mask');});
@@ -328,6 +355,7 @@ export function mountSurface({ctx,bridge,toolbar,stage,canvas,signal,view,slot,v
   });
   function cancel(){
     const old=drag;drag=null;hint.hidden=true;
+    old?.ink?.remove();
     if(old&&stage.hasPointerCapture(old.pointer))stage.releasePointerCapture(old.pointer);
   }
   function find(hit,name){
@@ -346,7 +374,7 @@ export function mountSurface({ctx,bridge,toolbar,stage,canvas,signal,view,slot,v
   }
   function sample(e){
     const g=drag;if(!g||g.pointer!==e.pointerId)return;
-    const hit=point(e);
+    const hit=g.ink?viewport()?.pickTargetUV(e.clientX,e.clientY,'brush'):point(e);
     if(!hit||!g.names.includes(hitName(hit))){g.invalid=true;hint.hidden=true;return;}
     g.invalid=false;
     try{
@@ -359,6 +387,7 @@ export function mountSurface({ctx,bridge,toolbar,stage,canvas,signal,view,slot,v
         const count=prev&&d<=g.stroke.radius*12?Math.max(1,Math.ceil(d/g.stroke.radius*2)):1;
         if(stamps.length+count>1024)throw Error('本笔过长，请分段绘制');
         for(let j=1;j<=count;j++)stamps.push(j===count?p:p.map((v,i)=>i<dim?prev[i]+(v-prev[i])*j/count:v));
+        g.ink?.stamp(hit,g.stroke.radius);
       }else{
         if(Math.hypot(e.clientX-g.x,e.clientY-g.y)<3)return;
         const p=g.layer.projector;
@@ -406,19 +435,23 @@ export function mountSurface({ctx,bridge,toolbar,stage,canvas,signal,view,slot,v
           ...(tool==='mask'?{value:bridge.maskInk()}:{values:{...layer.values,color:bridge.foreground()},
             channels:{...layer.channels},erase:!!settings.erase})};
       }
+      if(!uv&&g.target==='material')g.ink=viewport()?.brushInk?.gesture(g.stroke,layer.opacity);
       drag=g;stage.setPointerCapture(e.pointerId);if(g.stroke)sample(e);
     }catch(err){cancel();fail(err);}
   });
   listen('pointermove',e=>{if(drag){stop(e);sample(e);}});
   listen('pointerup',e=>{
     if(!drag||e.pointerId!==drag.pointer)return;
-    stop(e);sample(e);const g=drag;cancel();
+    stop(e);sample(e);const g=drag,ink=g?.ink;
+    if(g?.stroke?.stamps.length)g.ink=null;
+    cancel();
     if(!g||g.invalid&&!g.stroke)return;
     if(g.stroke?.stamps.length){
       const ops=[];
       if(g.target==='mask'&&!g.layer.maskEnabled)ops.push({op:'update',id:g.layer.id,patch:{maskEnabled:true,maskBase:1}});
       ops.push({op:'stroke',target:g.target,id:g.layer.id,stroke:g.stroke});
-      project.commands(ops.map(o=>local(doc(),g.name,o)),g.origin).catch(fail);
+      project.commands(ops.map(o=>local(doc(),g.name,o)),g.origin)
+        .then(saved=>ink?.saved(saved.revision)).catch(error=>{ink?.remove();fail(error);});
     }else if(g.patch)save(g.name,g.layer,g.patch,g.origin).catch(fail);
   });
   for(const type of ['pointercancel','lostpointercapture'])listen(type,cancel);
@@ -535,6 +568,13 @@ export function mountSurface({ctx,bridge,toolbar,stage,canvas,signal,view,slot,v
     }
     if(tool==='mask'&&!selected(project,name))throw Error('请先选择蒙版的目标图层');
     if(tool!=='move')bridge.textureSetBrush?.disarm();
+    // Unrestricted model painting uses the same tool as the viewport toolbar.
+    // Keep explicit linked groups and UV-only gestures on their scoped path.
+    if(tool==='paint'&&paintInView&&!state.names.length&&name===doc().source.material&&selected(project,name)&&recipients(doc(),selected(project,name)).length===1){
+      state.tool='move';broadcast();
+      return paintInView(state.worldRadius);
+    }
+    if(tool!=='move')leavePaint?.();
     state.tool=tool;broadcast();
   }
   function checkHint(e,hit,name){
@@ -548,5 +588,5 @@ export function mountSurface({ctx,bridge,toolbar,stage,canvas,signal,view,slot,v
     }
     return '';
   }
-  return {place,followPick:name=>followPick(name).catch(fail),switchTool,refreshPin,transform:()=>options(true),tool:()=>s().tool,custom:()=>s().intent==='fit'||s().intent==='uv'||s().names.length>0,editing:()=>!!drag};
+  return {place,linkBoard,projectsTo,followPick:name=>followPick(name).catch(fail),switchTool,refreshPin,transform:()=>options(true),tool:()=>s().tool,custom:()=>s().intent==='fit'||s().intent==='uv'||s().names.length>0,editing:()=>!!drag};
 }

@@ -209,6 +209,7 @@ impl<'a> MaskSurfaces<'a> {
         stroke: &BrushStroke,
         atlas: &MaterialAtlas,
         allowed: &[u8],
+        manual: bool,
     ) -> Result<(Vec<i32>, Vec<f32>)> {
         if let Some(key) = stroke
             .surface_binding
@@ -237,6 +238,7 @@ impl<'a> MaskSurfaces<'a> {
                     positions,
                     owners: &reference.owners,
                     mesh: &reference.mesh,
+                    shared: None,
                     allowed,
                 },
                 &mut self.scratch,
@@ -254,6 +256,7 @@ impl<'a> MaskSurfaces<'a> {
                     owners: &atlas.owner,
                     mesh,
                     allowed: &atlas.allowed,
+                    shared: (manual && atlas.collision.contains(&1)).then_some((atlas,self.step)),
                 },
                 &mut self.scratch,
             )

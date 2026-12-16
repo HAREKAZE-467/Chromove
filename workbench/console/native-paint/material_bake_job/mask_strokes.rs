@@ -276,7 +276,7 @@ pub(super) fn replay(
                 continue;
             }
             StrokeGeometry::Uv(uv) => uv.samples(atlas, allowed)?,
-            StrokeGeometry::Brush(brush) => surfaces.brush_samples(&brush, atlas, allowed)?,
+            StrokeGeometry::Brush(brush) => surfaces.brush_samples(&brush, atlas, allowed, false)?,
         };
         history.append(samples.0, samples.1, stroke.value);
     }

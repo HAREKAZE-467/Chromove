@@ -190,7 +190,7 @@ export function setupDesign(ctx){
     const count=field(d.body,'数量','number',8,{min:2,max:48,step:1});
     const scale=field(d.body,'宽度 %','number',5,{min:1,max:100});
     const tangent=field(d.body,'跟随切线','checkbox',true);
-    element('p','在主贴图组沿 UV 路径等距生成独立贴花。可逐一调整、隐藏和排序，整排可一次撤销。',d.body);
+    element('p','在当前贴图组沿 UV 路径等距生成独立贴花。可逐一调整、隐藏和排序，整排可一次撤销。',d.body);
     d.button(d.footer,'生成贴花',apply(d,doc,()=>{
       if(!id.value)throw Error('请先导入图片');
       const ops=surfacePattern(readPath(paths[+path.value][1]),id.value,+count.value,+scale.value/100,tangent.checked);

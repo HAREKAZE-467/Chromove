@@ -307,7 +307,7 @@ export function createSurfacePen({stage,canvas,project,bridge,signal,hand,canSta
     const p=point(e,onModel);
     warn='';
     if(index<0){
-      if(!inside(p))warn=onModel?'请在主材质表面落点':'请在 UV 画布内落点';
+      if(!inside(p))warn=onModel?'请在当前贴图组的表面落点':'请在 UV 画布内落点';
       else if(curve.closed)warn='请先断开路径，或选择节点加中点';
       else if(curve.anchors.length>=256)warn='最多 256 个节点';
       if(warn){refresh();return;}

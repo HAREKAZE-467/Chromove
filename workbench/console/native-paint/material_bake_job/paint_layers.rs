@@ -79,12 +79,20 @@ impl PaintLayer {
         } else {
             vec![1; atlas.allowed.len()]
         };
+        // Manual ink owns a texel even when several faces sample it. Keep the
+        // exclusive projection mask unchanged for decals and procedural tools.
+        let shared;
+        let writable = if atlas.collision.contains(&1) {
+            shared = atlas.owner.iter().zip(&atlas.protected)
+                .map(|(face, &locked)| u8::from(face >= 0 && locked == 0)).collect::<Vec<_>>();
+            &shared
+        } else { &atlas.allowed };
         let count = strokes.len();
         let mut moves = changes.iter().filter(|(n, _)| *n <= count).peekable();
         let mut allowed = if moves.peek().is_some() {
             &full
         } else {
-            &atlas.allowed
+            writable
         };
         let flush_whole = |paint: &mut SparsePaint,
                            pending: &mut Option<AffineUv>,
@@ -105,7 +113,7 @@ impl PaintLayer {
                 allowed = if moves.peek().is_some() {
                     &full
                 } else {
-                    &atlas.allowed
+                    writable
                 };
                 let (ids, rows) = map.sparse(&paint.ids, allowed);
                 paint.ids = ids;
@@ -173,7 +181,7 @@ impl PaintLayer {
             };
             let (ids, weights) = match stroke.geometry {
                 StrokeGeometry::Uv(uv) => uv.samples(atlas, allowed)?,
-                StrokeGeometry::Brush(brush) => surfaces.brush_samples(&brush, atlas, allowed)?,
+                StrokeGeometry::Brush(brush) => surfaces.brush_samples(&brush, atlas, allowed, true)?,
                 StrokeGeometry::Region(_) => return Err("材质绘制层不支持三维蒙版填充".into()),
             };
             if ids.is_empty() {

@@ -375,7 +375,7 @@ export function createShaderEditor({host,read,save,draft:onDraft,busy,importImag
     const original=doc?.source?.material;
     const owner=target?.name||(original==='f_16xl'&&doc.source.format!=='glb'?'示例模型':original)||'';
     const brush=target?.library==='brushes';
-    const scope=target?.source?'原模型材质':target?.slot?'贴图组':target?.library?(brush?'画笔预设':'材质预设'):'主材质';
+    const scope=target?.source?'原模型材质':target?.slot?'贴图组':target?.library?(brush?'画笔预设':'材质预设'):'当前贴图组';
     material.textContent=target?.world?'工程照明':owner?scope+' · '+owner:'工程输出';material.title=material.textContent;
     emptyTitle.textContent=target?.missing?target.library?'资源不可用':'材质不可用':'材质节点';
     emptyHelp.textContent=target?.missing?target.library?'资源已删除，请撤销删除或选择其他节点目标。':'当前物体没有可显示的材质槽。':'打开工程以编辑材质节点。';

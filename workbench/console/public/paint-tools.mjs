@@ -212,7 +212,7 @@ export function createSurfaceTools({viewport,host,uvHost,context,preview,commit,
       hoverFrame=null;brushCursor.hidden=mirrorCursor.hidden=true;
       const state=context();
       if(!hover||!state.enabled||state.strokeEnabled===false||!state.layer?.visible||state.layer.locked||(mode==='paint'&&state.layer.kind!=='paint'))return;
-      const hit=viewport.pickTargetUV(...hover);
+      const hit=viewport.pickTargetUV(...hover,state.surface&&mode==='paint'?'brush':false);
       if(!hit)return;
       const radius=Number(radiusInput.value),source=viewport.screenPoint(hit.point);
       if(source)showCursor(brushCursor,hit.point,source,radius);
@@ -288,6 +288,7 @@ export function createSurfaceTools({viewport,host,uvHost,context,preview,commit,
   function cancel({preserveMode=false}={}){
     const prior=gesture;
     if(prior?.previewFrame)cancelAnimationFrame(prior.previewFrame);
+    prior?.ink?.remove();
     gesture=null;
     const adjusting=finishTipGesture(false);
     clearUVCursor();
@@ -304,7 +305,18 @@ export function createSurfaceTools({viewport,host,uvHost,context,preview,commit,
   function stamp(g,x,y,pressure,coordinates){
     const {stamps,radius}=g.stroke;
     if(stamps.length>=1024)return;
-    let hit=g.uv?{point:uvPoint(x,y,coordinates)}:viewport.pickTargetUV(x,y);
+    let hit=g.uv?{point:uvPoint(x,y,coordinates)}:viewport.pickTargetUV(x,y,g.follow?'brush':false);
+    if(g.follow&&hit){
+      const linked=g.state.linkedSlots;
+      if(linked&&!linked.includes(hit.slot))return;
+      if(!g.state.brushSlot){
+        // Keep the selected logical layer as the command target. A local
+        // layer still belongs only to the slot on which the gesture began.
+        g.state.brushSlot=linked?g.state.surface:hit.slot;
+        g.ink=viewport.brushInk?.gesture(g.stroke,g.state.layer.opacity);
+      }
+      if(!linked&&hit.slot!==g.state.brushSlot)return;
+    }
     if(!hit?.point)return;
     if(g.uv&&g.state.surfaceAtUV){
       hit=g.state.surfaceAtUV(...hit.point);
@@ -317,7 +329,10 @@ export function createSurfaceTools({viewport,host,uvHost,context,preview,commit,
       if(last&&Math.hypot(...hit.point.map((v,i)=>v-last[i]))>2*g.surfaceRadius)return;
     }
     const sample=recordMaterialBrushStamp(hit.point,hit.normal,stamps.at(-1),pressure,g.surfaceRadius??radius);
-    if(sample)stamps.push(sample);
+    if(sample){
+      stamps.push(sample);
+      g.ink?.stamp(hit,radius);
+    }
   }
   function drawingSamples(g,events,x,y,pressure,finish=false){
     const coordinates=canvasCoordinates(uvCanvas);
@@ -416,10 +431,11 @@ export function createSurfaceTools({viewport,host,uvHost,context,preview,commit,
         ...(pressure!==null&&sizePressure?{pressureMode:pressureControl.checked?'both':'size'}:{}),
         ...(clone?{clone}:{}),
         ...(uv?{uv:true,...clip}:mirrorX?{mirrorX}:{}),...params}};
+    gesture.follow=!uv&&mode==='paint'&&!!state.surface;
     if(!uv)hideCursors();
     if(isDrawing)drawingSamples(gesture,[],event.clientX,event.clientY,pressure);
     else stamp(gesture,event.clientX,event.clientY,pressure??NaN);
-    if(gesture.stroke.stamps.length){
+    if(gesture.stroke.stamps.length&&!gesture.ink){
       const operation=strokeOp(gesture);
       if(gesture.anchor)operation.stroke.stamps.unshift(gesture.anchor);
       preview(operation,state);
@@ -562,7 +578,7 @@ export function createSurfaceTools({viewport,host,uvHost,context,preview,commit,
         stamp(g,samples[i],samples[i+1],samples[i+2],coordinates);
       g.x=x;g.y=y;g.pressure=pressure;
       if(length!==g.stroke.stamps.length)g.previewDirty=true;
-      if(g.uv||g.previewDirty)scheduleStrokePreview(g);
+      if(g.uv||g.previewDirty&&!g.ink)scheduleStrokePreview(g);
     }else{
       const original=g.original;
       const patch={};
@@ -612,7 +628,9 @@ export function createSurfaceTools({viewport,host,uvHost,context,preview,commit,
           if(g.anchor)g.stroke.stamps.unshift(g.anchor);
         }
         const operation=strokeOp(g,true);
-        if(recordedGesture&&g.started!=null&&(g.state.pendingSample||g.uv&&!g.isDrawing))
+        if(recordedGesture&&g.started!=null&&g.state.brushSlot&&(g.state.queuedBrush||g.state.brushSlot!==g.state.surface))
+          recordedGesture(null,'跨贴图组笔触未录制');
+        else if(recordedGesture&&g.started!=null&&(g.state.pendingSample||g.uv&&!g.isDrawing))
           recordedGesture(null,'采样合并或 UV 编辑器笔触未录制');
         else if(recordedGesture&&g.started!=null){
           const target=g.isDrawing?'image.brush':'viewport.brush';
@@ -621,10 +639,12 @@ export function createSurfaceTools({viewport,host,uvHost,context,preview,commit,
             duration:Math.round(performance.now()-g.started),brush:operation.stroke
           }});
         }
-        commit(operation,g.state);
+        const saved=commit(operation,g.state);
+        if(g.ink)Promise.resolve(saved).then(r=>Number.isInteger(r)?g.ink.saved(r):g.ink.remove(),g.ink.remove);
       }
       else if(g.projector!==undefined&&g.projector!==g.original)commit(transformOp(g),g.state);
-    }else preview(null,g.state);
+    }else{g.ink?.remove();preview(null,g.state);}
+    if(!g.stroke?.stamps.length)g.ink?.remove();
     onIdle(!!g.stroke);
     event.preventDefault();event.stopImmediatePropagation();
   }

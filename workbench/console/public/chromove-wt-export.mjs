@@ -73,7 +73,7 @@ export function installSkinExport(root,getState){
     find('scope').hidden=slots.length<2;
     list.hidden=!all.checked||slots.length<2;
     if(waiting)output.textContent=pending.exporting?'正在生成当前修订的 4K 预览，完成后自动导出…':'正在生成当前修订的 4K 通道预览，不会导出文件…';
-    save.textContent=!key?'生成 4K 并导出':all.checked&&slots.length>1?'合并导出 DDS + BLK':material.checked?'导出 DDS + BLK':'只导出颜色 DDS + BLK';
+    save.textContent=!key?'生成 4K 并导出':all.checked&&slots.length>1?'分组导出 DDS + BLK':material.checked?'导出 DDS + BLK':'只导出颜色 DDS + BLK';
   }
   function stop(message=''){
     work?.terminate();work=null;output.textContent=message;controls();
@@ -157,9 +157,10 @@ export function installSkinExport(root,getState){
       const opening=state.id!==project;
       if(opening){
         last=pending=null;
-        configs.clear();loading++;all.checked=find('omit').checked=false;
+        configs.clear();loading++;all.checked=ids.length>1;find('omit').checked=false;
         bundle.value=template.value=find('extras').value=find('import').value='';hints();
       }
+      if(!opening&&slots.length<2&&ids.length>1)all.checked=true;
       project=state.id;slot=state.slot;slots=ids;key=next;
       for(const id of ids)if(!config(id))configs.set(id,{slot:id,name:'',normalFrom:'',colorFrom:'',
         material:true,normal:true,smooth:true,metal:true,flip:false,height:'0',included:true});

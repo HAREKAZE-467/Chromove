@@ -38,12 +38,12 @@ export function mountTextureSets(ctx,bridge){
       row.type='button';row.className='texture-set-row';row.setAttribute('aria-label',name);
       row.innerHTML=workspaceIcons.material;
       row.firstElementChild.style.color=info?.base?.color??'';
-      label.textContent=name;tag.textContent=!editable?'无 UV':name===doc.source.material?'主材质':'';
+      label.textContent=name;
       row.disabled=!editable;
       const entry=document.createElement('div'),eye=document.createElement('button');
       entry.className='texture-set-entry';eye.type='button';eye.className='texture-set-eye';
       eye.onclick=()=>project.toggleTextureVisibility(name);
-      row.title=editable?name:name+' · 缺少可绘制的 UV，可切换视口可见性';row.append(label,tag);rows.set(name,{entry,row,eye});
+      row.title=editable?name:name+' · 缺少可绘制的 UV，可切换视口可见性';row.append(label,tag);rows.set(name,{entry,row,eye,tag});
       entry.append(eye,row);list.append(entry);
       if(editable){
         entry.ondragover=event=>{
@@ -101,8 +101,11 @@ export function mountTextureSets(ctx,bridge){
         slot=project.document.source.material;
     }
     pages.sync(available&&slot);
-    for(const [name,{entry,row,eye}] of rows){
-      row.setAttribute('aria-pressed',String(project.document.source.material===name));
+    for(const [name,{entry,row,eye,tag}] of rows){
+      const active=project.document.source.material===name;
+      row.setAttribute('aria-pressed',String(active));
+      const label=row.disabled?'无 UV':active?'当前':'';
+      if(label!==tag.textContent)tag.textContent=label;
       const visible=!project.textureView.hidden.has(name),action=(visible?'隐藏 ':'显示 ')+name;
       if(eye.title!==action){
         eye.title=action;eye.setAttribute('aria-label',action);eye.innerHTML=workspaceIcons[visible?'eye':'hidden'];

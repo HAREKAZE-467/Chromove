@@ -62,7 +62,7 @@ fn record_sample(owner: &mut i32, xyz: &mut [f32; 3], collision: &mut u8, id: i3
     }
 }
 
-fn triangle_samples<const STEP: usize>(side: usize, band: std::ops::Range<usize>, points: Triangle, uv: UvTriangle, mut sample: impl FnMut(usize, Point)) -> bool {
+pub(crate) fn triangle_samples<const STEP: usize>(side: usize, band: std::ops::Range<usize>, points: Triangle, uv: UvTriangle, mut sample: impl FnMut(usize, Point)) -> bool {
     let size = side * STEP;
     let [a, b, c] = uv;
     let weight_a = [b[1] - c[1], c[0] - b[0]];
