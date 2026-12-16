@@ -262,7 +262,7 @@ export function mountSurface({ctx,bridge,toolbar,stage,canvas,signal,view,slot,v
   }
   function issue(hit,name,label){
     const {u,v}=hit;
-    s().issues.unshift({u,v,label,name});s().issues.length=Math.min(24,s().issues.length);
+    s().issues.unshift({u,v,label,name});
     throw Error(label);
   }
   async function verify(hit,name){
@@ -442,9 +442,20 @@ export function mountSurface({ctx,bridge,toolbar,stage,canvas,signal,view,slot,v
     let ignored=[];
     try{ignored=JSON.parse(localStorage.getItem(ignoreKey)||'[]');}catch{}
     const key=i=>[i.name,i.u,i.v].join('/');
+    let page=0;
+    const stopScan=new AbortController();
+    box.addEventListener('close',()=>stopScan.abort(),{once:true});
+    const scanSignal=AbortSignal.any([signal,stopScan.signal]);
     function display(){
       list.replaceChildren();
-      for(const i of state.issues.filter(i=>i.name===name)){
+      const rows=state.issues.filter(i=>i.name===name),perPage=40;
+      if(rows.length>perPage){
+        const nav=node('div');list.append(nav);
+        action(nav,'上一页',()=>{page--;display();}).disabled=page===0;
+        nav.append(node('span',' '+(page+1)+' / '+Math.ceil(rows.length/perPage)+' 页 · '+rows.length+' 项 '));
+        action(nav,'下一页',()=>{page++;display();}).disabled=(page+1)*perPage>=rows.length;
+      }
+      for(const i of rows.slice(page*perPage,(page+1)*perPage)){
         const row=node('div'),shared=i.label.includes('共享'),skip=shared&&ignored.includes(key(i));
         action(row,(skip?'有意复用 · ':'')+i.label+' ('+i.u.toFixed(3)+', '+i.v.toFixed(3)+')',()=>{
           close();state.pin=i;broadcast();
@@ -457,36 +468,43 @@ export function mountSurface({ctx,bridge,toolbar,stage,canvas,signal,view,slot,v
       }
     }
     display();
-    action(buttons,'检查当前组',async()=>{
-      const d=doc();list.textContent='检查 256 px 覆盖范围…';
-      const response=await fetch('/api/projects/'+d.id+'/paint/live',{signal,method:'POST',headers:{'content-type':'application/json'},
-        body:JSON.stringify({revision:d.revision,textureSet:name,resolution:256,format:'pbr8'})});
-      if(!response.ok||response.status===204){list.textContent='请先在该组添加图层，再检查当前修订';throw Error(list.textContent);}
-      const bytes=new Uint8Array(await response.arrayBuffer());
-      if(doc()?.id!==d.id||doc()?.revision!==d.revision||active()!==name){list.textContent='工程或贴图组已切换，请重新检查';return;}
-      if(bytes.length!==256*256*15){list.textContent='返回的贴图尺寸异常，请重新检查';throw Error(list.textContent);}
-      const seen=new Set(),issues=[];
-      function addProblem(u,v,label){
-        const id=label+'/'+Math.floor(u*4)+'/'+Math.floor(v*4);
-        if(!seen.has(id)){seen.add(id);issues.push({u,v,name,label});}
-      }
-      for(let p=0;p<65536;p++){
-        const c=bytes[p*15+5]&3;
-        if(c===1||c===2)addProblem((p%256+.5)/256,(Math.floor(p/256)+.5)/256,c===1?'保护区域':'共享 UV');
-      }
-      for(const l of layers(d,name)){
-        if(l.space==='uv'&&l.image){
-          const asset=d.paint.assets[l.image],w=l.scale/2,h=w*asset.height/asset.width;
-          const a=(l.rotation||0)*Math.PI/180,c=Math.abs(Math.cos(a)),q=Math.abs(Math.sin(a)),rx=c*w+q*h,ry=q*w+c*h;
-          if(l.x-rx<0||l.x+rx>1||l.y-ry<0||l.y+ry>1)addProblem(l.x,l.y,'贴花越界风险');
+    const check=action(buttons,'检查当前组',async()=>{
+      check.disabled=true;
+      try{
+        const d=doc();list.textContent='检查 256 px 覆盖范围…';
+        const response=await fetch('/api/projects/'+d.id+'/paint/live',{signal:scanSignal,method:'POST',headers:{'content-type':'application/json'},
+          body:JSON.stringify({revision:d.revision,textureSet:name,resolution:256,format:'pbr8'})});
+        if(!response.ok||response.status===204){list.textContent='请先在该组添加图层，再检查当前修订';throw Error(list.textContent);}
+        const bytes=new Uint8Array(await response.arrayBuffer());
+        if(doc()?.id!==d.id||doc()?.revision!==d.revision||active()!==name){list.textContent='工程或贴图组已切换，请重新检查';return;}
+        if(bytes.length!==256*256*15){list.textContent='返回的贴图尺寸异常，请重新检查';throw Error(list.textContent);}
+        const seen=new Set(),issues=[];
+        function addProblem(u,v,label){
+          const id=label+'/'+Math.floor(u*4)+'/'+Math.floor(v*4);
+          if(!seen.has(id)){seen.add(id);issues.push({u,v,name,label});}
         }
-        if(l.kind!=='group'&&l.channels&&!Object.values(l.channels).some(Boolean))addProblem(l.x??.5,l.y??.5,'无输出通道 · '+l.name);
-      }
-      const result=viewport()?.checkSurface(name,layers(d,name),bytes,addProblem);
-      state.issues=[...issues,...state.issues.filter(i=>i.name!==name)];display();
-      if(!issues.length)list.textContent='当前采样未发现异常';
-      if(!result)list.append(node('p','打开双视图可同时检查几何接缝和投射背面。'));
-      else if(result.truncated)list.append(node('p','当前仅分析前 6 万个三角面，请分部件核对。'));
+        for(let p=0;p<65536;p++){
+          const c=bytes[p*15+5]&3;
+          if(c===1||c===2)addProblem((p%256+.5)/256,(Math.floor(p/256)+.5)/256,c===1?'保护区域':'共享 UV');
+        }
+        for(const l of layers(d,name)){
+          if(l.space==='uv'&&l.image){
+            const asset=d.paint.assets[l.image],w=l.scale/2,h=w*asset.height/asset.width;
+            const a=(l.rotation||0)*Math.PI/180,c=Math.abs(Math.cos(a)),q=Math.abs(Math.sin(a)),rx=c*w+q*h,ry=q*w+c*h;
+            if(l.x-rx<0||l.x+rx>1||l.y-ry<0||l.y+ry>1)addProblem(l.x,l.y,'贴花越界风险');
+          }
+          if(l.kind!=='group'&&l.channels&&!Object.values(l.channels).some(Boolean))addProblem(l.x??.5,l.y??.5,'无输出通道 · '+l.name);
+        }
+        list.textContent='正在检查当前组全部可见三角面…';
+        let result;
+        try{result=await viewport()?.checkSurface(name,layers(d,name),bytes,(u,v,label)=>issues.push({u,v,name,label}),scanSignal);}
+        catch(error){list.textContent='接缝检查未完成，请重新检查';throw error;}
+        if(scanSignal.aborted||doc()!==d||active()!==name){list.textContent='目标已改变，请重新检查';return;}
+        page=0;state.issues=[...issues,...state.issues.filter(i=>i.name!==name)];display();
+        if(!issues.length)list.textContent=result?.count?'当前采样未发现异常':'没有可供检查的几何数据';
+        if(!result)list.append(node('p','打开双视图可同时检查几何接缝和投射背面。'));
+        else list.append(node('p','已检查当前组可见 UV 三角面 '+result.count+' 个 · 256 px 颜色采样'));
+      }finally{check.disabled=false;}
     });
     action(buttons,'清除定位',()=>{state.pin=null;broadcast();close();});
   }
