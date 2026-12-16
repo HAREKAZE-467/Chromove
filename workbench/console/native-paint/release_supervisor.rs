@@ -98,6 +98,14 @@ fn select_port() -> Result<u16> {
         .ok_or_else(|| "本机启动端口均被占用，请退出不使用的工作台后重试".into())
 }
 
+// The verified slot owns the application and kernel. The portable host owns
+// Electron and the offline browser, which need not be downloaded for each edit.
+fn host_resources(release: &Release) -> std::path::PathBuf {
+    env::var_os("CHROMOVE_HOST_RESOURCES")
+        .map(std::path::PathBuf::from)
+        .unwrap_or_else(|| release.resources.clone())
+}
+
 fn spawn_service(
     release: &Release,
     data: &Path,
@@ -108,7 +116,7 @@ fn spawn_service(
     port: u16,
 ) -> Result<Server> {
     let executable = if cfg!(windows) {
-        release.resources.with_file_name("Chromove.exe")
+        host_resources(release).with_file_name("Chromove.exe")
     } else {
         release.resources.join("runtime/node/bin/node")
     };
@@ -194,8 +202,7 @@ fn start(owner: &Receiver<()>) -> Result<()> {
     }
 
     let workspace = release.resources.join("workspace");
-    let browser = release
-        .resources
+    let browser = host_resources(&release)
         .join("runtime/browser")
         .join(if cfg!(windows) {
             "chrome-headless-shell.exe"

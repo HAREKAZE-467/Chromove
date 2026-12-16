@@ -27,4 +27,30 @@ npm run package:win
 
 输出默认位于 `workbench/console/release`。可设置 `ARACHNE_PACKAGE_OUTPUT_DIR` 选择新的空目录。未设置签名证书时生成未签名包。源代码保留部分上游文件名以维持工程兼容。
 
-发布版本以 Git 标签为准。本次公测标签为 `v0.1.4`，应用内版本为 `0.1.4`。
+发布版本以 Git 标签和构建记录为准。
+
+## Windows 工作台增量发布
+
+从 0.1.5 开始，Windows 便携包可使用独立的 Ed25519 更新密钥。它和 Windows 可执行文件的签名证书用途不同。公测版首次安装时包含公钥和启动器。0.1.4 没有启用更新入口，需要先安装一次带公钥的新版。
+
+首次发布时在仓库外的受限目录生成密钥，并单独备份。以下命令在仓库根目录执行。已有密钥时跳过初始化。
+
+```powershell
+$env:CHROMOVE_UPDATE_KEY = Join-Path $HOME "chromove-update-ed25519.pem"
+node workbench/console/scripts/update-release.mjs init $env:CHROMOVE_UPDATE_KEY
+```
+
+后续发布时仍指定同一私钥。私钥不得放进源码、安装目录或附件。使用空的输出目录，避免覆盖以往的签名包。
+
+```powershell
+$env:CHROMOVE_UPDATE_KEY = Join-Path $HOME "chromove-update-ed25519.pem"
+$env:CHROMOVE_UPDATE_NOTES = "本次工作台改进摘要"
+npm run package:win
+```
+
+1. 未提供更新密钥的本地构建会提示并关闭更新功能。公测发布前核对 `resources/build-info.json` 的 `updateKey` 与上一版相同。更新签名与发布者账号权限分开管理。
+2. 同一份构建向对应的 GitHub 预发布草稿上传便携 ZIP、校验值、`chromove-preview-windows-x64.json` 和 `chromove-preview-windows-x64.arcupdate`。标签使用 `v` 加应用版本。不要重新格式化 JSON 或修改包内容。发布前核对文件大小和摘要。
+3. 工作台查找公开预发布中最新且带有两份更新附件的版本。检查时读取签名索引，下载时按字节范围请求变动文件。中断后按已接收长度续传。若服务器无法分段，可在错误提示中选择完整工作台。完整工作台仍复用 Electron 和浏览器。
+4. 升级写到默认工作台目录下的 `updates/<安装构建编号>/slots`，与工程分离。重启先校验签名和全部文件，再由 Rust 核对服务版本和构建编号。切换失败后保留旧版并锁定，修复原因后可解除锁定。回退只切换软件版本。
+5. 更新覆盖工作台、计算库、原生服务和 CLI。主进程、预加载桥、Electron、浏览器或更新协议变化时，需要另发兼容的完整宿主，不要把依赖新宿主的变更当成普通更新。保留此前安装的公钥，换密钥需安排一次完整过渡。
+6. 开发验证使用 `node --test workbench/console/tests/chromove-updates.test.mjs`。正式公测还要从已发布的旧宿主测试一次真实下载、重启和回退。

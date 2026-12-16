@@ -843,7 +843,66 @@ fn brief(mut value: Value, projected: bool) -> Value {
     value
 }
 
+// The permanent bin entry follows only a confirmed, signed desktop slot.
+// The updated CLI is placed beside the kernel, never under bin (no recursion).
+#[cfg(windows)]
+fn updated_cli() -> Result<Option<ExitCode>, Box<dyn std::error::Error>> {
+    let exe = env::current_exe()?;
+    let bin = exe.parent().ok_or("找不到命令行目录")?;
+    if !bin.file_name().is_some_and(|n| n == "bin") {
+        return Ok(None);
+    }
+    let base = bin.parent().ok_or("找不到程序目录")?;
+    let resources = base.join("resources");
+    let info = resources.join("build-info.json");
+    if !info.is_file() {
+        return Ok(None);
+    }
+    let host = local_workbench::read_json(&info)?;
+    if !host["updateKey"].is_string() {
+        return Ok(None);
+    }
+    let id = host["buildId"].as_str().ok_or("缺少构建编号")?;
+    uuid::Uuid::parse_str(id)?;
+    let dir = local_workbench::user_root()?.join("updates").join(id);
+    if !dir.join("state.json").try_exists()? {
+        return Ok(None);
+    }
+    let state = local_workbench::read_json(&dir.join("state.json"))?;
+    if state["active"] == "base" {
+        return Ok(None);
+    }
+    let node = base.join("Chromove.exe");
+    let result = std::process::Command::new(&node)
+        .env("ELECTRON_RUN_AS_NODE", "1")
+        .current_dir(resources.join("workspace/workbench/console"))
+        .args(["update-boot.mjs", "current"])
+        .arg(&dir)
+        .output()?;
+    if !result.status.success() {
+        return Err("无法验证更新版本，请先启动 Chromove".into());
+    }
+    let slot: Value = serde_json::from_slice(&result.stdout)?;
+    let active = slot["buildId"].as_str().ok_or("切换版本中，请重试")?;
+    uuid::Uuid::parse_str(active)?;
+    let cli = dir.join("slots").join(active).join("workspace/workbench/console/arachne.exe");
+    let status = std::process::Command::new(cli)
+        .env("ARACHNE_NODE", node)
+        .args(env::args_os().skip(1))
+        .status()?;
+    Ok(Some(ExitCode::from(status.code().unwrap_or(1) as u8)))
+}
+
 fn main() -> ExitCode {
+    #[cfg(windows)]
+    match updated_cli() {
+        Ok(Some(status)) => return status,
+        Ok(None) => {}
+        Err(error) => {
+            eprintln!("{}", json!({"code":"update","message":error.to_string()}));
+            return ExitCode::FAILURE;
+        }
+    }
     let args: Vec<_> = env::args_os().collect();
     let json_output = args.iter().any(|arg| arg == "--json" || arg == "--brief");
     let cli = match Cli::try_parse_from(args) {

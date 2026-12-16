@@ -5,6 +5,8 @@ import path from 'node:path';
 const source=!app.isPackaged;
 const consolePath=source?'../../':'../workspace/workbench/console/';
 const {desktopUserRoot}=await import(consolePath+'release-paths.mjs');
+import {startDesktop,bindUpdates} from './updates.mjs';
+import {pathToFileURL} from 'node:url';
 import {startNativeService} from './native-service.mjs';
 import {restoreWindowState,setupAssistantWindow} from './window-state.mjs';
 import {downloadTarget} from './download-target.mjs';
@@ -34,6 +36,7 @@ const controller=new AbortController();
 const downloads=new Set();
 const clipboardImageLimit=24*1024*1024;
 const isNodeClipboard=text=>typeof text==='string'&&text.length<=128*1024&&text.startsWith('arachne-material-nodes/v1\n');
+let updates,restartRequested=false;
 let service,starting,main,origin,checkingClose=false,closing=false,quitStarted=false,quitReady=false;
 let state={},windowSaveTimer;
 
@@ -249,7 +252,10 @@ async function openProjectFile(filename){
 
 async function start(){
   const launch=source?(await import('../../scripts/chromove-source-service.mjs')).sourceService:startNativeService;
-  service=await launch({signal:controller.signal});
+  const desktop=source?{service:await launch({signal:controller.signal})}:
+    await startDesktop({resources:process.resourcesPath,baseRoot,launch,signal:controller.signal});
+  service=desktop.service;
+  const activeConsole=desktop.root?pathToFileURL(path.join(desktop.root,'workbench/console')+path.sep).href:consolePath;
   if(quitStarted)return;
   const target=new URL(service.url);
   origin=target.origin;
@@ -305,10 +311,11 @@ async function start(){
     checkingClose=true;
     void canClose(win).then(action=>{
       if(action&&!win.isDestroyed()){
+        if(restartRequested&&action==='close')app.relaunch({args:[]});
         rememberWindow(win);closing=true;
         if(action==='destroy')win.destroy();else win.close();
       }
-    }).catch(console.error).finally(()=>checkingClose=false);
+    }).catch(console.error).finally(()=>{checkingClose=false;restartRequested=false;});
   });
   win.on('closed',()=>{clearTimeout(windowSaveTimer);main=null;app.quit();});
   for(const event of ['move','resize','maximize','unmaximize','leave-full-screen'])win.on(event,()=>{
@@ -322,6 +329,8 @@ async function start(){
     if(state.project!==id){state.project=id;saveState();}
   });
   const trustedClipboard=event=>event.sender===win.webContents&&event.senderFrame===win.webContents.mainFrame&&sameOrigin(event.senderFrame?.url);
+  updates=bindUpdates({win,ipcMain,trust:trustedClipboard,center:desktop.center,
+    restart(){if(checkingClose||closing)return;restartRequested=true;win.close();}});
   ipcMain.handle('chromove:open-model',async(event,format,dropped)=>{
     if(!trustedClipboard(event)||!win.isFocused()||!['','obj'].includes(format))return null;
     if(dropped!==undefined&&(typeof dropped!=='string'||!path.isAbsolute(dropped)||!/\.(obj)$/i.test(dropped)))return null;
@@ -343,7 +352,7 @@ async function start(){
     }
     let selected=[];
     if(files.length===1&&/\.obj$/i.test(files[0])){
-      const {collectModel}=await import(consolePath+'public/chromove-model-bundle.mjs');
+      const {collectModel}=await import(activeConsole+'public/chromove-model-bundle.mjs');
       const root=path.dirname(files[0]),name=path.basename(files[0]);
       const entries=[{name,get:()=>local(files[0])}];
       async function scan(folder){
@@ -370,7 +379,7 @@ async function start(){
   });
   ipcMain.handle('chromove:creative-api',async(event,q)=>{
     if(!trustedClipboard(event)||!win.isFocused())return null;
-    const api=await import(consolePath+'creative-service.mjs');
+    const api=await import(activeConsole+'creative-service.mjs');
     try{
       if(!q)return api.desktopAPI(userRoot);
       return await api.configureAPI(userRoot,q,async p=>{
@@ -381,7 +390,7 @@ async function start(){
       });
     }catch{return false;}
   });
-  const storage=import(consolePath+'work-storage.mjs').then(({storageController})=>storageController(userRoot,async()=>{
+  const storage=import(activeConsole+'work-storage.mjs').then(({storageController})=>storageController(userRoot,async()=>{
     const result=await dialog.showOpenDialog(win,{title:'选择本机目录',properties:['openDirectory','createDirectory']});
     return result.canceled?null:result.filePaths[0];
   }));
@@ -431,6 +440,10 @@ async function start(){
     focus();
   });
   await win.loadURL(target.href);
+  if(!quitStarted&&!closing){
+    await desktop.confirm?.();
+    updates.start();
+  }
   if(service.owned)void service.exit.then(()=>{
     if(quitStarted||closing)return;
     dialog.showErrorBox('工作台服务已退出','请重新打开Chromove。启动日志保存在 '+path.join(userRoot,'logs'));
@@ -461,6 +474,7 @@ else{
     if(main&&!main.isDestroyed()&&!closing){main.close();return;}
     if(quitStarted)return;
     quitStarted=true;
+    updates?.stop();
     controller.abort();
     void Promise.resolve(starting).catch(()=>{}).then(()=>service?.stop?.()).catch(console.error).finally(()=>{
       quitReady=true;

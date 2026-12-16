@@ -5,7 +5,7 @@ import path from 'node:path';
 import {randomUUID} from 'node:crypto';
 import {promisify} from 'node:util';
 import {gunzip} from 'node:zlib';
-import {asset,decode,maxIndex,ensure,verified,checkTree,sha,atomic,renameUpdate,state,readJson} from './update-format.mjs';
+import {asset,decode,maxIndex,ensure,verifyFiles,checkTree,sha,atomic,renameUpdate,state,readJson} from './update-format.mjs';
 
 const unzip=promisify(gunzip);
 const github='https://github.com/HAREKAZE-467/Chromove/releases';
@@ -16,7 +16,7 @@ export function mirror(value){
   return u.href.replace(/\/+$/,'');
 }
 async function request(url,signal,headers={}){
-  const timeout=AbortSignal.any([signal,AbortSignal.timeout(90000)]);
+  const timeout=AbortSignal.any([signal,AbortSignal.timeout(headers.Range?900000:90000)]);
   for(let i=0;i<6;i++){
     ensure(new URL(url).protocol==='https:','更新只接受 HTTPS');
     const res=await fetch(url,{signal:timeout,redirect:'manual',headers:{...headers,'Accept-Encoding':'identity'}});
@@ -40,7 +40,7 @@ export async function discover(host,settings,signal){
   const official=async()=>{
     if(channel==='stable')return github+'/latest/download';
     const list=JSON.parse(await limited(await request('https://api.github.com/repos/HAREKAZE-467/Chromove/releases?per_page=30',signal)));
-    const entry=list.find(r=>r.prerelease&&!r.draft&&/^v[\w.-]+$/.test(r.tag_name)&&r.assets.some(a=>a.name===name+'.json'));
+    const entry=list.find(r=>r.prerelease&&!r.draft&&/^v[\w.-]+$/.test(r.tag_name)&&['.json','.arcupdate'].every(ext=>r.assets.some(a=>a.name===name+ext&&a.state==='uploaded')));
     ensure(entry,'暂无预览版本');return github+'/download/'+entry.tag_name;
   };
   let failure;
@@ -75,9 +75,10 @@ export async function offlineIndex(file,host,channel){
 }
 export async function plan(root,m,signal){
   const groups=[];let bytes=0,last;
-  for(const f of m.files){
+  const results=await verifyFiles(root,m.files,signal);
+  for(const [i,f] of m.files.entries()){
     signal.throwIfAborted();
-    if(await verified(root,f))continue;
+    if(results[i])continue;
     if(last?.end!==f.offset){
       last={start:f.offset,end:f.offset,files:[]};groups.push(last);
     }
@@ -128,7 +129,7 @@ async function unpack(file,start,entries,root,signal){
 }
 
 // Only the destination of the final rename is ever eligible for activation.
-export async function stage({dir,root,m,urls,offline,signal,progress,fetcher=request,full=false}){
+export async function stage({dir,root,m,urls,offline,signal,progress,fetcher=request,full=false,delta}){
   const slots=path.join(dir,'slots'),slot=path.join(slots,m.buildId);
   const cache=path.join(dir,'cache',sha(m.bytes));
   await fs.mkdir(cache,{recursive:true});await fs.mkdir(slots,{recursive:true});
@@ -148,7 +149,7 @@ export async function stage({dir,root,m,urls,offline,signal,progress,fetcher=req
   const temp=await fs.mkdtemp(path.join(slots,'.stage-')),target=path.join(temp,'workspace');
   try{
     const space=await fs.statfs(dir);
-    const {groups,bytes}=full||offline?{groups:[],bytes:m.length}:await plan(root,m,signal);
+    const {groups,bytes}=full||offline?{groups:[],bytes:m.length}:delta??await plan(root,m,signal);
     ensure(space.bavail*space.bsize>m.total+bytes,'可用磁盘空间不足');
     if(offline||full){
       const src=offline??await range(urls,cache,0,m.length,m.length,signal,n=>progress(n,m.length),true,fetcher);
@@ -156,13 +157,24 @@ export async function stage({dir,root,m,urls,offline,signal,progress,fetcher=req
       catch(e){if(!offline&&!signal.aborted)await fs.rm(src,{force:true});throw e;}
     }else{
       const missing=new Set(groups.flatMap(g=>g.files));
-      for(const f of m.files){
-        signal.throwIfAborted();
-        if(missing.has(f))continue;
-        const dst=path.join(target,f.name);
-        await fs.mkdir(path.dirname(dst),{recursive:true});
-        await fs.copyFile(path.join(root,f.name),dst,constants.COPYFILE_FICLONE|constants.COPYFILE_EXCL);
+      const reuse=m.files.filter(f=>!missing.has(f));
+      progress(0,reuse.length,'reuse');
+      let cursor=0,copied=0,failed;
+      async function copyNext(){
+        try{
+          while(!failed&&cursor<reuse.length){
+            signal.throwIfAborted();
+            const f=reuse[cursor++],dst=path.join(target,f.name);
+            await fs.mkdir(path.dirname(dst),{recursive:true});
+            await fs.copyFile(path.join(root,f.name),dst,constants.COPYFILE_FICLONE|constants.COPYFILE_EXCL);
+            progress(++copied,reuse.length,'reuse');
+          }
+        }catch(e){failed??=e;}
       }
+      // Drain all file handles before removing a cancelled staging directory.
+      await Promise.all(Array.from({length:4},copyNext));
+      if(failed)throw failed;
+      progress(0,bytes,'download');
       let done=0;
       for(const g of groups){
         const src=await range(urls,cache,g.start,g.end,m.length,signal,n=>progress(done+n,bytes),false,fetcher);
@@ -172,7 +184,7 @@ export async function stage({dir,root,m,urls,offline,signal,progress,fetcher=req
       }
     }
     progress(bytes,bytes,'verify');
-    await checkTree(target,m);signal.throwIfAborted();
+    await checkTree(target,m,signal);signal.throwIfAborted();
     await fs.writeFile(path.join(temp,'index.json'),m.bytes,{flush:true});
     await atomic(path.join(temp,'build-info.json'),{version:m.version,buildId:m.buildId,platform:m.platform});
     if(existing){

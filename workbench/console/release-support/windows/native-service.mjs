@@ -2,10 +2,10 @@ import path from 'node:path';
 import {spawn} from 'node:child_process';
 import {createInterface} from 'node:readline';
 
-export async function startNativeService({signal}={}){
+export async function startNativeService({signal,workspace=path.resolve(import.meta.dirname,'../workspace')}={}){
   signal?.throwIfAborted();
-  const executable=path.resolve(import.meta.dirname,'../workspace/workbench/console/arachne-paint-tools.exe');
-  const child=spawn(executable,['release-workbench'],{windowsHide:true,stdio:['pipe','pipe','pipe']});
+  const executable=path.join(workspace,'workbench/console/arachne-paint-tools.exe');
+  const child=spawn(executable,['release-workbench'],{windowsHide:true,env:{...process.env,CHROMOVE_HOST_RESOURCES:path.resolve(import.meta.dirname,'..')},stdio:['pipe','pipe','pipe']});
   const exit=new Promise(resolve=>child.once('close',resolve));
   const stop=()=>{
     if(!child.stdin.writableEnded)child.stdin.end();

@@ -1,3 +1,4 @@
+import {setupUpdates} from './chromove-update.mjs';
 import {installStorage} from './chromove-storage.mjs';
 import {APP_VERSION} from './app-version.mjs';
 import {compositionKey} from './text-input.mjs';
@@ -9,6 +10,7 @@ import {menuFocusIndex} from './uv-selection-geometry.mjs';
 
 const $=id=>document.getElementById(id);
 export function setupPaintSettings({snapshot,apply,canOpen,save=raw=>saveSettingsBundle(localStorage,raw),refresh,historyUsage,storageLabel='设置保存在此浏览器'}){
+  setupUpdates();
   document.querySelector('#settings-title+small').textContent='Chromove · '+APP_VERSION;
   const dialog=$('settings-dialog'),form=$('settings-form'),error=$('settings-error');
   for(const {label,keys,actions} of shortcutGroups){

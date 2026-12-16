@@ -64,3 +64,18 @@
 #settings-import-tools{padding:8px 16px}
 #settings-form h2{margin-bottom:14px}
 #settings-form h3{font-size:var(--paint-font-ui,13px);font-weight:600;margin:18px 0 12px}
+
+#chromove-update{width:min(410px,90vw);padding:20px;color:#e8e5e2;background:#292827;border:1px solid #514c48;border-radius:10px;box-shadow:0 14px 45px #0007}
+#chromove-update::backdrop{background:#0006}
+#chromove-update header,#chromove-update footer,#chromove-update .update-mode{display:flex;align-items:center;gap:8px;flex-wrap:wrap}
+#chromove-update header{justify-content:space-between;margin-bottom:16px}
+#chromove-update h3{font-size:17px;margin:7px 0}
+#chromove-update p{font-size:13px;line-height:1.6;white-space:pre-wrap;overflow-wrap:anywhere;max-height:32vh;overflow:auto;color:#cbc6c1}
+#chromove-update small{color:#b9b1aa}
+#chromove-update progress{accent-color:#df986b;width:100%}
+#chromove-update button{padding:5px 10px;border-radius:5px}
+#chromove-update footer button:first-child{background:#935835;color:white}
+#chromove-update .update-mode:not(:empty){margin-top:16px;border-top:1px solid #ffffff16;padding-top:10px}
+#chromove-update .update-mode [aria-pressed=true]{color:#f0ae82;opacity:1}
+#settings-dialog #settings-title+small+button,.workbench-status .update-ready{color:#e7a47d;cursor:pointer;font-size:12px}
+#welcome-version[role=button],.workbench-status [data-stat=version][role=button]{cursor:pointer;pointer-events:auto}

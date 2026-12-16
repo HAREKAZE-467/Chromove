@@ -8,7 +8,7 @@ import {setTimeout as delay} from 'node:timers/promises';
 
 export const channels=['stable','preview'], maxIndex=12*1024**2, maxPackage=1536*1024**2;
 export const uuid=/^[a-f0-9]{8}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{12}$/;
-export const asset=(channel,platform)=>'arachne-'+channel+'-'+platform;
+export const asset=(channel,platform)=>'chromove-'+channel+'-'+platform;
 export const sha=data=>createHash('sha256').update(data).digest('hex');
 export const readJson=async file=>JSON.parse(await fs.readFile(file,'utf8'));
 export function ensure(ok,msg='更新清单无效'){if(!ok)throw Error(msg);}
@@ -72,6 +72,11 @@ export function decode(bytes,host,channel){
   });
   ensure(offset<=maxPackage&&total<=3*1024**3);
   ensure(names.has('workbench/console/server.mjs')&&names.has('workspace-paths.json'),'工作台组件不完整');
+  if(host.platform==='windows-x64'){
+    for(const name of ['arachne-paint-tools.exe','arachne_paint.dll','arachne.exe','public/paint.html','public/app-version.mjs',
+      'seed/projects/d79dcdd3-fd07-4482-842e-1aba21cf2332/project.json'])
+      ensure(names.has('workbench/console/'+name),'缺少更新组件 · '+name);
+  }
   return {...m,files,bytes,total,length:offset};
 }
 export async function digest(file){
@@ -91,11 +96,28 @@ export async function walk(root,dir=''){
 }
 export async function verified(root,f){
   const file=path.join(root,f.name),s=await fs.lstat(file).catch(()=>null);
-  return !!s?.isFile()&&s.size===f.size&&(!f.exec||process.platform==='win32'||(s.mode&0o111)!==0)&&await digest(file)===f.hash;
+  return !!s?.isFile()&&s.size===f.size&&(!f.exec||process.platform==='win32'||(s.mode&0o111)!==0)&&
+    (f.size<=256*1024?sha(await fs.readFile(file)):await digest(file))===f.hash;
 }
-export async function checkTree(root,m){
+// Bound disk pressure and preserve the manifest order when constructing ranges.
+export async function verifyFiles(root,files,signal){
+  const valid=new Array(files.length);
+  let cursor=0;
+  async function next(){
+    while(cursor<files.length){
+      signal?.throwIfAborted();
+      const i=cursor++;
+      valid[i]=await verified(root,files[i]);
+    }
+  }
+  await Promise.all(Array.from({length:Math.min(6,files.length)},next));
+  return valid;
+}
+export async function checkTree(root,m,signal){
   ensure((await fs.lstat(root)).isDirectory()&&(await walk(root)).length===m.files.length,'工作台文件数量变化');
-  for(const f of m.files)ensure(await verified(root,f),'更新文件校验失败 · '+f.name);
+  const results=await verifyFiles(root,m.files,signal);
+  const failed=results.indexOf(false);
+  if(failed>=0)throw Error('更新文件校验失败 · '+m.files[failed].name);
 }
 export const stateFile=dir=>path.join(dir,'state.json');
 export async function state(dir){

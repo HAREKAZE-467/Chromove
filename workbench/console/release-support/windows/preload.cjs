@@ -7,6 +7,7 @@ contextBridge.exposeInMainWorld('arachneDesktop',Object.freeze({
     const path=webUtils.getPathForFile(file);
     return path&&/\.obj$/i.test(path)?ipcRenderer.invoke('chromove:open-model','obj',path):null;
   },
+  updates:action=>ipcRenderer.invoke('chromove:updates',action),
   creativeAPI:q=>ipcRenderer.invoke('chromove:creative-api',q),
   storage:q=>ipcRenderer.invoke('chromove:storage',q),
   chooseDirectory:()=>ipcRenderer.invoke('chromove:directory'),

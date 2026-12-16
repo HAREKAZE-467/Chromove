@@ -4,7 +4,7 @@ import {APP_VERSION} from './public/app-version.mjs';
 import {uuid,ensure,channels,atomic,readJson,compare,state,stateFile,slotInfo,maxPackage} from './update-format.mjs';
 import {stage,offlineIndex,discover,plan,mirror} from './update-transfer.mjs';
 
-const defaults={channel:'stable',mode:'manual',locked:false,mirror:'',backup:''};
+const defaults={channel:'preview',mode:'check',locked:false,mirror:'',backup:''};
 const empty={version:APP_VERSION,enabled:false,settings:defaults,phase:'idle',history:[]};
 const option=s=>Object.fromEntries(Object.keys(defaults).map(k=>[k,s[k]??defaults[k]]));
 export function updateCenter({host,dir,root,version=APP_VERSION,locate=discover,transfer=stage}){
@@ -44,7 +44,12 @@ export function updateCenter({host,dir,root,version=APP_VERSION,locate=discover,
     allowed(s,m);
     const report=(received,total,phase='download')=>{progress={phase,received,total};};
     report(0,full||source.offline?m.length:source.summary.bytes);
-    await transfer({...source,dir,root,signal,progress:report,full});
+    try{await transfer({...source,dir,root,signal,progress:report,full});}
+    catch(e){
+      // Re-plan on retry if the installed files changed or became unreadable.
+      if(!signal.aborted)delete source.delta;
+      throw e;
+    }
     signal.throwIfAborted();
     const current=await state(dir);allowed(current,m);
     ensure(current.active===s.active&&current.channel===s.channel,'版本或渠道已变化');
@@ -56,12 +61,14 @@ export function updateCenter({host,dir,root,version=APP_VERSION,locate=discover,
     offer=null;
     const found=await locate(host,option(s),signal),{m}=found;
     const newer=compare(m.version,version)>0;
-    const bytes=newer?(await plan(root,m,signal)).bytes:0;
+    if(newer)progress={phase:'plan'};
+    const delta=newer?await plan(root,m,signal):null;
+    const bytes=delta?.bytes??0;
     signal.throwIfAborted();
-    offer={...found,summary:{version:m.version,notes:m.notes,bytes,total:m.length,newer}};
+    offer={...found,delta,summary:{version:m.version,notes:m.notes,bytes,total:m.length,newer}};
     s.checked=Date.now();
     if(automatic&&newer&&s.mode==='auto'&&!s.locked){
-      // Commit the daily check together with the pending slot. An interrupted
+      // Commit the scheduled check together with the pending slot. An interrupted
       // download can resume on the next timer tick, except after a user pause.
       try{await prepare(s,offer,signal);}
       catch(error){
@@ -130,7 +137,7 @@ export function updateCenter({host,dir,root,version=APP_VERSION,locate=discover,
   async function auto(){
     if(job||mutating)return;
     const snapshot=revision,s=await state(dir);
-    if(snapshot===revision&&!job&&!mutating&&!s.pending&&!s.trial&&!s.locked&&['check','auto'].includes(s.mode)&&(!s.checked||Date.now()-s.checked>=86400000))
+    if(snapshot===revision&&!job&&!mutating&&!s.pending&&!s.trial&&!s.locked&&['check','auto'].includes(option(s).mode)&&(!s.checked||Date.now()-s.checked>=6*3600000))
       return start(signal=>check(s,signal,true));
   }
   return {status,action,auto,stop:()=>job?.abort()};

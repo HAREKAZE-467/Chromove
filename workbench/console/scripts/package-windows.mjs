@@ -11,10 +11,13 @@ import metadata from '../release-support/windows/app.json' with {type:'json'};
 import {windowsSigning} from './windows-signing.mjs';
 import {windowsMenuIcons} from './windows-menu-icons.mjs';
 import {APP_VERSION,PACKAGE_VERSION} from '../public/app-version.mjs';
+import {generateUpdate,signingKey} from './update-release.mjs';
 import {stageWorkbench} from './stage-workbench.mjs';
 import {Data,NtExecutable,NtExecutableResource,Resource} from 'resedit';
 
 const root=path.resolve(import.meta.dirname,'..');
+const signing=process.env.CHROMOVE_UPDATE_KEY?await signingKey(process.env.CHROMOVE_UPDATE_KEY):null;
+if(!signing)console.warn('未配置 CHROMOVE_UPDATE_KEY，本次构建禁用在线更新');
 const output=path.resolve(process.env.ARACHNE_PACKAGE_OUTPUT_DIR||path.join(root,'release'));
 const cache=path.resolve(process.env.ARACHNE_WIN_RUNTIME_CACHE||path.join(os.tmpdir(),'arachne-windows-runtime'));
 const baseName=metadata.productName+'-'+APP_VERSION+'-windows-x64';
@@ -92,7 +95,7 @@ try{
   const native=path.join(root,'release-support/windows'),app=path.join(resources,'app');
   await copy(path.join(native,'app.json'),path.join(app,'package.json'));
   await write(path.join(app,'menu-icons.json'),await windowsMenuIcons());
-  for(const name of ['main.mjs','preload.cjs','project-file.mjs','arcd-document.ico','window-state.mjs','download-target.mjs','close-check.mjs','native-service.mjs','work-directory.mjs'])await copy(path.join(native,name),path.join(app,name));
+  for(const name of ['main.mjs','updates.mjs','preload.cjs','project-file.mjs','arcd-document.ico','window-state.mjs','download-target.mjs','close-check.mjs','native-service.mjs','work-directory.mjs'])await copy(path.join(native,name),path.join(app,name));
   run(hostTool,['release-ico',
     path.join(native,'arachne-desktop.png'),path.join(app,'arachne.ico'),'--desktop']);
   const runtime=path.join(bundle,'electron.exe');
@@ -120,12 +123,18 @@ try{
   const sourceCommit=run('git',['rev-parse','HEAD'],{stdio:'pipe',encoding:'utf8'}).trim();
   const sourceDirty=Boolean(run('git',['status','--porcelain'],{stdio:'pipe',encoding:'utf8'}).trim());
   const info={version:APP_VERSION,packageVersion:PACKAGE_VERSION,buildId:randomUUID(),sourceCommit,sourceDirty,platform:'windows-x64',
-    electron,inputs,created:new Date().toISOString()};
+    electron,inputs,updateKey:signing?.updateKey,created:new Date().toISOString()};
   await write(path.join(resources,'build-info.json'),info);
 
   const signer=windowsSigning();
   if(signer)for(const file of ['Chromove.exe','bin/arachne.exe','resources/workspace/workbench/console/arachne-paint-tools.exe',
     'resources/workspace/workbench/console/arachne_paint.dll'])signer.sign(path.join(bundle,file));
+  if(signing){
+    await copy(path.join(bundle,'bin','arachne.exe'),path.join(consoleOut,'arachne.exe'));
+    await generateUpdate({workspace,output,host:info,key:signing.key,
+      channel:process.env.CHROMOVE_UPDATE_CHANNEL||'preview',
+      notes:process.env.CHROMOVE_UPDATE_NOTES||''});
+  }
   console.log('Compressing Windows desktop package');
   const packed=path.join(staging,baseName+'.zip');
   run(hostTool,['pack-release',bundle,packed]);
