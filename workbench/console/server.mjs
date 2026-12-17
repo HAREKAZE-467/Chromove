@@ -5,6 +5,7 @@ import {projectBrief} from './project-brief.mjs';
 import {createUsage} from './automation-usage.mjs';
 import {createCredentials} from './automation-credentials.mjs';
 import {creativeService} from './creative-service.mjs';
+import {assetReferences,designIndex} from './design-objects.mjs';
 import {copyCandidateLayer} from './paint.mjs';
 import {createImageServices,png as previewPng} from './model-services.mjs';
 import {createAgentManager} from './agent-connections.mjs';
@@ -16,15 +17,18 @@ import {installedProfileCatalog} from './installed-color-profiles.mjs';
 import {createGeometryQueue} from './geometry-queue.mjs';
 import {importModelProject,updateProjectGlb} from './model-registration.mjs';
 import {agentPlan} from './agent-plan.mjs';
+import {meshChunks,previewType} from './public/mesh-wire.mjs';
+import {stopCompute} from './native-compute.mjs';
 import {editProjectMesh,stopMeshWorker,checkImport,inspectReplacement} from './mesh-edit.mjs';
 import {activityJournal} from './chromove-activity.mjs';
 import {cliActivity} from './cli-activity.mjs';
+import {imageReferences} from './library-references.mjs';
 import {createPersonalLibrary} from './personal-library-store.mjs';
 import {APP_VERSION,PACKAGE_VERSION} from './public/app-version.mjs';
 import {modelUploadLimit,planFileUpload} from './public/uv-selection-geometry.mjs';
 import {stageMultipartUpload,stageRawUpload} from './file-upload.mjs';
 import {saveProjectModel,preparePaintGeometry,prepareModelGeometry,modelGeometryStatus,modelGeometryLog,stopModelGeometry} from './project-model.mjs';
-import {inspectPaint,runPaintCommands,previewDrawing,withSlotAssets,textureSetDocument,tileBasePreview,placeSourceMark,PAINT,createPaint,initializeTemplate,savePaintCopy,rebindMeshMasks,createBoards,modelViewOperation,importDesign,importPaint,importBinaryPaint,openDocumentPhoto,importDocumentPhoto,importPaintMaps,meshMapOperation,livePaintInput,savePaintText,previewImageText,importPaintFont,paintFontFile,restorePaint,imageDocumentInput,imageMoveTilesInput,imageEdgeViewInput,imageClipboardInput,imageExportInput,imageLayoutProbeInput,bakeImageLayers,captureImageCloneSource,sampleImageSelection,checkPaintPreview,validateProjectPaint,writeModelGlb,measurePanels} from './paint.mjs';
+import {inspectPaint,runPaintCommands,previewDrawing,withSlotAssets,textureSetDocument,tileBasePreview,placeSourceMark,PAINT,createPaint,initializeTemplate,savePaintCopy,rebindMeshMasks,createBoards,modelViewOperation,designTheme,importDesign,importPaint,importBinaryPaint,openDocumentPhoto,importDocumentPhoto,importPaintMaps,meshMapOperation,livePaintInput,savePaintText,previewImageText,importPaintFont,paintFontFile,restorePaint,imageDocumentInput,imageMoveTilesInput,imageEdgeViewInput,imageClipboardInput,imageExportInput,imageLayoutProbeInput,bakeImageLayers,captureImageCloneSource,sampleImageSelection,checkPaintPreview,validateProjectPaint,writeModelGlb,measurePanels} from './paint.mjs';
 import {livePaint,liveUvGuide,stopLivePaint,tryCoveragePreview,textureCacheStats} from './paint-live.mjs';
 import {assetPreview} from './asset-preview.mjs';
 import {resolvePaintRenderSettings} from './render-options.mjs';
@@ -253,7 +257,7 @@ function receiveModelFiles(req,format,options){
     return importModelProject(input,scratch,format,{...settings,attachments});
   });
 }
-function receiveMaterialFiles(req,id,{revision,maxBytes,sizeError,formatError,fileLimit},pattern=false,stroke,ddsSlot){
+function receiveMaterialFiles(req,id,{revision,maxBytes,sizeError,formatError,fileLimit},pattern=false,stroke,ddsSlot,replacement){
   return withFileImport(req,maxBytes,sizeError,async(scratch,parts)=>{
     const doc=read(id);
     if(doc.workflowType!==PAINT)throw Error('请选择涂装工程');
@@ -261,7 +265,7 @@ function receiveMaterialFiles(req,id,{revision,maxBytes,sizeError,formatError,fi
     const {image:images}=await stageMultipartUpload(parts,scratch,
       req.headers['content-type'],'material',fileLimit,formatError,maxBytes,sizeError);
     const files=planFileUpload({operation:'materialFiles',images});
-    return importPaintMaps(id,revision,files,scratch,pattern,stroke,ddsSlot);
+    return importPaintMaps(id,revision,files,scratch,pattern,stroke,ddsSlot,replacement);
   },projectDir(id));
 }
 function file(res,p){if(!fs.existsSync(p)||!fs.statSync(p).isFile()){send(res,404,{error:'文件不存在'});return;}res.writeHead(200,{'Content-Type':mime(p),'Cache-Control':'no-cache','X-Content-Type-Options':'nosniff'});fs.createReadStream(p).pipe(res);}
@@ -281,7 +285,8 @@ const server=http.createServer(async(req,res)=>{
     if(req.headers.origin&&![local,`http://localhost:${PORT}`].includes(req.headers.origin)){send(res,403,{error:'拒绝跨来源访问'});return;}
     const url=new URL(req.url,local);
     const incoming=/^\/api\/projects\/([\w-]{1,100})\/(paint|part-edit)(?:\/([^/]+))?/.exec(url.pathname);
-    if(req.method==='POST'&&incoming&&req.headers['x-arachne-client']==='arachne-cli'&&
+    const controlled=['chromove-assistant','arachne-cli'].includes(req.headers['x-arachne-client']);
+    if(req.method==='POST'&&incoming&&controlled&&
       !['preview','live','material-preview','image-export'].includes(incoming[3])&&journal.held(incoming[1])){
       send(res,409,{code:'conflict',error:'人工接管中，外部写入已暂停'});return;
     }
@@ -344,7 +349,7 @@ const server=http.createServer(async(req,res)=>{
       const project=modelFormat==='glb'
         ?await receiveGlb(req,(input,scratch)=>{
           const {name,material,preserveTextures}=options;
-          return importModelProject(input,scratch,modelFormat,{name,material,preserveTextures,workingColorSpace,initialize,gameTemplate:params.get('template')==='game'});
+          return importModelProject(input,scratch,modelFormat,{name,material,preserveTextures,workingColorSpace,initialize,wt:params.get('wt'),gameTemplate:params.get('template')==='game'});
         },options)
         :await receiveModelFiles(req,modelFormat,{...options,workingColorSpace,initialize});
       send(res,201,project);return;
@@ -375,7 +380,9 @@ const server=http.createServer(async(req,res)=>{
       const params=url.searchParams;
       const stroke=params.has('udimSlot')||params.has('udimChannel')?
         {slot:params.get('udimSlot'),channel:params.get('udimChannel')}:null;
-      send(res,201,await receiveMaterialFiles(req,materialUpload[1],options,params.get('pattern')==='1',stroke,params.get('ddsSlot')));return;
+      const replacement=params.has('replaceLayer')?{
+        id:params.get('replaceLayer'),slot:params.get('replaceSlot'),channel:params.get('replaceChannel')}:null;
+      send(res,201,await receiveMaterialFiles(req,materialUpload[1],options,params.get('pattern')==='1',stroke,params.get('ddsSlot'),replacement));return;
     }
     if(['POST','PUT','PATCH','DELETE'].includes(req.method)&&!String(req.headers['content-type']).startsWith('application/json')){send(res,415,{error:'写操作需要JSON'});return;}
     const parts=url.pathname.split('/').filter(Boolean).map(decodeURIComponent);
@@ -452,6 +459,11 @@ const server=http.createServer(async(req,res)=>{
     }
     if(parts[1]==='personal-library'){
       if(req.method==='GET'&&parts.length===2){send(res,200,personalLibrary.read());return;}
+      if(req.method==='GET'&&parts.length===4&&parts[3]==='references'){
+        const {items}=personalLibrary.read(),item=Object.hasOwn(items,parts[2])&&items[parts[2]];
+        if(item?.kind!=='images')throw Error('请选择个人库图片');
+        send(res,200,await imageReferences(item.image,list(),read));return;
+      }
       if(req.method==='GET'&&parts.length===5&&parts[3]==='assets'){file(res,personalLibrary.assetFile(parts[2],parts[4]));return;}
       if(req.method==='POST'&&parts.length===3&&['save','rename','update','remove','saveImages','updateImages'].includes(parts[2])){send(res,200,personalLibrary[parts[2]](await body(req)));return;}
       send(res,404,{error:'个人库操作不存在'});return;
@@ -725,7 +737,7 @@ const server=http.createServer(async(req,res)=>{
     // A POST may wait for its body while another request edits this project.
     // Read the revision once the body is available.
     const paintWrite=action==='paint'&&req.method==='POST';
-    const paintInput=paintWrite?await body(req,operation==='model-view'?130*1024*1024:operation==='artboards'?34*1024*1024:operation==='design-layers'?112*1024*1024:operation==='assets'?64*1024*1024+65536:undefined):undefined;
+    const paintInput=paintWrite?await body(req,operation==='model-view'?130*1024*1024:operation==='artboards'?34*1024*1024:['design-layers','theme'].includes(operation)?112*1024*1024:operation==='assets'?64*1024*1024+65536:undefined):undefined;
     if(action==='paint'&&operation==='save-checkpoint'&&parts.length===5){
       if(req.method==='GET')send(res,200,readProjectCheckpoint(id));
       else if(paintWrite)send(res,200,saveProjectCheckpoint(id,paintInput?.revision,paintInput?.name));
@@ -752,6 +764,9 @@ const server=http.createServer(async(req,res)=>{
     const version=livePreview?view.version:paintWrite&&deferredPaintReplies.has(operation)?projectFileVersion(id):null;
     const doc=view?.document??read(id);
     if(action==='paint'&&doc.workflowType===PAINT){
+      if(req.method==='GET'&&operation==='design-index'&&parts.length===5){
+        send(res,200,designIndex(doc));return;
+      }
       if(paintWrite&&operation==='agent-plan'&&parts.length===5){
         if(req.headers.origin!==local&&req.headers.origin!=='http://localhost:'+PORT)throw Error('请从工作台检查操作');
         send(res,200,await agentPlan(doc,paintInput));return;
@@ -772,6 +787,11 @@ const server=http.createServer(async(req,res)=>{
       if(req.method==='GET'&&operation==='assets'&&parts.length===6){
         const a=doc.paint.assets[parts[5]];if(!a)throw Error('涂装素材不存在');
         file(res,path.join(projectDir(id),'assets',a.file));return;
+      }
+      if(req.method==='GET'&&operation==='assets'&&parts.length===7&&parts[6]==='references'){
+        const report=await assetReferences(doc,parts[5]);
+        if(currentProjectHead(id).value!==report.revision){send(res,409,{error:'工程已变化，请重新查询素材'});return;}
+        send(res,200,report);return;
       }
       if(req.method==='GET'&&operation==='assets'&&parts.length===7&&parts[6]==='preview'){
         const assetId=parts[5],a=Object.hasOwn(doc.paint.assets,assetId)?doc.paint.assets[assetId]:null;
@@ -802,6 +822,9 @@ const server=http.createServer(async(req,res)=>{
       }
       if(req.method!=='POST'){send(res,405,{error:'方法不支持'});return;}
       const b=paintInput;
+      if(operation==='theme'&&parts.length===5){
+        send(res,200,await designTheme(doc,b));return;
+      }
       if(operation==='texture-export'&&parts.length===5){
         await exportChannel(doc,b,res,()=>paintRevisionMatches(doc,version));return;
       }
@@ -828,8 +851,15 @@ const server=http.createServer(async(req,res)=>{
         res.end(pixels);return;
       }
       if(operation==='commands'){
-        const result=await runPaintCommands(doc,b,{deferred:true,receipt:url.searchParams.get('receipt')==='1'});
+        if(controlled&&journal.held(id)){send(res,409,{code:'conflict',error:'人工接管中'});return;}
+        const receipt=url.searchParams.get('receipt');
+        const result=await runPaintCommands(doc,b,{deferred:true,receipt:receipt==='design'?'design':receipt==='1'});
         notifyCli(req,id,'commands',b,result,doc.source.material);
+        if(req.headers['x-arachne-client']!=='arachne-cli'&&
+          (controlled||b.operations?.some(o=>['component','version','globalStyle'].includes(o?.op)))){
+          const event=cliActivity('commands',b,result,doc.source.material);
+          if(event)journal.record(id,{...event,phase:'commit',source:controlled?'工作台助手':'人工'});
+        }
         send(res,200,result);
         return;
       }
@@ -985,6 +1015,8 @@ const server=http.createServer(async(req,res)=>{
             input.paint.layers=input.paint.layers.map(l=>l.id===copy.id?{...l,image:key}:l);
           }
           const options={signal:controller.signal,gzip,onCache:value=>{cache=value;}};
+          const started=process.env.CHROMOVE_PREVIEW_TIMING==='1'?performance.now():undefined;
+          let renderStarted;
           let pixels=b.artwork||copy?null:await tryCoveragePreview(scoped,input,options);
           if(pixels===null){
             if(res.destroyed||controller.signal.aborted)return;
@@ -993,6 +1025,7 @@ const server=http.createServer(async(req,res)=>{
             if(res.destroyed||controller.signal.aborted)return;
             if(!paintRevisionMatches(doc,version)){res.writeHead(204);res.end();return;}
             const geometryInput={source:geometry.source,surfaceSources:geometry.surfaceSources};
+            if(started!==undefined)renderStarted=performance.now();
             pixels=textDraft?await previewImageText(scoped,{revision:b.revision,documentId:b.documentId,resolution,textDraft:b.textDraft},{
               signal:controller.signal,materialInput:next=>({...livePaintInput(next,b),...geometryInput})
             }):await livePaint({...input,...geometryInput},options);
@@ -1001,6 +1034,8 @@ const server=http.createServer(async(req,res)=>{
           if(!paintRevisionMatches(doc,version)){res.writeHead(204,{'Cache-Control':'no-store'});res.end();return;}
           const headers={'Content-Type':'application/octet-stream','Cache-Control':'no-store',
             'X-Paint-Resolution':String(resolution),'X-Paint-Revision':String(b.revision)};
+          if(renderStarted!==undefined)headers['Server-Timing']='prepare;dur='+(renderStarted-started).toFixed(2)+
+            ', preview;dur='+(performance.now()-renderStarted).toFixed(2);
           if(resolution===4096)headers.Vary='Accept-Encoding';
           if(cache){
             headers['X-Paint-Cache']=cache;
@@ -1057,6 +1092,13 @@ const server=http.createServer(async(req,res)=>{
       if(operation==='model'){send(res,200,await saveProjectModel(doc,b));return;}
       if(operation==='mesh-edit'&&parts.length===5){
         const result=await editProjectMesh(doc,b);
+        if(b.preview&&b.previewEncoding==='binary32'&&result.parts?.[0]?.encoding==='binary32'){
+          const chunks=meshChunks(result);
+          res.writeHead(200,{'Content-Type':previewType,'Cache-Control':'no-store','X-Content-Type-Options':'nosniff',
+            'Content-Length':chunks.reduce((sum,chunk)=>sum+chunk.byteLength,0)});
+          for(const chunk of chunks)res.write(chunk);
+          res.end();return;
+        }
         notifyCli(req,id,'mesh',b,result);
         send(res,200,result);return;
       }
@@ -1071,7 +1113,8 @@ const server=http.createServer(async(req,res)=>{
         send(res,201,url.searchParams.get('receipt')==='1'
           ?{revision:result.document.revision,layerId:result.layerId}:result);
       }
-      else if(operation==='preview'||operation==='draft')send(res,202,submit(id,operation==='draft'?'paint-draft':'paint-preview',b.revision,b.requestId));
+      else if(operation==='preview'||operation==='draft')send(res,202,submit(id,operation==='draft'?'paint-draft':'paint-preview',b.revision,b.requestId,
+        null,null,operation==='preview'?{previewMaterials:b.previewMaterials}:null));
       else if(operation==='save-copy'){
         const {links}=currentLinks(projectDir(id),doc);
         const copy=await savePaintCopy(doc,b);
@@ -1165,7 +1208,7 @@ async function shutdown(code=0){
   stopping=true;
   agents.dispose();imageServices.dispose();creative.dispose();
   server.close();meshMapQueue.close();meshMapShutdown.abort();
-  stopLivePaint();stopViewport();stopModelGeometry();stopMeshWorker();
+  stopLivePaint();stopViewport();stopModelGeometry();stopMeshWorker();stopCompute();
   try{flushAllProjects();}
   catch(error){console.error('退出前写入工程恢复草稿失败',error);code=1;}
   try{await stop();}

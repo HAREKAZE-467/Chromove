@@ -1,4 +1,5 @@
 // SPDX-License-Identifier: GPL-3.0-only
+import {splitPenCubic} from './uv-selection-geometry.mjs';
 import {pathPatch,editAnchor} from './chromove-vector.mjs';
 
 export const seamId='uvSeamPath';
@@ -44,7 +45,7 @@ export function assertSeamSource(source,route){
   }))throw Error('分段或模型已改变，请使用「精修路径」编辑各段');
 }
 
-export function editSeamAnchor(curve,selected,action,segments){
+export function editSeamAnchor(curve,selected,action,segments,position=.5){
   const n=curve.anchors.length;
   if(action==='corner')return editAnchor(curve,selected,action);
   const anchors=structuredClone(curve.anchors);
@@ -58,7 +59,7 @@ export function editSeamAnchor(curve,selected,action,segments){
     return {geometry:{...curve,anchors},selected};
   }
   const index=Math.min(selected,segments.length-1),segment=segments[index];
-  if(!segment?.into)return editAnchor(curve,selected,action);
+  if(!segment?.into)return editAnchor(curve,selected,action,position);
   if(n>=256)throw Error('每条路径最多 256 个节点');
   const {into,back}=segment;
   const a=anchors[index],b=anchors[(index+1)%n];
@@ -67,11 +68,10 @@ export function editSeamAnchor(curve,selected,action,segments){
   const d=into(b.point);
   // If the half-way point is on the shared edge, split the first
   // fragment instead. A node on the cut would have two UV positions.
-  const t=Math.abs(segment.cut-.5)<1e-5?segment.cut*.5:.5;
-  const lerp=(p,q)=>p.map((x,i)=>x+(q[i]-x)*t);
-  const l=lerp(a.point,pos(a,'outgoing')),r=lerp(into(pos(b,'incoming')),d);
-  const m=lerp(pos(a,'outgoing'),into(pos(b,'incoming')));
-  const u=lerp(l,m),w=lerp(m,r),p=lerp(u,w);
+  const onCut=Math.abs(segment.cut-position)<1e-5;
+  if(onCut&&position!==.5)throw Error('插入位置位于接缝上，请调整分段位置');
+  const t=onCut?segment.cut*.5:position;
+  const [l,u,p,w,r]=splitPenCubic(a.point,pos(a,'outgoing'),into(pos(b,'incoming')),d,t);
   const map=segment.cut<t?back:q=>q;
   a.outgoing=v(l,a.point);b.incoming=v(back(r),b.point);
   const point=map(p);

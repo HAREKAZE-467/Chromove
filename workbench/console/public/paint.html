@@ -102,16 +102,22 @@
       <button id="redo" type="button">重做 <kbd data-shortcut="Mod+Shift+Z" aria-hidden="true">⇧⌘Z</kbd></button>
       <button id="open-history" type="button">历史记录</button>
       <hr>
-      <button id="design-catalog" type="button">素材索引…</button>
-      <button id="design-tile" type="button">无缝纹理…</button>
-      <button id="design-finish" type="button">图层效果与材质…</button>
-      <button id="design-repeat" type="button">沿路径排列…</button>
       <button id="cut-image-selection" type="button" hidden>剪切选区 <kbd data-shortcut="Mod+X" aria-hidden="true">⌘ / Ctrl + X</kbd></button>
       <button id="copy-merged-image" type="button" hidden>合并复制 <kbd data-shortcut="Mod+Shift+C" aria-hidden="true">⇧⌘C</kbd></button>
       <button id="paste-image-in-place" type="button" hidden>原位粘贴 <kbd data-shortcut="Mod+Shift+V" aria-hidden="true">⌘ / Ctrl + Shift + V</kbd></button>
       <hr>
       <button id="open-command-favorites" type="button" aria-haspopup="dialog">快速收藏 <kbd aria-hidden="true">Q</kbd></button>
       <button id="open-command-picker" type="button" aria-haspopup="dialog">搜索命令 <kbd aria-hidden="true">F3</kbd></button>
+    </div></details>
+    <details id="design-menu" class="paint-menu" name="paint-menubar-menu"><summary>设计</summary><div class="paint-menu-content">
+      <button id="design-styles" type="button">全局样式…</button>
+      <button id="design-theme" type="button">主题与跨模型布局…</button>
+      <button id="design-versions" type="button">方案与快照…</button>
+      <button id="design-components" type="button">组件与实例…</button>
+      <button id="design-catalog" type="button">素材索引…</button>
+      <button id="design-tile" type="button">无缝纹理…</button>
+      <button id="design-finish" type="button">图层效果与材质…</button>
+      <button id="design-repeat" type="button">沿路径排列…</button>
     </div></details>
     <details class="paint-menu" name="paint-menubar-menu"><summary>渲染</summary><div class="paint-menu-content">
       <button id="open-artboards" type="button" aria-haspopup="dialog">海报与多画板…</button>
@@ -802,6 +808,7 @@
         <small>以下设置用于整个包。匹配到的模板条目优先保留原指令和目标主名，TGA 引用统一改为 DDS。</small>
         <div class="wt-row">
           <label>包名 <input data-wt="bundle" type="text" placeholder="默认首套主名"></label>
+          <button type="button" data-wt="localTemplate" hidden>本机 UserSkins…</button>
           <label>导入 BLK <input data-wt="import" type="file" accept=".blk"></label>
         </div>
         <div data-wt="conflicts"></div>
@@ -822,6 +829,8 @@
       <output data-wt="status" role="status"></output>
       <div class="wt-row" id="wt-actions">
         <button type="button" data-wt="inspect" disabled>预览 DDS 通道</button>
+        <button type="button" data-wt="direct" hidden title="直接安装到本机 UserSkins，不覆盖已有涂装">4K → WT · 直装到游戏</button>
+        <button type="button" data-wt="install" hidden>安装到 UserSkins…</button>
         <button type="button" class="primary" data-wt="save" disabled>导出 DDS + BLK</button>
         <button type="button" data-wt="cancel" hidden>取消导出</button>
       </div>
@@ -945,6 +954,24 @@
       <small id="new-template-hint"></small>
       <label hidden>画布宽度（px）<input id="new-canvas-width" type="number" min="1" max="4096" required></label>
       <label hidden>画布高度（px）<input id="new-canvas-height" type="number" min="1" max="4096" required></label>
+      <details id="wt-local-source" hidden>
+        <summary>战争雷霆 · 本机游戏资源</summary>
+        <small role="status"></small>
+        <button type="button" data-action="detect">重新检测</button>
+        <button type="button" data-action="choose" title="支持游戏根目录、win64、UserSkins 或 Steam 库">选择游戏目录…</button>
+        <div data-wt-search hidden>
+          <input type="search" maxlength="96" placeholder="搜索载具名称、型号或内部标识" aria-label="搜索本机载具" autocomplete="off" spellcheck="false">
+          <div class="wt-pages">
+            <span aria-live="polite"></span>
+            <button type="button" data-prev disabled>上一页</button>
+            <button type="button" data-next disabled>下一页</button>
+          </div>
+          <div data-results role="group" aria-label="载具搜索结果"></div>
+          <small data-picked hidden></small>
+          <select data-wt-model aria-label="本机模型" style="width:100%" hidden></select>
+          <button type="button" data-wt-build class="primary" hidden>拆包并新建涂装工程</button>
+        </div>
+      </details>
       <div id="new-paint-model-drop" class="project-file-drop" role="group" aria-label="模型来源">
         <div><strong id="new-paint-model-label">导入自有模型</strong><small id="new-paint-model-size">拖入 GLB、glTF、OBJ 或 SVG 轮廓</small></div>
         <button type="button" id="model-folder-pick" title="查找文件夹及子文件夹内的模型和配套文件">选择文件夹</button>

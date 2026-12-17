@@ -11,6 +11,38 @@ function cubic(a,b,t){
   return a.point.map((v,i)=>u*u*(1+2*t)*v+t*t*(3-2*t)*b.point[i]+
     3*t*u*(u*(a.outgoing?.[i]||0)+t*(b.incoming?.[i]||0)));
 }
+// Rust overlay consumes polygons. Keep all rings if a single path cannot
+// represent the result. A compound result is available as a UV selection.
+function regionFor(nodes){
+  const polygon=[];
+  for(let i=0;i<nodes.length;i++){
+    const a=nodes[i],b=nodes[(i+1)%nodes.length];
+    const steps=a.outgoing||b.incoming?Math.min(16,Math.floor(1024/nodes.length)):1;
+    for(let j=0;j<steps;j++)polygon.push(cubic(a,b,j/steps).map(v=>Math.min(1,Math.max(0,v))));
+  }
+  const rect=uvBounds(polygon);
+  return rect[0]<rect[2]&&rect[1]<rect[3]?{rect,polygon}:null;
+}
+export function combineSurfacePaths(first,second,op){
+  if(!['add','subtract','intersect'].includes(op)||!first.closed||!second.closed||
+    first.anchors.length<3||second.anchors.length<3)throw Error('需要两个闭合轮廓');
+  const a=regionFor(first.anchors),b=regionFor(second.anchors);
+  if(!a||!b)throw Error('请绘制有面积的轮廓');
+  return outlineResult(combineUVSelections(a,b,op));
+}
+export function offsetSurfacePath(curve,pixels){
+  if(!curve.closed||curve.anchors.length<3)throw Error('请先闭合路径');
+  const input=regionFor(curve.anchors);
+  if(!input)throw Error('请绘制有面积的轮廓');
+  return outlineResult(offsetUVOutline(input,pixels));
+}
+function outlineResult(region){
+  if(!region)throw Error('结果为空，已保留原路径');
+  const [outer]=region.regions[0];
+  if(region.regions.length!==1||region.regions[0].length!==1||outer.length>256)
+    return {region};
+  return {path:{closed:true,anchors:outer.map(point=>({point}))}};
+}
 export function surfacePathOps(path,ink,name,source){
   const patch=pathPatch(path,ink,source?.layer);
   if(source)return [{op:'image',action:'updateLayer',documentId:source.id,layerId:source.layer.id,patch}];
@@ -72,7 +104,7 @@ function draw(svg,d,points,selected,ink,scale,handles,groups,fillPath){
           const flipX=ink.mirror?.includes('x')&&index%2===1;
           const flipY=ink.mirror==='y'?index===1:index>=2;
           const angle=(flipY?-1:1)*(flipX?180-ink.fillAngle:ink.fillAngle);
-          const g=add('linearGradient',{id,gradientTransform:'rotate('+angle+' .5 .5)'});
+          const g=ink.radialFill?add('radialGradient',{id}):add('linearGradient',{id,gradientTransform:'rotate('+angle+' .5 .5)'});
           for(const [offset,c] of [ink.fill,ink.fillEnd].entries())g.append(add('stop',{offset,'stop-color':c}));
           fill='url(#'+id+')';
         }
@@ -93,7 +125,7 @@ function draw(svg,d,points,selected,ink,scale,handles,groups,fillPath){
   });
 }
 import {createContextActions} from './area-chrome.mjs';
-import {uvBounds} from './uv-selection-geometry.mjs';
+import {nearestPenSegment,uvBounds,surfacePenShape,combineUVSelections,offsetUVOutline} from './uv-selection-geometry.mjs';
 export function createSurfacePen({stage,canvas,project,bridge,signal,hand,canStart,getModel,handHeld,report,selectRegion}){
   const element=(type,text)=>{const node=document.createElement(type);if(text)node.textContent=text;return node;};
   function button(label,fn,hint=label){
@@ -113,7 +145,46 @@ export function createSurfacePen({stage,canvas,project,bridge,signal,hand,canSta
   color.type='color';color.setAttribute('aria-label','UV 路径颜色');
   width.type='number';width.min='1';width.max='512';width.step='1';width.value='24';width.setAttribute('aria-label','UV 路径线宽');
   fill.type='checkbox';fillLabel.append(fill,'填充');
+  const inputSVG=element('input');inputSVG.type='file';inputSVG.accept='.svg,image/svg+xml';inputSVG.hidden=true;
+  const importSVG=button('导入 SVG',()=>inputSVG.click(),'单条静态轮廓，沿用当前钢笔样式，按 viewBox 居中等比放置');
+  inputSVG.onchange=async()=>{
+    const file=inputSVG.files?.[0],current=session;
+    inputSVG.value='';
+    if(!file||!owner||!current)return;
+    try{
+      if(file.size>512*1024)throw Error('SVG 轮廓最大 512 KiB');
+      const [{readSurfaceSVG},text]=await Promise.all([import('./chromove-surface-svg.mjs'),file.text()]);
+      if(session!==current||!owner||drag||writing||across||source||curve.anchors.length)return;
+      const next=readSurfaceSVG(text);
+      save();curve=next;selected=0;shape.value='pen';refresh();
+    }catch(error){if(owner&&session===current){warn=error.message;refresh();}}
+  };
+  let pendingRegion=null;
+  const combine=element('select');
+  combine.setAttribute('aria-label','路径布尔运算');
+  combine.title='拖出第二个形状进行布尔运算。曲线转为折线，可撤销恢复';
+  combine.add(new Option('编辑节点',''));
+  for(const [op,label] of [['add','合并'],['subtract','减去'],['intersect','相交']])
+    for(const [kind,title] of [['rectangle','矩形'],['ellipse','椭圆']])
+      combine.add(new Option(label+title,op+'-'+kind));
+  combine.onchange=()=>{pendingRegion=null;warn='';refresh();};
+  const useRegion=button('转为复合选区',()=>{
+    if(!pendingRegion||writing||drag)return;
+    if(!selectRegion(pendingRegion)){report('当前无法建立选区');return;}
+    pendingRegion=null;leave();stage.focus({preventScroll:true});
+  },'结束当前路径草稿，将全部轮廓和孔洞转为 UV 选区，原工程图层保持不变');
+  const shape=element('select');
+  shape.setAttribute('aria-label','起始形状');
+  shape.title='拖出可编辑轮廓，按 Shift 保持 UV 宽高相同';
+  for(const [id,title] of [['pen','钢笔'],['rectangle','矩形'],['ellipse','椭圆']])shape.add(new Option(title,id));
+  shape.onchange=()=>refresh();
   const smooth=button('平滑',()=>modify('smooth')),corner=button('尖角',()=>modify('corner'));
+  const position=element('input'),positionLabel=element('label');
+  position.type='number';position.min='1';position.max='99';position.step='1';position.value='50';position.required=true;
+  position.setAttribute('aria-label','曲线分段位置');
+  position.title='从选中节点起按曲线参数分段，范围为 1 至 99，默认 50 为中点';
+  positionLabel.append('分段 ',position,'%');
+  position.oninput=()=>refresh();
   const split=button('加中点',()=>modify('split')),remove=button('删点',drop);
   const close=button('闭合',()=>{save();curve.closed=!curve.closed;refresh();});
   const seam=button('跨缝描边',()=>{
@@ -124,8 +195,26 @@ export function createSurfacePen({stage,canvas,project,bridge,signal,hand,canSta
   const apply=button('生成路径',commit),exit=button('取消',cancel);
   let flatHandles={},modelHandles={};
   const effects=pathEffects(element,button,refresh);
+  const distanceField=element('input'),offsetLabel=element('label');
+  distanceField.type='number';distanceField.min='-512';distanceField.max='512';
+  distanceField.step='.25';distanceField.value='16';distanceField.required=true;
+  distanceField.setAttribute('aria-label','轮廓偏移像素');
+  distanceField.title='以 4096 像素画布为准，正数向外、负数向内，画布以外部分裁去';
+  distanceField.oninput=()=>refresh();
+  const applyOffset=button('偏移轮廓',()=>{
+    if(!owner||across||drag||writing||!curve.closed)return;
+    try{
+      const result=offsetSurfacePath(curve,distanceField.valueAsNumber);
+      pendingRegion=result.region||null;
+      if(result.path){save();curve=result.path;selected=0;combine.value='';}
+      else warn='偏移产生复合轮廓，原路径未改变，可转为复合选区';
+    }catch(error){pendingRegion=null;warn=error.message;}
+    refresh();
+  },'对闭合轮廓应用圆角偏移，曲线转为折线，可撤销');
+  offsetLabel.append('偏移 ',distanceField,' px');
+  effects.bar.append(offsetLabel,applyOffset);
   const getInk=()=>effects.ink(color.value,weight(),curve.closed&&fill.checked,across,writing,curve.closed);
-  tools.append(color,width,'px',seam,smooth,corner,split,remove,close,fillLabel,effects.toggle,apply,exit,notice,effects.bar);
+  tools.append(shape,importSVG,inputSVG,combine,useRegion,color,width,'px',seam,smooth,corner,positionLabel,split,remove,close,fillLabel,effects.toggle,apply,exit,notice,effects.bar);
   stage.before(tools);
   for(const input of [color,width,fill])input.oninput=()=>refresh();
   color.oninput=()=>{if(!fill.checked)effects.base.value=color.value;refresh();};
@@ -149,7 +238,7 @@ export function createSurfacePen({stage,canvas,project,bridge,signal,hand,canSta
     uvPoints=a.map(h=>local(h.point));
     pixels=mapped.map(visible);
     let d='',line='',gap=false,multi=false,previous;
-    const ink=getInk(),styled=!!ink.strokeEnd||ink.endWidth!=null,flatGroups=[],modelGroups=[];
+    const ink=getInk(),styled=!!ink.strokeEnd||ink.endWidth!=null||!!ink.dash||!!ink.outlineWidth||!!ink.motif||!!ink.lineCap||!!ink.lineJoin,flatGroups=[],modelGroups=[];
     flatHandles={};modelHandles={};
     const anchor=a[selected];
     for(const side of ['incoming','outgoing']){
@@ -195,7 +284,7 @@ export function createSurfacePen({stage,canvas,project,bridge,signal,hand,canSta
           if(styled&&lastUV){
             const length=distance(lastUV,uv);
             fs.push({from:local(lastUV),to:local(uv),length});
-            ms.push({from:previous&&point&&distance(point,previous)<model.host.clientWidth*.28?previous:null,to:point,length});
+            ms.push({from:model&&previous&&point&&distance(point,previous)<model.host.clientWidth*.28?previous:null,to:point,length});
           }
           lastUV=uv;
           if(!model)continue;
@@ -212,25 +301,39 @@ export function createSurfacePen({stage,canvas,project,bridge,signal,hand,canSta
       if(elapsed>24)sampleLimit=Math.max(12,Math.floor(sampleLimit/2));
       else if(elapsed<9)sampleLimit=Math.min(72,sampleLimit+6);
     }
-    seam.hidden=!model;seam.disabled=writing||!!source?.path||(!across&&!!(ink.mirror||ink.strokeEnd||ink.endWidth!=null||ink.fillEnd));seam.setAttribute('aria-pressed',String(across));
-    split.textContent=across?'加点':'加中点';
-    split.title=across?'沿所选曲线增加节点，避开接缝并保留轮廓':'加中点';
+    distanceField.disabled=writing||!!drag||across||!curve.closed;
+    applyOffset.disabled=distanceField.disabled||!distanceField.validity.valid||distanceField.valueAsNumber===0;
+    combine.hidden=across||!curve.closed||!!(drag?.shape&&!drag.operation);
+    combine.disabled=writing||!!drag;
+    useRegion.hidden=!pendingRegion||across;
+    shape.hidden=!!source||across||n>0&&!drag?.shape;shape.disabled=writing||!!drag;
+    importSVG.hidden=shape.hidden;importSVG.disabled=writing||!!drag;
+    seam.hidden=!model;seam.disabled=writing||!!source?.path||(!across&&!!(ink.mirror||ink.strokeEnd||ink.endWidth!=null||ink.fillEnd||ink.dash||ink.outlineWidth||ink.motif||ink.lineCap||ink.lineJoin));seam.setAttribute('aria-pressed',String(across));
+    split.textContent=across||position.valueAsNumber!==50?'加点':'加中点';
+    split.title=across?'沿所选曲线增加节点，避开接缝并保留轮廓':'在指定参数位置插入节点。也可 Ctrl 单击曲线直接加点';
     draw(flat,d,uvPoints,selected,ink,r.width/4096,flatHandles,flatGroups,fills);
     if(scene)draw(scene,line,pixels,selected,ink,3/weight(),modelHandles,modelGroups,null);
-    smooth.disabled=corner.disabled=split.disabled=selected==null||n<2||writing;
+    smooth.disabled=corner.disabled=position.disabled=selected==null||n<2||writing;
+    split.disabled=position.disabled||!position.validity.valid;
     remove.disabled=selected==null||writing;close.disabled=n<3||writing;
     close.textContent=curve.closed?'断开':'闭合';fill.disabled=!curve.closed||writing;
     apply.disabled=n<2||writing||!!problem;apply.textContent=source?'更新路径':'生成路径';
     exit.disabled=width.disabled=color.disabled=writing;
-    notice.textContent=warn||problem||(writing?'正在保存…':across&&n>=2?n+' 个节点 · '+parts.length+' 段描边 · Enter 确认':gap?'经过 UV 空隙，可开启跨缝描边':multi?'多处映射，检查共用区域':n?n+' 个节点 · 拖动改位置 · Shift 单调方向柄 · Enter 确认':model?'在模型或 UV 上单击加点':'在 UV 上单击加点');
+    notice.textContent=warn||problem||(writing?'正在保存…':across&&n>=2?n+' 个节点 · '+parts.length+' 段描边 · Enter 确认':gap?'经过 UV 空隙，可开启跨缝描边':multi?'多处映射，检查共用区域':n?n+' 个节点 · Ctrl 单击曲线加点 · Shift 单调方向柄 · Enter 确认':model?'在模型或 UV 上单击加点':'在 UV 上单击加点');
+    if(!shape.hidden&&shape.value!=='pen'&&!warn&&!problem)
+      notice.textContent='拖动生成闭合路径 · Shift 等宽高 · 松开后可改点';
+    if(!combine.hidden&&combine.value&&!warn&&!problem)
+      notice.textContent='拖动第二个轮廓 · 曲线转为可编辑折线 · Ctrl+Z 恢复';
     notice.toggleAttribute('data-warn',!!warn||!!problem||gap||multi);
   }
   const snapshot=()=>structuredClone({curve,selected});
   function save(state=snapshot()){
+    pendingRegion=null;
     if(history.length===80)history.shift();
     history.push(state);future=[];warn='';
   }
   function travel(redo){
+    pendingRegion=null;combine.value='';
     const from=redo?future:history;
     if(!from.length)return;
     (redo?history:future).push(snapshot());
@@ -238,8 +341,9 @@ export function createSurfacePen({stage,canvas,project,bridge,signal,hand,canSta
   }
   function modify(action){
     try{
-      const next=across&&action!=='corner'?editSeamAnchor(curve,selected,action,route(curve,weight()).segments):
-        editAnchor(curve,selected,action);
+      const t=position.valueAsNumber/100;
+      const next=across&&action!=='corner'?editSeamAnchor(curve,selected,action,route(curve,weight()).segments,t):
+        editAnchor(curve,selected,action,t);
       save();curve=next.geometry;selected=next.selected;refresh();
     }catch(error){warn=error.message;refresh();}
   }
@@ -266,14 +370,9 @@ export function createSurfacePen({stage,canvas,project,bridge,signal,hand,canSta
     const nodes=curve.anchors;
     if(writing||drag||nodes.length<3)return;
     if(across){report('跨缝路径包含多个 UV 区域，请先切换到单面路径');return;}
-    const polygon=[];
-    for(let i=0;i<nodes.length;i++){
-      const a=nodes[i],b=nodes[(i+1)%nodes.length];
-      const steps=a.outgoing||b.incoming?Math.min(16,Math.floor(1024/nodes.length)):1;
-      for(let j=0;j<steps;j++)polygon.push(cubic(a,b,j/steps).map(v=>Math.min(1,Math.max(0,v))));
-    }
-    const rect=uvBounds(polygon);
-    if(rect[0]>=rect[2]||rect[1]>=rect[3])return report('请绘制有面积的轮廓');
+    const region=regionFor(nodes);
+    if(!region)return report('请绘制有面积的轮廓');
+    const {rect,polygon}=region;
     if(selectRegion({rect,polygon})){
       leave();stage.focus({preventScroll:true});
       if(typeof intent==='string')bridge.regionAI({rect,polygon},intent);
@@ -306,6 +405,29 @@ export function createSurfacePen({stage,canvas,project,bridge,signal,hand,canSta
     }
     const p=point(e,onModel);
     warn='';
+    if((e.ctrlKey||e.metaKey)&&!handle&&curve.anchors.length>=2){
+      if(across){warn='跨缝路径请使用分段位置加点';refresh();return;}
+      const size=canvas.getBoundingClientRect();
+      const match=inside(p)&&nearestPenSegment(curve,p,onModel ? .04 : 10/Math.max(size.width,size.height,1));
+      if(!match||index>=0){warn='请在两个节点之间的曲线上单击';refresh();return;}
+      try{
+        const next=editAnchor(curve,match.index,'split',match.t);
+        if(onModel){
+          const at=next.geometry.anchors[next.selected].point;
+          const hits=model.viewport.traceUV(...at);
+          if(!hits.some(h=>h.pixel&&distance(h.pixel,target)<=12))throw Error('请靠近可见曲线单击');
+        }
+        save();pendingRegion=null;combine.value='';curve=next.geometry;selected=next.selected;
+      }catch(error){warn=error.message;}
+      refresh();return;
+    }
+    pendingRegion=null;
+    if(!across&&curve.closed&&combine.value){
+      if(!inside(p)){warn='请在当前贴图内落点';refresh();return;}
+      const [operation,kind]=combine.value.split('-');
+      drag={shape:kind,operation,start:p,before:snapshot(),parent,id:e.pointerId,onModel,x:e.clientX,y:e.clientY,moved:false};
+      parent.setPointerCapture(e.pointerId);refresh();return;
+    }
     if(index<0){
       if(!inside(p))warn=onModel?'请在当前贴图组的表面落点':'请在 UV 画布内落点';
       else if(curve.closed)warn='请先断开路径，或选择节点加中点';
@@ -313,6 +435,10 @@ export function createSurfacePen({stage,canvas,project,bridge,signal,hand,canSta
       if(warn){refresh();return;}
     }
     const before=snapshot();
+    if(!curve.anchors.length&&!source&&!across&&shape.value!=='pen'){
+      drag={shape:shape.value,start:p,before,parent,id:e.pointerId,onModel,x:e.clientX,y:e.clientY,moved:false};
+      parent.setPointerCapture(e.pointerId);refresh();return;
+    }
     if(index<0){selected=curve.anchors.length;curve.anchors.push({point:p});}
     else selected=index;
     drag={handle,before,parent,id:e.pointerId,onModel,added:index<0,x:e.clientX,y:e.clientY,moved:false};
@@ -323,6 +449,28 @@ export function createSurfacePen({stage,canvas,project,bridge,signal,hand,canSta
     stop(e);
     if(!drag.moved&&Math.hypot(e.clientX-drag.x,e.clientY-drag.y)<3)return;
     const p=point(e,drag.onModel);
+    if(drag.shape){
+      let next=inside(p)&&surfacePenShape(drag.shape,drag.start,p,e.shiftKey);
+      if(drag.operation&&next){
+        try{
+          const result=combineSurfacePaths(drag.before.curve,next,drag.operation);
+          if(result.region){
+            drag.moved=false;({curve,selected}=drag.before);
+            if(e.type==='pointerup')pendingRegion=result.region;
+            warn='结果含多个轮廓、孔洞或超过 256 点。可转为复合选区，原路径未修改';
+            refresh();return;
+          }
+          next=result.path;
+        }catch(error){
+          drag.moved=false;({curve,selected}=drag.before);
+          warn=error.message;refresh();return;
+        }
+      }
+      drag.moved=!!next;
+      if(next){curve=next;selected=0;warn='';}
+      else{({curve,selected}=drag.before);warn='请在同一贴图内拖出有效轮廓';}
+      refresh();return;
+    }
     if(!inside(p))return;
     drag.moved=true;
     const node=curve.anchors[selected];
@@ -342,7 +490,9 @@ export function createSurfacePen({stage,canvas,project,bridge,signal,hand,canSta
   function end(e){
     if(!drag||e.pointerId!==drag.id)return;
     stop(e);
-    const {before,parent,id,added,moved}=drag;drag=null;
+    if(drag.shape&&e.type==='pointerup')move(e);
+    const {before,parent,id,added,moved,shape:creating}=drag;drag=null;
+    if(creating&&e.type==='pointerup'){shape.value='pen';combine.value='';}
     if(e.type!=='pointerup')({curve,selected}=before);
     else if(added||moved)save(before);
     if(parent.hasPointerCapture(id))parent.releasePointerCapture(id);
@@ -383,6 +533,7 @@ export function createSurfacePen({stage,canvas,project,bridge,signal,hand,canSta
         assertSeamSource(source,route);
       }
       curve=across?structuredClone(source.path):source?readPath(source.layer):{anchors:[],closed:false};
+      pendingRegion=null;combine.value='';shape.value='pen';position.value='50';distanceField.value='16';
       owner=project.origin();selected=source?0:null;
       warn='';history=[];future=[];uvPoints=[];pixels=[];
       color.value=source?.layer.shape.stroke||bridge.foreground();

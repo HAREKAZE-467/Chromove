@@ -1,4 +1,5 @@
 // SPDX-License-Identifier: GPL-3.0-only
+import {rasterJob} from './uv-selection-geometry.mjs';
 import {pixels} from './chromove-wt-maps.mjs';
 const magic=0x20534444;
 function levels(w,h){
@@ -75,22 +76,15 @@ export function encodeDDS(rgba,w,h){
   put(12,h);put(16,w);put(20,w*4);put(28,result.length);
   put(76,32);put(80,0x41);put(88,32);put(92,0xff0000);put(96,0xff00);put(100,255);
   put(104,0xff000000);put(108,result.length>1?0x401008:0x1000);
-  swap(rgba,out.subarray(128));
-  // Filter all four planes independently. Alpha is data, never premultiply it.
-  for(let i=1;i<result.length;i++){
-    const prev=result[i-1],next=result[i],dx=prev.w>1?4:0,dy=prev.h>1?prev.w*4:0;
-    let d=next.offset;
-    for(let y=0;y<next.h;y++)for(let x=0;x<next.w;x++){
-      let p=prev.offset+(y*prev.w+x)*8;
-      for(let c=0;c<4;c++,p++)out[d++]=(out[p]+out[p+dx]+out[p+dy]+out[p+dx+dy]+2)>>2;
-    }
-  }
+  if(!rasterJob(3,w,h,[rgba],size-128,0,0,false,out.subarray(128)))throw Error('DDS 编码失败');
   return out;
 }
 export function checkDDS(bytes,rgba,w,h,type='_c'){
   const info=layout(bytes),{size,result}=levels(w,h);
   if(info.bc3||!info.bgra||info.w!==w||info.h!==h||info.count!==result.length||size!==bytes.length||
     info.get(20)!==w*4||rgba.length!==w*h*4)throw Error('DDS 尺寸、格式或 Mip 数量错误');
+  if(rasterJob(3,w,h,[rgba,bytes.subarray(128)],0,0,0,true))return info.count;
+  // Diagnose a rejected file with the exact channel or mip level.
   for(let i=0;i<rgba.length;i+=4){
     if(bytes[i+128]!==rgba[i+2]||bytes[i+129]!==rgba[i+1]||bytes[i+130]!==rgba[i]||bytes[i+131]!==rgba[i+3])
     {
@@ -112,7 +106,7 @@ export function checkDDS(bytes,rgba,w,h,type='_c'){
       }
     }
   }
-  return info.count;
+  throw Error(type+' DDS 回读失败');
 }
 
 // Existing assets are carried through without re-encoding. Reject truncated

@@ -3,6 +3,9 @@ use crate::pen_path::PenPath;
 use crate::shapes::ShapeStyle;
 use crate::uv_selection::uv_pixel_bounds;
 
+#[path = "stripe_profile.rs"]
+pub(crate) mod stripe_profile;
+
 const BINS: usize = 128;
 type Point = [f64; 2];
 struct Segment {
@@ -16,11 +19,24 @@ struct Segment {
     right: f64,
 }
 
+#[derive(Default, PartialEq, Clone, Copy)]
+pub(crate) enum Cap { #[default] Round, Butt, Square }
+#[derive(Default, PartialEq, Clone, Copy)]
+pub(crate) enum Join { #[default] Round, Bevel, Miter }
+
+#[derive(Default)]
 pub(crate) struct PathEffects {
+    pub motif: Option<stripe_profile::Motif>,
+    pub cap: Cap,
+    pub join: Join,
+    pub bands: Vec<([f32; 3], f64)>,
+    pub dash: Option<[f64; 3]>,
+    pub outline: Option<([f32; 3], f64)>,
     pub end_width: Option<f64>,
     pub stroke_end: Option<[f32; 3]>,
     pub fill_end: Option<[f32; 3]>,
     pub fill_angle: f64,
+    pub radial_fill: bool,
     pub mirror_x: bool,
     pub mirror_y: bool,
 }
@@ -30,10 +46,13 @@ fn mix(a: [f32; 3], b: [f32; 3], t: f32) -> [f32; 3] {
 }
 
 pub(crate) struct PathPaint {
+    profile: Option<stripe_profile::Profile>,
     effects: PathEffects,
     closed: bool,
     max_radius: f64,
+    arc_length: f64,
     fill_axis: [f64; 3],
+    radial: [f64; 4],
     ink_bounds: [f64; 4],
     grid: [usize; 4],
     center: Point,
@@ -46,6 +65,23 @@ pub(crate) struct PathPaint {
     radius: f64,
     fill: Option<[f32; 3]>,
     stroke: [f32; 3],
+}
+
+fn painted_position(s: &Segment, total: f64, t: f64, [on, off, phase]: [f64; 3]) -> Option<f64> {
+    let length = s.length * total;
+    if length < 1e-12 { return None; }
+    let at = t * length;
+    let local = (s.distance * total + at + phase).rem_euclid(on + off);
+    if local <= on { return Some(t); }
+    let prev = at - (local - on);
+    let next = at + (on + off - local);
+    if prev >= 0. && (next > length || at - prev <= next - at) {
+        Some(prev / length)
+    } else if next <= length {
+        Some(next / length)
+    } else {
+        None
+    }
 }
 
 fn bin(y: f64, height: f64) -> usize {
@@ -66,7 +102,12 @@ impl PathPaint {
         let (sx, sy) = (unit * sx, unit * sy);
         let aa = 1. / (grid[1] as f64 * sx.abs().min(sy.abs()));
         let radius = style.stroke_width * 0.5;
-        let max_radius = radius.max(effects.end_width.unwrap_or(0.) * 0.5);
+        let max_radius = radius.max(effects.end_width.unwrap_or(0.) * 0.5)
+            + effects.outline.map_or(0., |(_, width)| width)
+            + effects.bands.iter().map(|b| b.1).sum::<f64>();
+        // Miter limit of four half-widths. Square tips can reach sqrt(2) radii.
+        let max_radius = max_radius * if effects.join == Join::Miter { 4. }
+            else if effects.cap == Cap::Square { std::f64::consts::SQRT_2 } else { 1. };
         let pad = max_radius + aa;
         let mut distance = 0.;
         let (fy,fx) = effects.fill_angle.to_radians().sin_cos();
@@ -89,6 +130,7 @@ impl PathPaint {
             if let Some(start) = prev {
                 let dx = point[0] - start[0];
                 let dy = point[1] - start[1];
+                if dx.hypot(dy) < 1e-12 { return; }
                 let first = bin(start[1].min(point[1]) - pad, height);
                 let last = bin(start[1].max(point[1]) + pad, height);
                 for bucket in &mut rows[first..=last] {
@@ -106,6 +148,15 @@ impl PathPaint {
             }
             prev = Some(point);
         });
+        let mut effects = effects;
+        // Fit integral repeats to a loop, so the closing node has no short final dash.
+        if geometry.closed && distance > 0. {
+            if let Some([on, off, phase]) = effects.dash {
+                let period = on + off;
+                let scale = distance / (distance / period).round().max(1.) / period;
+                effects.dash = Some([on * scale, off * scale, phase * scale]);
+            }
+        }
         // The parameter follows the actual flattened arc, not anchor indices.
         for segment in &mut segments {
             segment.distance /= distance.max(1e-12);
@@ -120,7 +171,10 @@ impl PathPaint {
         (Self {
             grid, center:[cx,cy], angle:[cos,sin], scale:[sx,sy],
             segments, rows, height, aa, radius,
-            effects, closed: geometry.closed, max_radius,
+            profile: effects.motif.map(|m| m.fit(distance, geometry.closed)),
+            effects, closed: geometry.closed, max_radius, arc_length: distance,
+            radial: [(lower[0]+upper[0])*0.5,(lower[1]+upper[1])*0.5,
+                2./(upper[0]-lower[0]).max(1e-12),2./(upper[1]-lower[1]).max(1e-12)],
             fill_axis: [fx/range, fy/range, -first_ink/range],
             ink_bounds: [lower[0]-pad,lower[1]-pad,upper[0]+pad,upper[1]+pad],
             fill: (style.filled && geometry.closed).then_some(style.fill),
@@ -128,7 +182,54 @@ impl PathPaint {
         }, bounds)
     }
 
-    // Even-odd interiors and round joins. Distance is measured before the
+    // At a join only the wedge beyond both segment ends needs extra ink.
+    // Return the effective radius needed to cover a point and its butt-cap mask.
+    fn tip(&self, index: usize, t: f64, x: f64, y: f64) -> Option<(f64, f64)> {
+        let s = &self.segments[index];
+        let [dx,dy] = s.delta;
+        let sign = if x*dx + y*dy > 0. { 1. } else { -1. };
+        let k = sign * s.inv_length2.sqrt();
+        let (u,v) = (dx*k,dy*k);
+        let along = x*u+y*v;
+        let across = (x*v-y*u).abs();
+        let n = self.segments.len();
+        let neighbor = if t == 0. && sign < 0. && (index > 0 || self.closed) {
+            Some((index+n-1)%n)
+        } else if t == 1. && sign > 0. && (index+1 < n || self.closed) {
+            Some((index+1)%n)
+        } else { None };
+        let continuous = self.effects.dash.is_none_or(|[on,off,phase]| {
+            let at = ((s.distance+t*s.length)*self.arc_length + phase).rem_euclid(on+off);
+            at > 1e-8 && at < on-1e-8
+        });
+        if let Some(j) = neighbor.filter(|_| continuous) {
+            if self.effects.join != Join::Round {
+                let other = &self.segments[j];
+                let k = -sign * other.inv_length2.sqrt();
+                let (a,b) = (other.delta[0]*k,other.delta[1]*k);
+                let beyond = x*a+y*b;
+                if beyond < -1e-9 { return None; }
+                let dot = (u*a+v*b).clamp(-1.,1.);
+                let sin = (u*b-v*a).abs();
+                if self.effects.join == Join::Miter && 1.-dot >= 0.125 {
+                    return Some((across.max((x*b-y*a).abs()).powi(2),1.));
+                }
+                // Bevel is the chord joining the two offset endpoints.
+                if sin > 1e-9 { return Some((((along+beyond)/sin).powi(2),1.)); }
+                if dot > 0. { return None; }
+            }
+        } else {
+            match self.effects.cap {
+                Cap::Butt if along >= self.aa*0.5 => return None,
+                Cap::Butt => return Some((across*across,0.5-along/self.aa)),
+                Cap::Square => return Some((across.max(along).powi(2),1.)),
+                Cap::Round => {}
+            }
+        }
+        Some((x*x+y*y,1.))
+    }
+
+    // Even-odd interiors. Distance is measured before the
     // layer transform so a nonuniform stretch acts on the entire artwork.
     pub(crate) fn sample(&self, x: f64, y: f64) -> [f32; 4] {
         let mut pixel = self.single(x, y);
@@ -149,6 +250,9 @@ impl PathPaint {
         let mut inside = false;
         let mut d2 = (self.max_radius + self.aa).powi(2);
         let mut progress = 0.;
+        let mut fill_d2 = d2;
+        let mut cap_mask = 1.;
+        let custom = self.effects.cap != Cap::Round || self.effects.join != Join::Round;
         for &i in &self.rows[bin(y, self.height)] {
             let s = &self.segments[i as usize];
             if x > s.right { continue; }
@@ -158,9 +262,27 @@ impl PathPaint {
                 inside = !inside;
             }
             if x < s.left { continue; }
-            let t = ((px*dx + py*dy)*s.inv_length2).clamp(0., 1.);
-            let sq = (px - t*dx).powi(2) + (py - t*dy).powi(2);
-            if sq < d2 {
+            let projection = (px*dx + py*dy)*s.inv_length2;
+            let t = projection.clamp(0., 1.);
+            if custom && self.fill.is_some() {
+                fill_d2 = fill_d2.min((px-t*dx).powi(2) + (py-t*dy).powi(2));
+            }
+            // Fill follows the unbroken contour. Stroke and casing use the
+            // closest painted interval on this segment, including round caps.
+            let t = if let Some(dash) = self.effects.dash {
+                if self.fill.is_some() {
+                    fill_d2 = fill_d2.min((px-t*dx).powi(2) + (py-t*dy).powi(2));
+                }
+                let Some(position) = painted_position(s, self.arc_length, t, dash) else { continue };
+                position
+            } else { t };
+            let (rx,ry) = (px-t*dx,py-t*dy);
+            let (sq,mask) = if custom && projection != t {
+                let Some(hit) = self.tip(i as usize,t,rx,ry) else { continue };
+                hit
+            } else { (rx*rx+ry*ry,1.) };
+            if sq < d2 || (sq == d2 && mask > cap_mask) {
+                cap_mask = mask;
                 d2 = sq;
                 progress = s.distance + t * s.length;
             }
@@ -170,18 +292,50 @@ impl PathPaint {
         // On a loop return to the starting style at the closing seam.
         let t = if self.closed { 1. - (2.*progress - 1.).abs() } else { progress };
         let radius = self.effects.end_width.map_or(self.radius, |w| self.radius + (w * 0.5 - self.radius) * t);
-        let line = edge(radius - distance) - edge(-radius - distance);
+        let radius = radius * self.profile.as_ref().map_or(1., |p| p.width(progress));
+        let coverage = |r:f64| (edge(r-distance)-edge(-r-distance))*cap_mask as f32;
+        let line = coverage(radius);
+        let extra = self.effects.outline.map_or(0., |(_, width)| width);
+        let mut outer = if extra > 0. { coverage(radius+extra) } else { line };
+        let mut border = [0.;3];
+        if let Some((color,_)) = self.effects.outline {
+            border = color.map(|c| c*(outer-line));
+            let mut r = radius+extra;
+            for &(color,width) in &self.effects.bands {
+                r += width;
+                let next = coverage(r);
+                for i in 0..3 { border[i] += color[i]*(next-outer); }
+                outer = next;
+            }
+        }
         let fill = self.fill.map_or(0., |_| {
-            let signed = if inside { distance } else { -distance };
-            edge(signed - radius)
+            if self.effects.dash.is_some() || custom || !self.effects.bands.is_empty() {
+                let signed = if inside { fill_d2.sqrt() } else { -fill_d2.sqrt() };
+                edge(signed) * (1. - outer)
+            } else {
+                let signed = if inside { distance } else { -distance };
+                edge(signed - radius - extra)
+            }
         });
-        if line + fill <= 0. { return [0.; 4]; }
+        if outer + fill <= 0. { return [0.; 4]; }
         let mut ink = self.fill.unwrap_or_default();
         if let Some(end) = self.effects.fill_end {
             let [a,b,c] = self.fill_axis;
-            ink = mix(ink, end, (x*a + y*b + c).clamp(0., 1.) as f32);
+            let amount = if self.effects.radial_fill {
+                let [cx, cy, sx, sy] = self.radial;
+                ((x-cx)*sx).hypot((y-cy)*sy)
+            } else { x*a + y*b + c };
+            ink = mix(ink, end, amount.clamp(0., 1.) as f32);
         }
         let color = self.effects.stroke_end.map_or(self.stroke, |end| mix(self.stroke, end, t as f32));
+        if self.effects.outline.is_some() {
+            let mut pixel = [0.; 4];
+            for i in 0..3 {
+                pixel[i] = ink[i]*fill + color[i]*line + border[i];
+            }
+            pixel[3] = outer + fill;
+            return pixel;
+        }
         [ink[0]*fill + color[0]*line, ink[1]*fill + color[1]*line,
          ink[2]*fill + color[2]*line, fill+line]
     }
@@ -198,5 +352,71 @@ impl PathPaint {
                 (p[3] > 0.).then_some((row*side+col,p))
             })
         })
+    }
+}
+
+#[cfg(test)]
+mod stripe_tests {
+    use super::*;
+
+    fn path(phase: f64, fill: bool) -> PathPaint {
+        let geometry: PenPath = serde_json::from_value(serde_json::json!({
+            "closed":fill,"anchors":[{"point":[0,0.5]},{"point":[0.4,0.5]},
+                {"point":[1,0.5]},{"point":[1,1]},{"point":[0,1]}]
+        })).unwrap();
+        let style = ShapeStyle {
+            dimensions: [100.,100.], radius:0., stroke_width:4.,
+            fill:[0.,1.,0.], stroke:[1.,0.,0.], filled:fill, rectangle:false,
+        };
+        PathPaint::prepare([100,100,0,0], [0.5,0.5,1.,0.,1.,1.], &style, &geometry,
+            PathEffects { dash:Some([12.,18.,phase]), outline:Some(([0.,0.,1.],2.)),
+                ..Default::default() }).0
+    }
+
+    #[test]
+    fn centerline_and_border_follow_the_same_dash_across_nodes() {
+        let p=path(0.,false);
+        assert_eq!(p.sample(-10.,0.),[1.,0.,0.,1.]);
+        assert_eq!(p.sample(-10.,3.),[0.,0.,1.,1.]);
+        assert_eq!(p.sample(-5.,0.),[0.,0.,1.,1.]);
+        assert_eq!(p.sample(0.,0.),[0.;4]);
+        assert_eq!(path(10.,false).sample(0.,0.),[1.,0.,0.,1.]);
+    }
+
+    #[test]
+    fn tips_corners_and_nested_bands() {
+        let mut p=path(0.,false);
+        p.effects.cap=Cap::Butt;
+        assert_eq!(p.sample(-37.,0.),[0.;4]);
+        p.effects.cap=Cap::Square;
+        assert_eq!(p.sample(-35.,3.),[0.,0.,1.,1.]);
+        p.effects.cap=Cap::Round;
+        assert_eq!(p.sample(-34.5,3.5),[0.;4]);
+        p.effects.dash=None;
+        p.effects.join=Join::Bevel;
+        assert_eq!(p.sample(53.,-3.),[0.;4]);
+        p.effects.join=Join::Miter;
+        assert_eq!(p.sample(53.,-3.),[0.,0.,1.,1.]);
+        p.effects.join=Join::Round;
+        assert_eq!(p.sample(53.4,-3.4),[0.;4]);
+        p.effects.bands.push(([0.,1.,0.],1.));
+        assert_eq!(p.sample(0.,4.5),[0.,1.,0.,1.]);
+    }
+
+    #[test]
+    fn radial_gradient_uses_path_bounds_independent_of_stroke_padding() {
+        let mut p=path(0.,true);
+        p.effects.radial_fill=true;
+        p.effects.fill_end=Some([1.,0.,0.]);
+        assert_eq!(p.sample(0.,25.),[0.,1.,0.,1.]);
+        assert_eq!(p.sample(25.,25.),[0.5,0.5,0.,1.]);
+        assert_eq!(p.sample(0.,12.5),p.sample(-25.,25.));
+    }
+
+    #[test]
+    fn gaps_do_not_cut_holes_into_a_closed_fill() {
+        let p=path(0.,true);
+        assert_eq!(p.sample(0.,1.),[0.,1.,0.,1.]);
+        assert_eq!(p.sample(0.,-1.),[0.;4]);
     }
 }

@@ -47,7 +47,7 @@ export function materialView(input,name,slot){
   return view;
 }
 
-const localOps=new Set(['detachInstance','add','addMasked','group','arrange','update','updateMark','duplicate','move','remove',
+const localOps=new Set(['transformDecals','detachInstance','add','addMasked','group','arrange','update','updateMark','duplicate','move','remove',
   'transferMask','removeMask','stroke','clearUV','transformUV','shader','base','baseChannels']);
 export function targetMaterialEdit(url,body,doc){
   const name=doc?.textureSetName;

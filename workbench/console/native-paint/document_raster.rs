@@ -681,8 +681,18 @@ struct ShapeInput<'a> {
     geometry: Option<crate::pen_path::PenPath>,
     end_width: Option<f64>,
     stroke_end: Option<&'a str>,
+    dash: Option<[f64; 3]>,
+    outline_color: Option<&'a str>,
+    outline_width: Option<f64>,
+    #[serde(default, borrow)]
+    bands: Vec<(u16, &'a str)>,
+    motif: Option<crate::vector_path::stripe_profile::Motif>,
+    line_cap: Option<&'a str>,
+    line_join: Option<&'a str>,
     fill_end: Option<&'a str>,
     fill_angle: Option<f64>,
+    #[serde(default)]
+    radial_fill: bool,
     mirror: Option<&'a str>,
     stroke_width: f64,
     fill: Option<&'a str>,
@@ -1296,10 +1306,44 @@ impl Canvas<'_> {
                 if shape.kind == "path" {
                     let geometry = shape.geometry.filter(|p| p.valid() && p.anchors.len() >= 2)
                         .ok_or("路径几何无效")?;
+                    use crate::vector_path::{Cap, Join};
+                    if shape.bands.len() > 3 || (!shape.bands.is_empty() && shape.outline_width.is_none()) {
+                        return Err("路径描边层数无效".into());
+                    }
+                    let mut borders = Vec::with_capacity(shape.bands.len());
+                    for (width, color) in shape.bands {
+                        if !(1..=256).contains(&width) { return Err("路径描边宽度无效".into()); }
+                        borders.push((self.color(color)?, f64::from(width)));
+                    }
                     let effects = crate::vector_path::PathEffects {
+                        motif: match shape.motif {
+                            Some(m) if stroke.is_none() || !m.valid() => return Err("路径纹样参数无效".into()),
+                            motif => motif,
+                        },
+                        bands: borders,
+                        cap: match shape.line_cap {
+                            None | Some("round") => Cap::Round,
+                            Some("butt") => Cap::Butt,
+                            Some("square") => Cap::Square,
+                            _ => return Err("路径端点无效".into()),
+                        },
+                        join: match shape.line_join {
+                            None | Some("round") => Join::Round,
+                            Some("bevel") => Join::Bevel,
+                            Some("miter") => Join::Miter,
+                            _ => return Err("路径转角无效".into()),
+                        },
                         end_width: stroke.and(shape.end_width),
+                        dash: stroke.and(shape.dash),
+                        outline: match (stroke, shape.outline_color, shape.outline_width) {
+                            (Some(_), Some(color), Some(width)) if (1.0..=256.0).contains(&width) =>
+                                Some((self.color(color)?, width)),
+                            (_, None, None) => None,
+                            _ => return Err("路径外描边无效".into()),
+                        },
                         stroke_end: shape.stroke_end.map(|hex| self.color(hex)).transpose()?,
                         fill_end: shape.fill_end.map(|hex| self.color(hex)).transpose()?,
+                        radial_fill: shape.radial_fill,
                         fill_angle: shape.fill_angle.unwrap_or(0.),
                         mirror_x: matches!(shape.mirror, Some("x" | "xy")),
                         mirror_y: matches!(shape.mirror, Some("y" | "xy")),

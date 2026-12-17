@@ -720,3 +720,21 @@ pub(super) fn histogram(bytes: &[u8], offset: usize, width: usize, linearize: bo
     }
     Some(bins)
 }
+
+#[cfg(test)]
+#[test]
+fn design_index_legacy_capacity() {
+    let check = |n| {
+        let layers = (0..n).map(|id| serde_json::json!({
+            "kind":"group","name":[65],"visible":true,"id":id.to_string()
+        })).collect();
+        let stack = Stack {
+            base:serde_json::json!({"color":"#ffffff","roughness":0.5,"metallic":0}),
+            base_channels:Default::default(), layers,
+            assets:Default::default(), materials:Default::default()
+        };
+        validate(stack, |layers| Ok(((0..layers.len()).collect(),vec![false;layers.len()])))
+    };
+    assert_eq!(check(64).unwrap().len(),64);
+    assert_eq!(check(65).unwrap_err(),STACK);
+}

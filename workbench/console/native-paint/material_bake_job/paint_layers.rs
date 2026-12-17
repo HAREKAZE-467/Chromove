@@ -79,14 +79,7 @@ impl PaintLayer {
         } else {
             vec![1; atlas.allowed.len()]
         };
-        // Manual ink owns a texel even when several faces sample it. Keep the
-        // exclusive projection mask unchanged for decals and procedural tools.
-        let shared;
-        let writable = if atlas.collision.contains(&1) {
-            shared = atlas.owner.iter().zip(&atlas.protected)
-                .map(|(face, &locked)| u8::from(face >= 0 && locked == 0)).collect::<Vec<_>>();
-            &shared
-        } else { &atlas.allowed };
+        let writable = &atlas.allowed;
         let count = strokes.len();
         let mut moves = changes.iter().filter(|(n, _)| *n <= count).peekable();
         let mut allowed = if moves.peek().is_some() {

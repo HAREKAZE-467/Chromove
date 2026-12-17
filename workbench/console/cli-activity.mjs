@@ -27,6 +27,10 @@ export function cliActivity(kind,input,result,primary){
     const layers=result.createdLayers??[],layer=layers.at(-1);
     if(!last)return;
     const slot=last.op==='textureSet'?last.name:last.slot??primary;
+    const design=op?.op==='component'?({create:'创建组件',copy:'关联复制',detach:'解除关联',reset:'重置覆盖'})[op.action]:
+      op?.op==='version'?({snapshot:'保存快照',branch:'新建方案',open:'切换方案',fork:'从版本派生',delete:'删除方案或快照',copy:'跨方案复制图层'})[op.action]:
+      op?.op==='globalStyle'?'应用全局样式':null;
+    if(design)return {...target,label:design,layerId:op.op==='component'?op.id:undefined};
     const label=layers.length>1?'绘制 '+layers.length+' 层':op?.op==='updateMark'?'调整标识':'绘制图层';
     return {...target,slot,label,layerId:layer?.id??op?.id,layer:layer?.name};
   }

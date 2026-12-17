@@ -1,6 +1,8 @@
 // SPDX-License-Identifier: GPL-3.0-only
 // The selection is shared by views, never by projects. Only a completed gesture
 // writes to the document, so a cancel or stale revision cannot save half a stroke.
+import {startSurfaceTransform} from './chromove-surface-transform.mjs';
+import {updateScope} from './texture-scope.mjs';
 import {surfaceProjector} from './chromove-decal-chart.mjs';
 import {containsDecal} from './chromove-decal-adjustment.mjs';
 import {layerLockOwner,layerIsVisible} from './paint-layer-tree.mjs';
@@ -10,13 +12,13 @@ import {personalImageType,readPersonalImage} from './personal-library-client.mjs
 import {registeredTextureSlots,registerTextureSlots} from './material-focus.mjs';
 
 const sessions=new WeakMap();
-const titles={auto:'跟随落点',uv:'UV 排版',project:'表面投射',fit:'曲面贴合'};
+const titles={auto:'跟随落点',uv:'UV 排版',project:'曲面铺贴',fit:'法线对齐'};
 const layers=(doc,name)=>name===doc.source.material?doc.paint.layers:doc.paint.textureSets?.[name]?.layers??[];
 const editable=(stack,item)=>item&&!layerLockOwner(stack,item)&&layerIsVisible(stack,item);
 const linked=item=>item?.id.startsWith('surface-');
 function session(project){
   const id=project.document?.id;
-  if(sessions.get(project)?.id!==id)sessions.set(project,{id,intent:'auto',names:[],tool:'move',issues:[],views:new Set()});
+  if(!sessions.has(project)||sessions.get(project).id!==id)sessions.set(project,{id,intent:'auto',names:[],tool:'move',issues:[],views:new Set()});
   return sessions.get(project);
 }
 function node(tag,text){
@@ -81,7 +83,7 @@ function transformHandles(form,fields,asset,id){
   }
   refresh();
 }
-export function mountSurface({ctx,bridge,toolbar,stage,canvas,signal,view,slot,valid,projector,selectSlot,ink,paintInView,leavePaint}){
+export function mountSurface({ctx,bridge,toolbar,stage,canvas,signal,view,slot,valid,projector,selectSlot,ink,paintInView,leavePaint,routeLinked}){
   const {project}=ctx,uv=!!canvas,doc=()=>project.document,s=()=>session(project);
   const viewport=()=>uv?bridge.surfacePenModel()?.viewport:view();
   const active=()=>uv?(slot()||doc().source.material):(project.textureSelection?.name||doc().source.material);
@@ -137,10 +139,9 @@ export function mountSurface({ctx,bridge,toolbar,stage,canvas,signal,view,slot,v
   signal.addEventListener('abort',()=>{release();prior?.views.delete(sync);menu?.remove();cancel();},{once:true});
   sync();
   async function add(name,kind,patch,origin=project.origin(),names=s().names.length?[...s().names]:[name]){
-    if(names.length>32)throw Error('一次最多联动 32 组，请减少所选贴图');
     if(!names.includes(name))throw Error('此部件不在作用范围，请重新选择贴图组');
     if(names.some(n=>project.textureView.hidden.has(n)))throw Error('作用范围包含隐藏的贴图组，请先显示或排除它');
-    if(names.length>1&&patch.space==='uv')throw Error('跨组请使用表面投射或曲面贴合');
+    if(names.length>1&&patch.space==='uv')throw Error('跨组请使用曲面铺贴或曲面贴合');
     const old=new Set(layers(doc(),name).map(l=>l.id));
     const next=await project.commands([{op:'surface',names,edit:{op:'add',kind,patch}}],origin);
     if(doc()?.id!==origin.id)return;
@@ -150,7 +151,7 @@ export function mountSurface({ctx,bridge,toolbar,stage,canvas,signal,view,slot,v
   }
   async function linkBoard(names,projecting){
     if(bridge.busy()||drag||menu?.open||bridge.materialStrokes.size)throw Error('请先结束当前编辑');
-    if(names.length<2||names.length>32)throw Error('请选择 2 至 32 张贴图');
+    if(names.length<2)throw Error('请选择至少两张贴图');
     const name=names.includes(doc().source.material)?doc().source.material:names[0];
     if(projecting===undefined){
       const layer=await add(name,'paint',{name:'联合绘画'},project.origin(),[...names]);
@@ -169,7 +170,26 @@ export function mountSurface({ctx,bridge,toolbar,stage,canvas,signal,view,slot,v
   function save(name,item,patch,origin){
     return project.commands([local(doc(),name,{op:'update',id:item.id,patch})],origin);
   }
-  async function options(transform=false){
+  function startTransform(){
+    if(!doc()||!valid()||bridge.busy()||drag||menu?.open)return false;
+    const state=s(),name=active(),item=selected(project,name),origin=project.origin();
+    if(state.transform)return true;
+    if(item?.kind!=='decal'||!item.image||(!item.projector&&item.space!=='uv'))return false;
+    if(item.projector&&name===doc().source.material)return false;
+    if(!editable(layers(doc(),name),item)){fail(Error('请先显示并解锁该贴花'));return true;}
+    const model=viewport(),host=item.projector&&uv?bridge.surfacePenModel()?.host:stage;
+    if(!host||(!uv||item.projector)&&!model)return false;
+    const asset=doc().paint.assets[item.image];
+    if(!asset)return false;
+    state.tool='move';
+    const owner=state.transform={};
+    const done=()=>{if(state.transform===owner)state.transform=null;};
+    owner.close=startSurfaceTransform({stage:host,canvas:item.projector?null:canvas,model,name,item,asset,origin,signal,
+      preview:patch=>project.draft(patch?local(doc(),name,{op:'update',id:item.id,patch}):null),
+      save:patch=>save(name,item,patch,origin),done,error:fail});
+    return true;
+  }
+  async function options(){
     if(!doc()||bridge.busy()||drag||menu?.open)return;
     const state=s(),name=active(),item=selected(project,name),origin=project.origin();
     const box=menu=node('dialog');box.className='surface-options';
@@ -181,32 +201,33 @@ export function mountSurface({ctx,bridge,toolbar,stage,canvas,signal,view,slot,v
       b.onclick=()=>{if(doc()?.id!==origin.id||doc().revision!==origin.revision){close();fail(Error('工程已更新，请重新选择'));return;}
         Promise.resolve().then(fn).catch(fail);};return b;
     }
-    const title=node('header',transform?'自由变换':'放置与绘制');box.append(title);action(title,'关闭',close);
+    const title=node('header','放置与绘制');box.append(title);action(title,'关闭',close);
     const info=node('p',name+' · '+(item?.name??'尚未选层'));box.append(info);
     if(item&&linked(item))info.append(' · 联动 '+recipients(doc(),item).join(' / '));
-    if(!transform){
+    {
       const modes=node('div');box.append(modes);
       for(const [id,label] of Object.entries(titles)){
         const b=action(modes,label,()=>{state.intent=id;state.tool='move';broadcast();leavePaint?.();close();});
         b.setAttribute('aria-pressed',String(state.intent===id));
       }
-      box.append(node('small','跟随落点时，在 UV 画布排版，在模型表面投射。指定后切换视图保持不变。'));
+      box.append(node('small','跟随落点时，在 UV 画布排版，在模型上沿曲面铺贴。指定后切换视图保持不变。'));
       const scope=node('fieldset');scope.append(node('legend','作用范围 · 不勾选时跟随部件'));box.append(scope);
-      for(const [label,checked] of [['全部可见',true],['清空范围',false]]){
-        action(scope,label,()=>{
-          for(const el of scope.querySelectorAll('input'))el.checked=checked&&!project.textureView.hidden.has(el.value);
-          state.names=Array.from(scope.querySelectorAll('input:checked'),el=>el.value);broadcast();
-        });
-      }
+      const count=node('small');scope.append(count);
+      const update=()=>{state.names=updateScope(scope,count);broadcast();};
+      for(const [label,all] of [['全部可见',true],['清空范围',false]])action(scope,label,()=>{
+        for(const el of scope.querySelectorAll('input'))el.checked=all&&el.dataset.hidden!=='1';
+        update();
+      });
       const install=names=>{
         if(!box.open||s()!==state)return;
         scope.querySelectorAll('label').forEach(n=>n.remove());
         for(const key of names){
           const label=node('label'),check=node('input');check.type='checkbox';check.value=key;check.checked=state.names.includes(key);
-          check.disabled=project.textureView.hidden.has(key)&&!check.checked;
-          check.onchange=()=>{state.names=[...scope.querySelectorAll('input:checked')].map(n=>n.value);broadcast();};
+          if(project.textureView.hidden.has(key))check.dataset.hidden='1';
+          check.onchange=update;
           label.append(check,key);scope.append(label);
         }
+        updateScope(scope,count);
       };
       const strip=node('div');strip.className='surface-brush';
       const color=node('input');color.type='color';color.value=bridge.foreground();color.title='前景色';
@@ -259,7 +280,6 @@ export function mountSurface({ctx,bridge,toolbar,stage,canvas,signal,view,slot,v
         if(doc()?.id!==origin.id||doc().revision!==origin.revision){close();return;}
         close();save(name,item,p?{projector:{...p,center:[v.x,v.y,v.z],size:v.size,rotation:v.rotation}}:v,origin).catch(fail);};
     }
-    if(transform){document.body.append(box);box.showModal();}
   }
   button.onclick=()=>void options().catch(fail);
 
@@ -282,9 +302,9 @@ export function mountSurface({ctx,bridge,toolbar,stage,canvas,signal,view,slot,v
   function onSurface(hit,name){
     if(!uv)return hit;
     const model=viewport();
-    if(!model)throw Error('表面投射需要双视图，请打开模型或选择 UV 排版');
+    if(!model)throw Error('曲面铺贴需要双视图，请打开模型或选择 UV 排版');
     const hits=model.traceUV(hit.u,hit.v,true,name);
-    if(hits.length!==1)issue(hit,name,hits.length?'共享 UV · 请在模型选择表面或改用 UV 排版':'无映射 · 请改用 UV 排版');
+    if(!hits.length)issue(hit,name,'无映射 · 请改用 UV 排版');
     return {...hits[0],u:hit.u,v:hit.v};
   }
   function issue(hit,name,label){
@@ -299,7 +319,7 @@ export function mountSurface({ctx,bridge,toolbar,stage,canvas,signal,view,slot,v
     if(response.status===204)throw Error('工程已更新，请重新放置');
     if(!response.ok)throw Error((await response.json()).error);
     const code=new Uint8Array(await response.arrayBuffer())[0];
-    if(code)issue(hit,name,['','保护区域','共享 UV · 请选择 UV 排版或其他表面','无映射'][code]||'不能写入此位置');
+    if(code&&code!==2)issue(hit,name,['','保护区域','','无映射'][code]||'不能写入此位置');
   }
   async function place(image,hit,name){
     const origin=project.origin(),kind=intent(),target=doc().source.material,scope=s().names.join('\n');
@@ -364,7 +384,7 @@ export function mountSurface({ctx,bridge,toolbar,stage,canvas,signal,view,slot,v
       if(l.kind!=='decal'||!l.opacity||!editable(stack,l))return false;
       if(l.projector){
         const surface=uv?viewport()?.traceUV(hit.u,hit.v,true,name):[hit];
-        return surface?.length===1&&containsDecal(surface[0],l.projector,doc().paint.assets[l.image]);
+        return surface?.some(p=>containsDecal(p,l.projector,doc().paint.assets[l.image]));
       }
       if(l.space!=='uv')return false;
       const a=doc().paint.assets[l.image],angle=(l.rotation||0)*Math.PI/180,dx=hit.u-l.x,dy=hit.v-l.y;
@@ -417,6 +437,8 @@ export function mountSurface({ctx,bridge,toolbar,stage,canvas,signal,view,slot,v
       if(tool!=='move'){stop(e);fail(Error('当前层未覆盖此处，或已隐藏、锁定'));}
       return;
     }
+    // Keep a linked projector in the same transform session on either receiver.
+    if(tool==='move'&&!uv&&!main&&linked(layer)&&layer.projector&&routeLinked?.(hit,layer))return;
     stop(e);
     if(tool==='move'){
       choose(project,name,layer.id);
@@ -457,16 +479,16 @@ export function mountSurface({ctx,bridge,toolbar,stage,canvas,signal,view,slot,v
   for(const type of ['pointercancel','lostpointercapture'])listen(type,cancel);
   window.addEventListener('keydown',e=>{
     // An empty workbench has no surface session. Let dialogs handle Escape.
-    if(menu?.open||!doc()||e.target.closest?.('dialog[open]'))return;
+    if(menu?.open||!doc()||s().transform||e.target.closest?.('dialog[open]'))return;
     if(e.key==='Escape'&&(drag||s().tool!=='move')){
       stop(e);cancel();s().tool='move';broadcast();return;
     }
     if(!doc()||!stage.getClientRects().length||!valid()||!(e.ctrlKey||e.metaKey)||e.key.toLowerCase()!=='t'||
        e.target.closest?.('input,textarea,dialog,[contenteditable]'))return;
-    const item=selected(project,active());
-    if(item?.kind==='decal'&&(active()!==doc().source.material||doc().textureSetName&&!item.projector||uv&&item.projector&&!viewport())){
-      stop(e);void options(true).catch(fail);
-    }
+    const pane=e.target.closest?.('.editor-image-stage,.editor-viewport');
+    if(pane&&!stage.contains(e.target)||!pane&&uv&&viewport())return;
+    if(uv&&!slot()&&!doc().textureSetName)return;
+    if(!e.altKey&&!e.shiftKey&&startTransform())stop(e);
   },{signal,capture:true});
   function appendChecks(box,state,name,action,close){
     const list=node('section'),buttons=node('div');
@@ -535,7 +557,7 @@ export function mountSurface({ctx,bridge,toolbar,stage,canvas,signal,view,slot,v
         if(scanSignal.aborted||doc()!==d||active()!==name){list.textContent='目标已改变，请重新检查';return;}
         page=0;state.issues=[...issues,...state.issues.filter(i=>i.name!==name)];display();
         if(!issues.length)list.textContent=result?.count?'当前采样未发现异常':'没有可供检查的几何数据';
-        if(!result)list.append(node('p','打开双视图可同时检查几何接缝和投射背面。'));
+        if(!result)list.append(node('p','打开双视图可同时检查几何接缝和铺贴范围。'));
         else list.append(node('p','已检查当前组可见 UV 三角面 '+result.count+' 个 · 256 px 颜色采样'));
       }finally{check.disabled=false;}
     });
@@ -580,13 +602,13 @@ export function mountSurface({ctx,bridge,toolbar,stage,canvas,signal,view,slot,v
   function checkHint(e,hit,name){
     if(!hit||s().names.length&&!s().names.includes(name))return '未命中所选范围';
     if(project.textureView.hidden.has(name))return '已隐藏 · '+name;
-    if(intent()==='uv')return s().names.length>1?'跨组请选择表面投射':'';
+    if(intent()==='uv')return s().names.length>1?'跨组请选择曲面铺贴':'';
     if(uv){
       if(!viewport())return '当前需要双视图 · 或选 UV 排版';
       const hits=viewport().traceUV(hit.u,hit.v,true,name);
-      if(hits.length!==1)return hits.length?'共享 UV · 在模型选择或改为 UV 排版':'没有映射到模型';
+      if(!hits.length)return '没有映射到模型';
     }
     return '';
   }
-  return {place,linkBoard,projectsTo,followPick:name=>followPick(name).catch(fail),switchTool,refreshPin,transform:()=>options(true),tool:()=>s().tool,custom:()=>s().intent==='fit'||s().intent==='uv'||s().names.length>0,editing:()=>!!drag};
+  return {place,linkBoard,projectsTo,followPick:name=>followPick(name).catch(fail),switchTool,refreshPin,transform:startTransform,tool:()=>s().tool,custom:()=>s().intent==='fit'||s().intent==='uv'||s().names.length>0,editing:()=>!!drag||!!s().transform};
 }

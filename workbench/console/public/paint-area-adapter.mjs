@@ -273,7 +273,7 @@ export function setupPaintAreas(hooks){
       for(const editor of areas.editors())editor.previewAdjustment?.(origin,operation);
       project.draft(operation);
     },
-    layerSelection:hooks.layerSelection,selectMaterialLayer:hooks.selectMaterialLayer,openMaterialLayerMenu:hooks.openMaterialLayerMenu,materialLayerCommands:hooks.materialLayerCommands,bindMaterialLayerDrag:hooks.bindMaterialLayerDrag,bindMaterialStackEnd:hooks.bindMaterialStackEnd,cameraChanged:hooks.cameraChanged,viewportDisplayChanged:updateMaterialDemand,
+    layerSelection:hooks.layerSelection,selectMaterialLayer:hooks.selectMaterialLayer,selectMaterialLayers:hooks.selectMaterialLayers,openMaterialLayerMenu:hooks.openMaterialLayerMenu,materialLayerCommands:hooks.materialLayerCommands,bindMaterialLayerDrag:hooks.bindMaterialLayerDrag,bindMaterialStackEnd:hooks.bindMaterialStackEnd,cameraChanged:hooks.cameraChanged,viewportDisplayChanged:updateMaterialDemand,
     selectSurfaceTarget:hooks.selectSurfaceTarget,
     selectedAsset:hooks.selectedAsset,importModelImages:hooks.importModelImages,
     placeUVImage:hooks.placeUVImage,canvasImageState:hooks.canvasImageState,
@@ -318,7 +318,7 @@ export function setupPaintAreas(hooks){
       const view=materialViewport();
       if(!view?.isReady())return null;
       const hits=view.viewport.traceUV(u,v,true);
-      return hits.length===1?hits[0]:null;
+      return hits[0]??null;
     },
     async pairedBrush(tool){
       if(bridge.busy()||visibleEditors.some(e=>e.isEditing?.()))return false;
@@ -364,11 +364,11 @@ export function setupPaintAreas(hooks){
     openMarking:hooks.openMarking,
     placeSourceMark:(origin,name,image,projector)=>write(()=>hooks.api('/api/projects/'+origin.id+'/paint/source-mark',{revision:origin.revision,name,image,projector})),
     refineProjection:()=>activePreview().refineProjection(),
-    validateSurface:async(hit,origin)=>{const material=project.document.source.material;const r=await fetch('/api/projects/'+origin.id+'/paint/live',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({revision:origin.revision,textureSet:project.document.textureSetName,pickUv:[hit.u,hit.v]})});if(!r.ok)throw Error('工程表面已变化，请重新放置贴花');const [code]=new Uint8Array(await r.arrayBuffer());if(code!==0)throw Error('此落点属于保护区、共享 UV 或不可写区域');if(material!==project.document?.source.material)throw Error('材质已切换，请重新放置贴花');},
+    validateSurface:async(hit,origin)=>{const material=project.document.source.material;const r=await fetch('/api/projects/'+origin.id+'/paint/live',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({revision:origin.revision,textureSet:hit.sourceMaterial||project.document.textureSetName,pickUv:[hit.u,hit.v]})});if(!r.ok)throw Error('工程表面已变化，请重新放置贴花');const [code]=new Uint8Array(await r.arrayBuffer());if(code!==0&&code!==2)throw Error('此落点属于保护区或不可写区域');if(material!==project.document?.source.material)throw Error('材质已切换，请重新放置贴花');},
     saveModel:(modeling,origin)=>write(()=>hooks.api('/api/projects/'+origin.id+'/paint/model',{revision:origin.revision,modeling})),
     editMesh:(origin,body,committed)=>{
       const action=async()=>{
-        const result=await hooks.api('/api/projects/'+origin.id+'/paint/mesh-edit',{...body,previewEncoding:body.preview?'indexed32':undefined,revision:origin.revision});
+        const result=await hooks.api('/api/projects/'+origin.id+'/paint/mesh-edit',{...body,previewEncoding:body.preview?'binary32':undefined,revision:origin.revision});
         if(result.meshSelection)committed?.(result);
         return result;
       };

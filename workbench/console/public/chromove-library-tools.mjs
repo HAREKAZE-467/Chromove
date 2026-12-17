@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-only
 export const categoryPrefix='分类：';
-export const presets=['人物','字标','徽章','纹样','装饰','底纹','色块','参考图'];
+export const designCategories=['素材','组件','主题','作品'];
+export const presets=[...designCategories,'人物','字标','徽章','纹样','装饰','底纹','色块','参考图'];
 const fold=s=>s.normalize('NFKC').toLowerCase();
 export function uniqueTags(values){
   const seen=new Set(),list=[];

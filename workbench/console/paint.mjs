@@ -1,3 +1,8 @@
+import {extractTheme,prepareTheme} from './design-theme.mjs';
+import {changeVersion} from './design-versions.mjs';
+import {resolveStyles} from './public/chromove-global-styles.mjs';
+import {componentPlan} from './public/uv-selection-geometry.mjs';
+import {admitEdits,planGroup} from './design-objects.mjs';
 import {imageOpacityPlan} from './public/image-opacity-plan.mjs';
 import {isDecalProjectionUpdate} from './public/chromove-placement.mjs';
 import {coveragePng} from './design-mask.mjs';
@@ -35,7 +40,7 @@ import {ROOT,DATA,read,commit,commitCurrent,forkProject,projectDir,atomic} from 
 import {workspacePathLayout} from './workspace-paths.mjs';
 import {bindingFingerprint,demoProjectId,nativeDemoProjectId} from './demo-source.mjs';
 import {legacyBlendNotice,usesLegacyBlend} from './public/model-compatibility.mjs';
-import {seedGlbSlotMaps,publishWithRegistration} from './model-registration.mjs';
+import {hideWtReference,seedGlbSlotMaps,publishWithRegistration} from './model-registration.mjs';
 import {planMeshMapOperation,installProjectSlotAssets,checkProjectPngSnapshot,publishProjectPreparedAssets,
   validProjectFont,publishProjectFont,callProjectStorage} from './project-transaction.mjs';
 import {primitiveRegistration} from './primitive-model.mjs';
@@ -181,7 +186,7 @@ export function textureSetDocument(doc,name){
 // Decode an existing material only on the first authored edit, before committing
 // any project state. The files become ordinary project assets in the same revision.
 export async function prepareTextureSetMaps(doc,request,registered){
-  if(doc.source.format!=='glb'||doc.revision!==request.revision||!Array.isArray(request.operations)||request.operations.length>128)return null;
+  if(doc.source.format!=='glb'||doc.revision!==request.revision||!Array.isArray(request.operations)||!allowedCommands(request.operations))return null;
   const candidates=processTextureSets({action:'seedCandidates',primary:doc.source.material,
     existing:Object.keys(doc.paint.textureSets??{}),commands:request.operations.map(o=>({op:o?.op,name:o?.name,editOp:o?.edit?.op}))});
   if(!candidates.length)return null;
@@ -194,7 +199,7 @@ export async function prepareTextureSetMaps(doc,request,registered){
   const folder=await fsp.mkdtemp(path.join(projectDir(doc.id),'slot-maps-'));
   try{
     const result=await seedGlbSlotMaps(doc.source.reviewSource,folder,textured.map(name=>({
-      name,overrides:overrides[name],layerId:crypto.randomUUID()
+      name,overrides:overrides[name],layerId:crypto.randomUUID(),allChannels:!!doc.paint.wtBinding
     })));
     return {folder,slots:new Map(Object.entries(result))};
   }catch(error){
@@ -205,6 +210,10 @@ export async function prepareTextureSetMaps(doc,request,registered){
 // One server-issued id identifies all recipients of a world-space layer.
 // Expansion runs before slot seeding, but writes stay in a single commitCurrent.
 const surfaceId=Symbol('surfaceId');
+// The wire limit counts user commands, never the number of materials in one
+// surface gesture. Only this server can mark its expanded recipient list.
+const expandedLists=new WeakSet();
+const allowedCommands=operations=>operations.length<=128||expandedLists.has(operations);
 function expandSurface(body){
   if(!Array.isArray(body.operations)||!body.operations.some(o=>o?.op==='surface'))return body;
   if(body.operations.length>128)throw Error('制作命令过多');
@@ -212,15 +221,15 @@ function expandSurface(body){
   for(const item of body.operations){
     if(item.op!=='surface'){operations.push(item);continue;}
     const {names,edit}=fields(item,['op','names','edit']);
-    if(!Array.isArray(names)||!names.length||names.length>32||names.length!==new Set(names).size||
+    if(!Array.isArray(names)||!names.length||names.length!==new Set(names).size||
       names.some(n=>typeof n!=='string'||!n.trim())||edit?.op!=='add'||
       !['decal','paint'].includes(edit.kind)||edit.parentId!=null||
       names.length>1&&edit.kind==='decal'&&(!edit.patch?.projector||edit.patch.space==='uv'))
       throw Error('请指定有效贴图组，跨组贴花须使用表面投射');
     const id=names.length>1?'surface-'+crypto.randomUUID():crypto.randomUUID();
     for(const name of names)operations.push({op:'textureSet',name,edit:structuredClone(edit),[surfaceId]:id});
-    if(operations.length>128)throw Error('制作命令过多');
   }
+  expandedLists.add(operations);
   return {...body,operations};
 }
 function hostsOf(doc,id){
@@ -252,6 +261,7 @@ function openSlotEdit(doc,name,registered,seeds,addingLayer){
   const setup=processTextureSets({action:'initialize',glb,slot,addingLayer,
     existing:Object.hasOwn(doc.paint.textureSets??{},name),overrides:doc.paint.sourceMaterials?.[name],seed,existingAssets});
   if(setup){
+    if(doc.paint.wtBinding)hideWtReference(setup.layers);
     Object.assign(doc.paint.assets,setup.assets);
     doc.paint.textureSets={...doc.paint.textureSets,[name]:{base:setup.base,layers:setup.layers}};
   }
@@ -370,6 +380,7 @@ function validate(doc,{unpackBlocks=false,checkPending=true,checkRender=true}={}
       compileMaterialGraph(stack.materialGraph,stack.assets);
     }
   }
+  if(!doc.textureSetName&&doc.paint.designSystem?.groups)componentAction(doc.paint,'validate');
   validateViews(doc.paint);
   validateObjectNames(doc.paint.objectNames);
   validateObjectShading(doc.paint.objectShading);
@@ -502,8 +513,39 @@ export function applyMaskPreset(view,id,preset){
   applyOperations(view,[{op:'update',id,patch:{maskEnabled:true,maskEffects:[...(layer.maskEffects||[]),...effects]}}]);
 }
 
+function componentAction(p,action,id,reproject=[],copies=[],keys=[]){
+  const groups=p.designSystem?.groups??[];
+  const result=componentPlan({action,id,groups,keys,copies,
+    layers:p.layers.map(({id,kind,parentId,instanceId})=>({id,kind,parentId,instanceId}))});
+  if(action==='validate')return;
+  for(const [from,to,paths] of result.edits){
+    const source=p.layers.find(l=>l.id===from),target=p.layers.find(l=>l.id===to);
+    requireUnlocked(p.layers,target);
+    for(const path of paths){
+      const [key,part]=path.split('.');
+      if(part){
+        const field=target[key]={...target[key]};
+        if(Object.hasOwn(source[key]??{},part))field[part]=structuredClone(source[key][part]);
+        else delete field[part];
+      }else{
+        if(key==='image'&&(target.text||source.text))throw Error('文字图层不能替换为组件图片');
+        if(Object.hasOwn(source,key))target[key]=structuredClone(source[key]);
+        else delete target[key];
+        if(key==='projector')reproject.push(target.id);
+      }
+    }
+  }
+  p.designSystem={...p.designSystem,groups:result.groups};
+}
+
+function componentKeys(current,values){
+  return Object.keys(values).flatMap(k=>['values','channels'].includes(k)?
+    Object.keys(values[k]??{}).filter(c=>current[k]?.[c]!==values[k][c]).map(c=>k+'.'+c):
+    JSON.stringify(current[k])===JSON.stringify(values[k])?[]:[k]);
+}
+
 function applyOperations(next,operations,registered,{compact=false,textureSeeds,created,replica=false,issuedId,root=next}={}){
-  if(!Array.isArray(operations)||!operations.length||operations.length>128)throw Error('需要 1–128 条制作命令');
+  if(!Array.isArray(operations)||!operations.length||!allowedCommands(operations))throw Error('需要 1–128 条制作命令');
   const p=next.paint,reproject=[];
   for(const o of operations){
     const {op,id,patch}=o;
@@ -642,7 +684,23 @@ function applyOperations(next,operations,registered,{compact=false,textureSeeds,
       });
       continue;
     }
-    if(op==='duplicate'){
+    if(op==='version'){
+      fields(o,['op','action','name','id','layerId']);
+      if(next!==root||next.textureSetName||operations.length!==1)throw Error('方案须独立提交');
+      changeVersion(next,o,created);
+      continue;
+    }
+    if(op==='component'){
+      fields(o,['op','id','action']);
+      const current=p.layers.find(l=>l.id===id);
+      if(next.textureSetName||!current||!['create','copy','detach','reset'].includes(o.action))throw Error('请选择主贴图组中的组件');
+      requireUnlocked(p.layers,current);
+      if(o.action!=='copy'){
+        componentAction(p,o.action,id,reproject);
+        continue;
+      }
+    }
+    if(op==='duplicate'||op==='component'){
       const {index,copies,name}=planMaterialLayers('materialCopy',p.layers,{targetId:id});
       const layers=applyMaterialLayers({duplicate:{name,copies:copies.map(({source,parent,anchors})=>({
         layer:p.layers[source],id:crypto.randomUUID(),parent,anchors
@@ -653,7 +711,12 @@ function applyOperations(next,operations,registered,{compact=false,textureSeeds,
           if(original)records.push({...original,id:layers[i].id});
         }
       });
+      const links=op==='component'?copies.map(({source},i)=>({source:p.layers[source].id,target:layers[i].id})):null;
       p.layers.splice(index,0,...layers);
+      if(links){
+        created?.push(...layers);
+        componentAction(p,'copy',id,reproject,links);
+      }
       if(Object.hasOwn(o,'copyProjector')){
         const copy=layers[0];
         if(layers.length!==1||copy.kind!=='decal'||!copy.projector||copy.instanceId||!o.copyProjector)
@@ -675,7 +738,9 @@ function applyOperations(next,operations,registered,{compact=false,textureSeeds,
       const item=p.layers[plan.index];
       if(plan.clearText)delete item.text;
       if(plan.reproject)reproject.push(item.id);
+      const keys=!next.textureSetName&&p.designSystem?.groups?.length?componentKeys(item,values):[];
       Object.assign(item,values);
+      if(keys.length)componentAction(p,'update',id,reproject,[],keys);
       syncInstances(root,item,Object.keys(values));
       continue;
     }
@@ -834,27 +899,81 @@ export async function previewDrawing(doc,body){
   });
 }
 
+async function applyGlobalStyle(doc,body,receipt){
+  const {revision,operations}=body;
+  if(revision!==doc.revision)throw revisionError(doc);
+  if(operations.length!==1||body.strokeRequestId!==undefined)throw Error('全局样式须单独提交');
+  const {palette,bindings}=fields(operations[0],['op','palette','bindings']);
+  const plan=resolveStyles(doc.paint,palette,bindings);
+  if(plan.labels.length>32)throw Error('一次最多重新生成 32 个文字图层');
+  const rendered=[],fonts=textFontRegistry(doc);
+  function prepare(i){
+    if(i<plan.labels.length){
+      const {text,id,documentId}=plan.labels[i];
+      const style=checkedText(text,fonts);
+      return withRenderedText(doc,style,(png,_,origin)=>{
+        rendered.push({id,documentId,style,png,origin});
+        return prepare(i+1);
+      });
+    }
+    const saved=commit(doc.id,revision,next=>{
+      if(plan.operations.length)applyOperations(next,plan.operations);
+      for(const {id,documentId,style,png,origin} of rendered){
+        const layers=documentId?next.paint.imageDocuments[documentId].layers:next.paint.layers;
+        const layer=layers.find(l=>l.id===id);
+        requireUnlocked(layers,layer);
+        next.paint.assets[png.entry.id]=png.entry;
+        replaceTextLayer(next,layer,style,png.entry,documentId?'asset':'image',origin);
+      }
+      next.paint.designSystem={...next.paint.designSystem,styles:plan.styles};
+      validate(next);
+      for(const {png} of rendered)ensurePaintAsset(doc,png);
+      return next;
+    },[{op:'globalStyle',ids:bindings.map(b=>b.id)}]);
+    return receipt?{revision:saved.revision,createdLayers:[],changes:plan.styles.bindings}:saved;
+  }
+  return prepare(0);
+}
+
 // CLI receipts identify the actual inserted layers, including duplicate names and seeded slots.
 export async function runPaintCommands(doc,body,{receipt=false,deferred=false}={}){
+  if(Array.isArray(body.operations)&&body.operations.some(o=>o?.op==='globalStyle'))return applyGlobalStyle(doc,body,receipt);
   if(receipt&&Array.isArray(body.operations)&&body.operations.some(o=>o?.op==='fittedText'))
     return drawWithLabels(doc,body);
   const glb=doc.source.format==='glb';
+  if(Array.isArray(body.operations)&&body.operations.some(op=>
+      (op?.op==='textureSet'?op.edit:op)?.op==='transformDecals')){
+    if(body.revision!==doc.revision)throw revisionError(doc);
+    if(body.operations.length!==1||body.strokeRequestId!==undefined)throw Error('组合变换必须单独提交');
+    const op=body.operations[0],scoped=op.op==='textureSet';
+    if(scoped&&(!op.name||Object.keys(op).some(k=>!['op','name','edit'].includes(k))))throw Error('无效的贴图组');
+    const edits=scoped?planGroup(textureSetDocument(doc,op.name),op.edit):planGroup(doc,op);
+    body={...body,operations:scoped?edits.map(edit=>({op:'textureSet',name:op.name,edit})):edits};
+  }
   body=expandSurface(body);
-  const usesScene=body.revision===doc.revision&&Array.isArray(body.operations)&&body.operations.length<=128&&body.operations.some(command=>
+  const usesScene=body.revision===doc.revision&&Array.isArray(body.operations)&&allowedCommands(body.operations)&&body.operations.some(command=>
     command?.op==='renderVisibility'||glb&&(command?.op==='sourceMaterial'||
       command?.op==='textureSet'&&command.name!==doc.source.material));
   const registered=usesScene?await renderSceneObjects(doc):undefined;
   const seeds=usesScene?await prepareTextureSetMaps(doc,body,registered):undefined;
   const created=receipt?[]:undefined;
+  const changes=receipt==='design'?[]:undefined;
   try{
-    const saved=editPaint(usesScene?read(doc.id):doc,body,registered,seeds,{deferred:deferred&&!receipt,created});
-    return receipt?{revision:saved.revision,createdLayers:created}:saved;
+    const saved=editPaint(usesScene?read(doc.id):doc,body,registered,seeds,{deferred:deferred&&!receipt,created,changes});
+    return receipt?{revision:saved.revision,createdLayers:created,...(changes?{changes}:{})}:saved;
   }finally{
     if(seeds)await fsp.rm(seeds.folder,{recursive:true,force:true});
   }
 }
 
-export function editPaint(doc,{revision,operations,strokeRequestId},registered,textureSeeds,options={}){
+function applyBatches(next,operations,registered,context){
+  if(!expandedLists.has(operations)||operations.length<=128)return applyOperations(next,operations,registered,context);
+  // Keep batches inside the same commit, sharing IDs, seeds and undo.
+  for(let i=0;i<operations.length;i+=128)
+    next=applyOperations(next,operations.slice(i,i+128),registered,context);
+  return next;
+}
+export function editPaint(doc,{revision,operations,strokeRequestId,confirmedReplacements},registered,textureSeeds,options={}){
   let receipt;
   if(strokeRequestId!==undefined){
     if(!Array.isArray(operations)||operations.length!==1)
@@ -868,7 +987,12 @@ export function editPaint(doc,{revision,operations,strokeRequestId},registered,t
   }
   if(doc.revision!==revision)throw revisionError(doc);
   return commitCurrent(doc,revision,next=>{
-    const edited=applyOperations(next,operations,registered,{compact:true,textureSeeds,created:options.created});
+    const context={compact:true,textureSeeds,created:options.created};
+    const edited=applyBatches(next,operations,registered,context);
+    if(confirmedReplacements!==undefined&&(!Array.isArray(confirmedReplacements)||confirmedReplacements.length>128))
+      throw Error('原稿替换确认无效');
+    const changes=admitEdits(doc,edited,revision,{confirmedReplacements});
+    options.changes?.push(...changes);
     installSlotSeeds(doc,textureSeeds);
     if(receipt)edited.strokeSaveReceipts=processStrokeQueue({check:'appendReceipt',receipt,receipts:next.strokeSaveReceipts??[]});
     return edited;
@@ -883,7 +1007,8 @@ function paintBinding(doc){
 export function paintBakeFingerprint(doc,binding=paintBinding(doc)){
   // The executable includes the bake implementation and its ICC profiles.
   // The report separately records the compiled material plan and source binding.
-  return processPaintFingerprint({kind:'bake',worker:surfaceWorkerFingerprint(),binding,paint:doc.paint});
+  const {designSystem,...paint}=doc.paint;
+  return processPaintFingerprint({kind:'bake',worker:surfaceWorkerFingerprint(),binding,paint});
 }
 function outputStack(paint){
   if(!paint.layers.some(l=>l.reference))return paint;
@@ -898,7 +1023,8 @@ function compiledMaterialFingerprint({materialPlan:output,fillMaterialPlans:fill
 }
 const materialAssetPaths=doc=>Object.fromEntries(Object.keys(doc.paint.assets).map(id=>[id,assetPath(doc,id)]));
 export function paintInput(doc,binding=paintBinding(doc),preview=false){
-  const {textureSets,imageDocuments,uvTransfers,...paint}=preview?doc.paint:outputStack(doc.paint);
+  // Authoring metadata and inactive plans never enter the live composition payload.
+  const {designSystem,textureSets,imageDocuments,uvTransfers,...paint}=preview?doc.paint:outputStack(doc.paint);
   if(uvTransfers)paint.uvTransfers=uvTransfers.filter(item=>item.material===doc.source.material);
   const compiled=compilePaintMaterials(paint),model=modelFingerprint(doc);
   const sources=materialImageSources(imageDocuments,compiled.bindings);
@@ -1337,7 +1463,7 @@ async function runAssetIntake(args,input,{signal}={}){
   return JSON.parse(result.value.stdout);
 }
 
-export async function importPaintMaps(id,revision,files,scratch,pattern=false,stroke=null,ddsSlot=null){
+export async function importPaintMaps(id,revision,files,scratch,pattern=false,stroke=null,ddsSlot=null,replacement=null){
   const before=read(id);
   if(before.revision!==revision)throw revisionError(before);
   const manifest=path.join(scratch,'maps.json');
@@ -1354,13 +1480,34 @@ export async function importPaintMaps(id,revision,files,scratch,pattern=false,st
        (ddsSlot!==current.source.material&&!Object.hasOwn(current.paint.textureSets??{},ddsSlot)))
       throw Error('请选择已有贴图组，并同时提供颜色与透明度');
   }
-  const ddsScene=ddsSlot!==null&&ddsSlot!==current.source.material?await renderSceneObjects(current):undefined;
-  if(!changed&&!pattern&&!stroke&&ddsSlot===null){
+  if(replacement&&(pattern||stroke||ddsSlot!==null||uploaded.length!==1))
+    throw Error('单个通道请只选一张贴图');
+  const targetSlot=replacement?.slot??ddsSlot;
+  const ddsScene=targetSlot!==null&&targetSlot!==current.source.material?await renderSceneObjects(current):undefined;
+  if(!changed&&!pattern&&!stroke&&ddsSlot===null&&!replacement){
     publish();
     return {document:current,uploaded};
   }
   const saved=commit(id,revision,next=>{
     for(const entry of entries)next.paint.assets[entry.id]=entry;
+    if(replacement){
+      const {slot,id:target,channel}=replacement;
+      const stack=slot===next.source.material?next.paint:next.paint.textureSets?.[slot];
+      const layer=stack?.layers?.find(l=>l.id===target);
+      if(!layer||!['fill','decal'].includes(layer.kind)||layer.materialId||layer.text||
+         layerLockOwner(stack.layers,layer)||!paintChannels.includes(channel))
+        throw Error('当前图层或通道无法替换，请选取未锁定的填充或贴花图层');
+      const image=uploaded[0].id;
+      const patch=layer.kind==='decal'&&channel==='color'?{image}:{maps:{...layer.maps,[channel]:image}};
+      if(layer.kind==='fill'&&layer.documentMaps?.[channel]){
+        patch.documentMaps={...layer.documentMaps};
+        delete patch.documentMaps[channel];
+      }
+      if(!layer.channels?.[channel])patch.channels={...layer.channels,[channel]:true};
+      const edit={op:'update',id:target,patch};
+      applyOperations(next,[slot===next.source.material?edit:{op:'textureSet',name:slot,edit}],ddsScene);
+      validate(next);
+    }
     if(ddsSlot!==null){
       const [color,alpha]=uploaded.map(({id})=>asset(next,id));
       if([color,alpha].some(a=>a.width!==4096||a.height!==4096))throw Error('需要 4096 × 4096 颜色与透明度');
@@ -1398,7 +1545,7 @@ export async function importPaintMaps(id,revision,files,scratch,pattern=false,st
     }
     publish();
     return next;
-  },ddsSlot!==null?'回贴 DDS':pattern?'生成无缝图案':stroke?'三维绘制 UDIM':'导入材质贴图');
+  },replacement?'替换贴图':ddsSlot!==null?'回贴 DDS':pattern?'生成无缝图案':stroke?'三维绘制 UDIM':'导入材质贴图');
   return {document:saved,uploaded};
 }
 function withUploadedPhoto(doc,options,data,profileData,consume){
@@ -1544,6 +1691,40 @@ export async function modelViewOperation(doc,body){
   });
 }
 
+export async function designTheme(doc,request){
+  if(doc.revision!==request.revision)throw revisionError(doc);
+  if(request.action==='export')return extractTheme(doc,request);
+  if(request.action!=='apply')throw Error('请选择主题操作');
+  return withPaintAssetStage(doc,async stage=>{
+    const folder=path.join(stage,'prepared');
+    await fsp.mkdir(folder);
+    async function keep(png,file){
+      await fsp.copyFile(file,path.join(folder,png.entry.file));
+      return png.entry;
+    }
+    const intake=data=>withPaintAssetStage(doc,async scratch=>{
+      const asset=await runAssetIntake(['prepare-png-upload',scratch],[data]);
+      const png=stagedPaintAsset(doc,scratch,asset,'主题素材');
+      return keep(png,path.join(scratch,'prepared',png.entry.file));
+    });
+    const render=(layer,style,files)=>withRenderedText(doc,style,async(png,file,origin)=>{
+      replaceTextLayer({paint:{assets:Object.fromEntries(files)}},layer,style,png.entry,layer.asset?'asset':'image',origin);
+      return keep(png,file);
+    });
+    const {files,install}=await prepareTheme(doc,request,intake,render);
+    return withSlotAssets(doc,request,(_,write)=>commit(doc.id,request.revision,next=>{
+      const batch=[...files.values()].map(f=>[f.id,f.file,!!asset(next,f.id)]);
+      for(const [id,entry] of files)next.paint.assets[id]??=entry;
+      write(next,target=>install(target.paint,target===next,(paint,id)=>componentAction(paint,'create',id)));
+      pinSurfaceInputs(next);
+      validate(next);
+      if(batch.length&&!publishProjectPreparedAssets(projectDir(doc.id),path.basename(stage),batch))
+        throw Error('主题图片写入失败');
+      return next;
+    },'应用设计主题'));
+  });
+}
+
 export async function importDesign(doc,body){
   const {revision,source,base,layers,redrawn=false}=fields(body,['revision','source','base','layers','redrawn']);
   if(typeof redrawn!=='boolean')throw Error('图层类型无效');
@@ -1628,9 +1809,9 @@ async function importUVTexture(doc,request,png){
   const {revision,uvTarget}=fields(request,['revision','data','name','uvTarget']);
   if(doc.revision!==revision)throw revisionError(doc);
   const {scope,slots}=fields(uvTarget,['scope','slots']);
-  if(!['uv','model'].includes(scope)||!Array.isArray(slots)||!slots.length||slots.length>128||
+  if(!['uv','model'].includes(scope)||!Array.isArray(slots)||!slots.length||
     (scope==='uv'&&slots.length!==1)||slots.some(s=>typeof s!=='string'||!s.trim())||new Set(slots).size!==slots.length)
-    throw Error('请选择当前贴图或整个模型，每次最多写入 128 张不同贴图');
+    throw Error('请选择当前贴图或整个模型，贴图组不能重复');
   const registered=await renderSceneObjects(doc);
   const available=registered.textureSlots;
   if(slots.some(s=>!Object.hasOwn(available,s))||scope==='model'&&slots.length!==Object.keys(available).length)
@@ -1639,10 +1820,11 @@ async function importUVTexture(doc,request,png){
   const operations=slots.map(name=>({op:'textureSet',name,edit:{op:'add',kind:'decal',patch:{
     name:png.label,image,space:'uv',x:.5,y:.5,scale:1,uvScale:[Math.max(1,h/w),Math.max(1,w/h)]
   }}}));
+  expandedLists.add(operations);
   const seeds=await prepareTextureSetMaps(doc,{revision,operations},registered);
   try{
     return writePaintAsset(doc,revision,png,'AI 贴图 · '+slots.length+' 张',next=>{
-      applyOperations(next,operations,registered,{textureSeeds:seeds});
+      applyBatches(next,operations,registered,{textureSeeds:seeds});
       installSlotSeeds(next,seeds);
     });
   }finally{
@@ -1666,7 +1848,8 @@ function applyImportedPaint(doc,{revision,maskLayerId,placement,nodeId,materialI
   if(doc.revision!==revision)throw revisionError(doc);
   if(decalTarget!==undefined){
     if([maskLayerId,placement,nodeId,materialId,textureSet,imageLayer].some(v=>v!==undefined))throw Error('只能选择一个回贴目标');
-    const {id,image,ids=[id],copy=false}=fields(decalTarget,['id','image','ids','copy']);
+    const {id,image,ids=[id],copy=false,confirmDowngrade=false}=fields(decalTarget,['id','image','ids','copy','confirmDowngrade']);
+    if(typeof confirmDowngrade!=='boolean')throw Error('降级确认无效');
     if(copy===true){
       if(!id||ids?.length!==1||ids[0]!==id)throw Error('请选择一个贴花');
       return writePaintAsset(doc,revision,png,'AI 候选 · 新建图层',p=>{
@@ -1696,6 +1879,7 @@ function applyImportedPaint(doc,{revision,maskLayerId,placement,nodeId,materialI
     }
     return writePaintAsset(doc,revision,png,'原位回贴 · '+ids.length+' 处',p=>{
       for(const {key,names} of edits)updateRecipients(p,{op:'update',id:key,patch:{image:png.entry.id}},names,false);
+      admitEdits(doc,p,revision,{staging:png.staging,confirmed:confirmDowngrade?image:undefined});
       pinSurfaceInputs(p);validate(p);
     });
   }
@@ -1996,7 +2180,7 @@ export async function restorePaint(archive,scratch){
 const setBakeDirectory=name=>processMaterialDelivery({action:'directory',name});
 export function paintPreviewFolder(doc,j){
   if(j?.type!=='paint-preview'||j.status!=='completed'||j.revision!==doc.revision)throw Error('请先生成当前修订的有效预览');
-  if(!isDeepStrictEqual(Object.keys(doc.paint.textureSets??{}).sort(),Object.keys(j.textureSetBakes??{}).sort()))
+  if(!j.paintReport||!isDeepStrictEqual(Object.keys(doc.paint.textureSets??{}).sort(),Object.keys(j.textureSetBakes??{}).sort()))
     throw Error('请重新生成包含全部纹理集的 4K 预览');
   return path.join(projectDir(doc.id),'jobs',j.id,'paint');
 }
@@ -2219,10 +2403,13 @@ export async function runPaintJob(j,doc,{stage,update,runProcess,getJob,reusable
         ...bakeExpectation(scoped,draft,scopeBinding,fingerprint)},{signal});
     }
     const hidden=new Set(model?.hiddenMaterials);
-    const report=hidden.has(doc.source.material)?undefined:await bakeStack(doc,out,'paint-input'),textureSetBakes={};
+    const scope=j.type==='paint-preview'&&j.previewMaterials?new Set(j.previewMaterials):null;
+    const requested=name=>!hidden.has(name)&&(!scope||scope.has(name));
+    const report=requested(doc.source.material)?await bakeStack(doc,out,'paint-input'):undefined;
+    const textureSetBakes=Object.create(null);
     if(!draft){
       for(const name of Object.keys(doc.paint.textureSets??{})){
-        if(hidden.has(name))continue;
+        if(!requested(name))continue;
         const directory=setBakeDirectory(name);
         const secondary=await bakeStack(textureSetDocument(doc,name),path.join(out,directory),'paint-set-'+path.basename(directory));
         textureSetBakes[name]={directory,report:secondary};
@@ -2235,6 +2422,11 @@ export async function runPaintJob(j,doc,{stage,update,runProcess,getJob,reusable
       update(j,{...(report?{paintReport:report}:{}),...extra,render,renderUrl:url('path-tracing/render.png'),validationUrl:url('path-tracing/validation.json'),
         ...(render.exrSha256?{outputUrl:url('path-tracing/render.exr'),outputSha256:render.exrSha256}:{})});
       return;
+    }
+    if(!report){
+      if(!Object.keys(textureSetBakes).length)throw Error('未找到要预览的贴图组');
+      const {directory}=Object.values(textureSetBakes)[0];
+      update(j,{...extra,previewUrl:url('paint/'+directory+'/f_16xl_BaseColor.png')});return;
     }
     update(j,{paintReport:report,...extra,colorUrl:url('paint/f_16xl_BaseColor.png'),baseUrl:url('paint/base.png'),
       materialUrls:Object.fromEntries(channels.filter(k=>k!=='color').map(k=>[k,url('paint/'+channelSpecs[k].file)])),

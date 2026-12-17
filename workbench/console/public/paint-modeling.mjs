@@ -1737,7 +1737,7 @@ export function createPaintModeling(report, project = {}) {
         const byIndex=sources.find(m=>Number(m.userData.original.userData.modelingPrimitive?.split(':')[1])===primitive);
         const mesh=(byIndex&&sameSlot(byIndex)?byIndex:sources.find(sameSlot))??byIndex??sources[0];
         if(!mesh)continue;
-        const decode=(value,Type)=>encoding==='indexed32'
+        const decode=(value,Type)=>value instanceof Type?value:encoding==='indexed32'
           ?new Type((Uint8Array.fromBase64?Uint8Array.fromBase64(value):Uint8Array.from(atob(value),c=>c.charCodeAt(0))).buffer):Type.from(value);
         const geometry=new THREE.BufferGeometry();
         geometry.setAttribute('position',new THREE.BufferAttribute(decode(positions,Float32Array),3));

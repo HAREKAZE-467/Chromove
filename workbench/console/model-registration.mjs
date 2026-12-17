@@ -30,8 +30,54 @@ async function runGlbRegistration(command,config){
   }
 }
 
-export async function importModelProject(input,scratch,format,{name,preserveTextures,workingColorSpace,initialize,canvas,gameTemplate,...options}){
+export function hideWtReference(layers){
+  for(const layer of layers)if(layer.maps?.color){
+    layer.name='WT 底图参考（导出前隐藏）';
+    layer.visible=false;
+  }
+}
+
+async function readWtBinding(input,raw){
+  const binding=JSON.parse(raw);
+  if(!binding.embedded)return {id:binding.id,slots:binding.slots};
+  const handle=await fs.open(input,'r');
+  try{
+    const header=Buffer.alloc(20);
+    const size=(await handle.stat()).size;
+    if((await handle.read(header)).bytesRead!==20||header.toString('ascii',0,4)!=='glTF'||
+        header.readUInt32LE(8)!==size||header.toString('ascii',16,20)!=='JSON')throw Error('WT 模型头无效');
+    const n=header.readUInt32LE(12);
+    if(n>size-20)throw Error('WT 材质数据不完整');
+    const data=Buffer.alloc(n);
+    let offset=0;
+    while(offset<n){
+      const {bytesRead}=await handle.read(data,offset,n-offset,20+offset);
+      if(!bytesRead)throw Error('WT 材质映射读取失败');
+      offset+=bytesRead;
+    }
+    const meta=JSON.parse(data.toString('utf8'));
+    const slots=meta.extras?.chromoveWtBindings;
+    const names=new Set(meta.materials?.map(m=>m.name));
+    if(!Array.isArray(slots)||slots.some(pair=>!names.has(pair?.[0])))throw Error('WT 源名未绑定模型');
+    const keys=new Set(slots.flatMap(([slot,t2,color])=>[color??slot,t2]));
+    const sources=[],seen=new Set();
+    for(const entry of meta.extras.chromoveWtSources??[]){
+      const {key,origin,file,width,height,sha256}=entry;
+      if(typeof key!=='string'||!keys.has(key)||seen.has(key)||
+        ![width,height].every(v=>Number.isSafeInteger(v)&&v>0)||
+        typeof sha256!=='string'||!/^[0-9a-f]{64}$/.test(sha256)||
+        !['game','player'].includes(origin)||origin==='player'&&
+        (typeof file!=='string'||!file||/[\\/:\x00-\x1f]/.test(file)))throw Error('WT 贴图来源记录无效');
+      seen.add(key);
+      sources.push({key,origin,width,height,sha256,...(origin==='player'?{file}:{})});
+    }
+    return {id:binding.id,slots,sources};
+  }finally{await handle.close();}
+}
+
+export async function importModelProject(input,scratch,format,{name,preserveTextures,workingColorSpace,initialize,canvas,gameTemplate,wt,...options}){
   const working=checkedProjectColorSpace(workingColorSpace);
+  const wtData=wt?await readWtBinding(input,wt):null;
   const config=path.join(scratch,'import.json');
   atomic(config,{input,scratch,data:DATA,format,preserveTextures:!!preserveTextures,...options});
   const {stdout}=await execute(paintToolsExecutable(),['import-model-registration',config,'--owned'],{
@@ -58,6 +104,16 @@ export async function importModelProject(input,scratch,format,{name,preserveText
   if(working)doc.paint.workingColorSpace=working;
   const paintAssetsSource=preserveTextures?path.join(scratch,'paint-maps'):undefined;
   return publishWithRegistration(folder,async()=>{
+    if(wt){
+      const {id,slots}=wtData;
+      const valid=s=>typeof s==='string'&&/^[a-z0-9_][a-z0-9_-]{0,95}$/i.test(s);
+      if(!gameTemplate||!valid(id)||!Array.isArray(slots)||!slots.length||
+        !slots.every(pair=>Array.isArray(pair)&&(pair.length===2||pair.length===3&&valid(pair[2]))&&valid(pair[0])&&(pair[1]==null||valid(pair[1])))||
+        new Set(slots.map(pair=>pair[0])).size!==slots.length||slots[0][0]!==doc.source.material)throw Error('WT 源名与模型材质不一致');
+      doc.paint.wtBinding={id,slots};
+      if(wtData.sources?.length)doc.paint.wtBinding.sources=wtData.sources;
+      hideWtReference(doc.paint.layers);
+    }
     if(initialize)await initialize(doc);
     return forkProject(doc.id,doc,name,{paintAssetsSource});
   });

@@ -1,4 +1,5 @@
 import {createContextActions} from './area-chrome.mjs';
+import {stripeControls} from './chromove-stripes.mjs';
 import {readPath,pathPatch,editAnchor} from './chromove-vector.mjs';
 import {canvasCoordinates,canvasPoint} from './image-canvas-coordinates.mjs';
 import {enhanceSelectMenu,syncSelectMenu} from './paint-select.mjs';
@@ -75,7 +76,10 @@ export function createImagePenTool({stage,canvas,parameters,signal,context,save,
   const pressed=node=>node.getAttribute('aria-pressed')==='true';
   const mirrorX=mirrorButton('左右对称'),mirrorY=mirrorButton('上下对称');
   const reset=button('重置效果',()=>{setEffects({});layout();});
+  const radial=el('input');radial.type='checkbox';radial.oninput=()=>layout();
+  const stripes=stripeControls(effects,()=>{lastError='';layout();});
   function setEffects(style){
+    stripes.reset(style);radial.checked=!!style.radialFill;
     taper.checked=style.endWidth!=null;endWidth.value=style.endWidth??0;
     shade.checked=!!style.strokeEnd;strokeEnd.value=style.strokeEnd||'#aa495c';
     gradient.checked=!!style.fillEnd;fillEnd.value=style.fillEnd||'#e7c9ab';angle.value=style.fillAngle??0;
@@ -86,7 +90,7 @@ export function createImagePenTool({stage,canvas,parameters,signal,context,save,
   setEffects({});
   const widthLabel=label('路径变宽',taper);
   effects.append(widthLabel,endWidth,'px',label('路径描边渐变',shade),strokeEnd,
-    label('路径填色渐变',gradient),fillEnd,angle,'°',mirrorX,mirrorY,reset);
+    label('路径填色渐变',gradient),fillEnd,angle,'°',label('径向填色',radial),mirrorX,mirrorY,reset);
   nodeBar.append(addNode,smooth,corner,removeNode,reopen,edit,abandon,effectButton);
   inkBar.append(label('路径描边',stroke),strokeColor,width,'px',label('路径填充',fill),fillColor,apply);
   paint.append(nodeBar,inkBar,message,effects);stage.parentElement.append(paint);
@@ -96,9 +100,9 @@ export function createImagePenTool({stage,canvas,parameters,signal,context,save,
   const number=input=>Math.min(+input.max,Math.max(+input.min,Math.round(Number(input.value)||0)));
   for(const input of [width,endWidth,angle])input.onchange=()=>{input.value=String(number(input));layout();};
   const ink=()=>({stroke:stroke.checked?strokeColor.value:null,fill:fill.checked&&view.closed?fillColor.value:null,
-    strokeWidth:number(width),endWidth:stroke.checked&&taper.checked?number(endWidth):undefined,
+    ...(stroke.checked?stripes.read():{}),strokeWidth:number(width),endWidth:stroke.checked&&taper.checked?number(endWidth):undefined,
     strokeEnd:stroke.checked&&shade.checked?strokeEnd.value:undefined,
-    fillEnd:fill.checked&&view.closed&&gradient.checked?fillEnd.value:undefined,fillAngle:number(angle),
+    fillEnd:fill.checked&&view.closed&&gradient.checked?fillEnd.value:undefined,fillAngle:number(angle),radialFill:radial.checked,
     mirror:(pressed(mirrorX)?'x':'')+(pressed(mirrorY)?'y':'')});
   const previewId=crypto.randomUUID();
   let target=null,previewKey='',frame=0;
@@ -170,9 +174,11 @@ export function createImagePenTool({stage,canvas,parameters,signal,context,save,
     abandon.hidden=!target;abandon.disabled=busy;
     fill.disabled=busy||!closed;fillColor.disabled=fill.disabled||!fill.checked;
     stroke.disabled=busy;strokeColor.disabled=width.disabled=busy||!stroke.checked;
+    stripes.sync(width.disabled);
     taper.disabled=shade.disabled=width.disabled;
     endWidth.disabled=taper.disabled||!taper.checked;strokeEnd.disabled=shade.disabled||!shade.checked;
-    gradient.disabled=fillColor.disabled;fillEnd.disabled=angle.disabled=gradient.disabled||!gradient.checked;
+    gradient.disabled=fillColor.disabled;fillEnd.disabled=radial.disabled=gradient.disabled||!gradient.checked;
+    angle.disabled=radial.disabled||radial.checked;
     angle.title='沿图层方向渐变，0° 向右，90° 向下';
     const widthText=closed?'半程线宽':'末端线宽';
     if(widthLabel.lastChild.data!==widthText)widthLabel.lastChild.data=widthText;
@@ -191,7 +197,7 @@ export function createImagePenTool({stage,canvas,parameters,signal,context,save,
     preview.setAttribute('stroke-linecap','round');preview.setAttribute('stroke-linejoin','round');
     // An existing layer must be previewed in place, including its blend and mask.
     let next=null;
-    const styled=style.mirror||style.endWidth!=null||style.strokeEnd||style.fillEnd;
+    const styled=style.motif||style.lineCap||style.lineJoin||style.mirror||style.dash||style.outlineWidth||style.endWidth!=null||style.strokeEnd||style.fillEnd;
     const ready=target?!state.layer.locked&&signature(state.layer)===target.key:styled&&state.canInsert;
     if(ready&&count>=2&&!writing&&(style.stroke||style.fill)){
       try{

@@ -715,7 +715,9 @@ mod tests {
 
     #[test]
     fn bundled_history_opens_without_rewriting_sources() {
-        let examples = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../../examples");
+        let examples = std::env::var_os("CHROMOVE_TEST_EXAMPLES")
+            .map(std::path::PathBuf::from)
+            .unwrap_or_else(|| Path::new(env!("CARGO_MANIFEST_DIR")).join("../../../examples"));
         for (name, layers, cameras) in [
             ("m01/M-01.arcd", 22, 6),
             ("tide-station-r17.zip", 49, 5),

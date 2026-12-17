@@ -6,8 +6,8 @@ const source=!app.isPackaged;
 const consolePath=source?'../../':'../workspace/workbench/console/';
 const {desktopUserRoot}=await import(consolePath+'release-paths.mjs');
 import {startDesktop,bindUpdates} from './updates.mjs';
-import {pathToFileURL} from 'node:url';
-import {startNativeService} from './native-service.mjs';
+import {pathToFileURL,fileURLToPath} from 'node:url';
+import {startNativeService,bindWtLocal} from './native-service.mjs';
 import {restoreWindowState,setupAssistantWindow} from './window-state.mjs';
 import {downloadTarget} from './download-target.mjs';
 import {importProjectFile,projectFileArgument} from './project-file.mjs';
@@ -331,6 +331,8 @@ async function start(){
   const trustedClipboard=event=>event.sender===win.webContents&&event.senderFrame===win.webContents.mainFrame&&sameOrigin(event.senderFrame?.url);
   updates=bindUpdates({win,ipcMain,trust:trustedClipboard,center:desktop.center,
     restart(){if(checkingClose||closing)return;restartRequested=true;win.close();}});
+  if(process.platform==='win32')bindWtLocal({userRoot,win,ipcMain,trust:trustedClipboard,dialog,state,saveState,resources:app.isPackaged?process.resourcesPath:null,
+    tools:fileURLToPath(new URL(activeConsole+'arachne-paint-tools.exe',import.meta.url))});
   ipcMain.handle('chromove:open-model',async(event,format,dropped)=>{
     if(!trustedClipboard(event)||!win.isFocused()||!['','obj'].includes(format))return null;
     if(dropped!==undefined&&(typeof dropped!=='string'||!path.isAbsolute(dropped)||!/\.(obj)$/i.test(dropped)))return null;

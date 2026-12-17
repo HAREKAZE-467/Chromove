@@ -13,6 +13,12 @@ test('multi-slot references count once and honor the most restrictive recipient'
   assert.equal(rows.length,2);assert.deepEqual(rows[0].names,['main','aux']);
   assert.equal(rows[0].enabled,false);assert.equal(rows[1].enabled,true);
 });
+test('independent duplicate ids stay locatable without unsafe bulk replacement',()=>{
+  const decal={id:'same',kind:'decal',image:'a',space:'uv'};
+  const rows=instances({source:{material:'left'},paint:{layers:[decal],textureSets:{right:{layers:[{...decal}]}}}},'a');
+  assert.deepEqual(rows.map(r=>r.names),[['left'],['right']]);
+  assert.ok(rows.every(row=>row.ambiguous&&!row.enabled));
+});
 test('periodic normals are translation invariant including all four corners',()=>{
   const n=16,normal=(dx,dy)=>{
     const src=new Uint8ClampedArray(n*n*4),out=src.slice();
@@ -51,4 +57,25 @@ test('a scalar finish preserves unrequested channels and rejects mapped targets'
   assert.equal(command.name,'aux');assert.deepEqual(command.edit.patch.channels,{...l.channels,height:true});
   assert.deepEqual(command.edit.patch.values,{...l.values,height:.91});
   assert.throws(()=>finishOps({...l,maps:{height:'data'}},'height',.3));
+});
+
+test('4I mirrored layout keeps positive letter order, editability and locks',async()=>{
+  const {textPathOperation}=await import('../public/chromove-design-ops.mjs');
+  const {warpPoint,imagePlacement,validImageWarp}=await import('../public/image-warp.mjs');
+  const layer={id:'word',asset:'label',kind:'image',text:{content:'HELLO',tracking:5}};
+  const asset={width:800,height:120},path={anchors:[{point:[.1,.5],outgoing:[.2,-.1]},{point:[.7,.5],incoming:[-.2,-.1]}]};
+  for(const mirror of [false,true]){
+    const op=textPathOperation('design',layer,asset,path,{mirror});
+    const {warp}=op.patch;
+    assert.equal(op.layerId,'word');assert.equal(op.patch.text,undefined);
+    assert.ok(validImageWarp(warp));
+    const placement=imagePlacement({...layer,...op.patch},{label:asset});
+    const at=u=>placement.toCanvas(warpPoint(warp,[u,.5]));
+    assert.ok(at(0)[0]<at(1)[0]);
+    assert.ok(Math.abs(at(0)[0]-(mirror?.3:.1))<1e-6);
+    assert.ok(at(.5)[1]<at(0)[1]);
+    assert.throws(()=>textPathOperation('design',{...layer,warp:{...warp,pins:[0]}},asset,path),/解锁/);
+  }
+  assert.throws(()=>textPathOperation('design',layer,asset,path,{start:95,end:90}));
+  assert.throws(()=>textPathOperation('design',layer,asset,path,{offset:4096}));
 });

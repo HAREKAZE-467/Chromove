@@ -21,7 +21,7 @@ export function boardTransform({project,bridge,signal,root,bar,button,add,cards,
     };
     return p=>input.value=read(p);
   }
-  const size=field('大小',.01,4,.01,p=>+p.size.toFixed(4),size=>({size}));
+  const size=field('大小',.02,40,.01,p=>+p.size.toFixed(4),size=>({size}));
   const angle=field('角度',-36000,36000,1,p=>+(p.rotation??0).toFixed(2),rotation=>({rotation}));
   const apply=button(tools,'确认',commit),cancel=button(tools,'取消',()=>close());
   function mode(n){
@@ -96,6 +96,10 @@ export function boardTransform({project,bridge,signal,root,bar,button,add,cards,
     }
   }
   function change(patch){
+    if(patch.size!==undefined){
+      const p=edit.initial;
+      patch={...patch,depth:Math.max(.005,Math.min(15,p.depth*patch.size/p.size))};
+    }
     edit.value={...edit.value,...patch};
     size(edit.value);angle(edit.value);
     clearTimeout(timer);timer=setTimeout(preview,90);
@@ -122,8 +126,10 @@ export function boardTransform({project,bridge,signal,root,bar,button,add,cards,
       const r=c.overlay.getBoundingClientRect();
       if(!r.width||e.clientX<r.left||e.clientX>r.right||e.clientY<r.top||e.clientY>r.bottom)continue;
       const hits=model.traceUV((e.clientX-r.left)/r.width,(e.clientY-r.top)/r.height,true,name);
-      if(hits.length===1)return hits[0].point;
-      if(hits.length>1)notice.textContent='此处 UV 重叠，请换一个落点或在模型上调整';
+      if(hits.length)return hits.reduce((best,hit)=>{
+        const d=h=>Math.hypot(...h.point.map((v,i)=>v-edit.value.center[i]));
+        return d(hit)<d(best)?hit:best;
+      }).point;
     }
     return null;
   }
@@ -134,7 +140,7 @@ export function boardTransform({project,bridge,signal,root,bar,button,add,cards,
     if(!edit.slots.includes(c.name)){notice.textContent='此图未关联当前素材';return true;}
     const world=edit.mode===0?locate(e):null;
     if(!edit.mode&&!world&&bridge.surfacePenModel()){
-      notice.textContent='请从映射唯一的可见区域起笔';return true;
+      notice.textContent='请从有 UV 映射的区域起笔';return true;
     }
     drag={pointer:e.pointerId,x:e.clientX,y:e.clientY,world,from:edit.value,side:c.overlay.getBoundingClientRect().width};
     c.overlay.setPointerCapture(e.pointerId);
@@ -143,13 +149,13 @@ export function boardTransform({project,bridge,signal,root,bar,button,add,cards,
   function move(e){
     if(!drag||drag.pointer!==e.pointerId)return;
     const dx=e.clientX-drag.x,dy=e.clientY-drag.y,p=drag.from;
-    if(edit.mode===1)change({size:Math.min(4,Math.max(.01,p.size*2**(dx/100)))});
+    if(edit.mode===1)change({size:Math.min(40,Math.max(.02,p.size*2**(dx/100)))});
     else if(edit.mode===2){
       const r=(p.rotation??0)+dx;
       change({rotation:Math.max(-36000,Math.min(36000,e.shiftKey?15*Math.round(r/15):r))});
     }else if(drag.world){
       const to=locate(e);
-      if(!to){notice.textContent='空白或共享 UV，保留上一个有效位置';return;}
+      if(!to){notice.textContent='空白区域，保留上一个有效位置';return;}
       change({center:p.center.map((v,i)=>v+to[i]-drag.world[i])});
       notice.textContent='模型表面移动 · Enter 确认 · Esc 取消';
     }else{

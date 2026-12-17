@@ -1,11 +1,11 @@
-//! Project a PNG into a secondary material's original UV space.
+//! Lay a PNG into a secondary material's original UV space.
 
 use crate::color_pixels::{unit_byte, LINEAR_BYTES, SRGB_BYTES};
 use crate::document_png::{encode, png_asset_rgba};
 use crate::glb_surface_cache::{load_surface, Modeling, SurfaceSettings, ATLAS};
-use crate::mesh_vectors::{difference, dot, Point};
+use crate::mesh_vectors::Point;
 use crate::model_transform::Step;
-use crate::projector::{inside, MixedVisibility};
+use crate::projector::surface_wrap;
 use crate::registered_glb::RegisteredGlb;
 use crate::registration_atlas::rasterize;
 use crate::sampling::sample_clamped_document_rgba;
@@ -108,37 +108,29 @@ fn project_mark(config: &Path) -> Result<PathBuf> {
         .filter_map(|(face, &slot)| (slot == material).then_some(face as i32)).collect();
     let atlas = rasterize(&surface.positions, &surface.uv, &surface.protected, &selected, ATLAS, None)?;
 
-    let normal = basis[2].map(f64::from);
-    let facing: Vec<_> = surface.normals.iter().map(|&face| dot(face, normal) > 0.15).collect();
     let center = projector.center.map(|value| value as f32);
-    let radius = projector.size + projector.depth;
+    let triangles: Vec<_> = selected.iter().map(|&face|
+        surface.positions[face as usize].map(|p| p.map(|x| x as f32))).collect();
+    let coords: Vec<_> = selected.iter().map(|&face|
+        surface.uv[face as usize].map(|p| p.map(|x| x as f32))).collect();
+    let excluded: Vec<_> = selected.iter().map(|&face| surface.protected[face as usize]).collect();
     let mut samples = Vec::new();
-    for (id, &owner) in atlas.owner.iter().enumerate() {
-        if owner < 0 || !facing[owner as usize] || atlas.collision[id] != 0 || atlas.protected[id] != 0 {
-            continue;
-        }
-        let [x, y, z] = std::array::from_fn(|i| atlas.xyz[id][i] - center[i]);
-        if x.abs() > radius || y.abs() > radius || z.abs() > radius { continue; }
-        // The registered atlas keeps f32 texel centers while geometry used
-        // for occlusion retains its original f64 precision.
-        let point = basis.map(|[a, b, c]| x * a + y * b + z * c);
-        if inside(point, projector.depth) { samples.push((id, point)); }
-    }
-    drop(atlas);
-    if samples.is_empty() { return Err("标记没有命中可见且 UV 独立的材质表面".into()); }
-    let basis = basis.map(|axis| axis.map(f64::from));
-    let center = center.map(f64::from);
-    let triangles = surface.positions.iter().map(|triangle| triangle.map(|point| {
-        let offset = difference(point, center);
-        basis.map(|axis| dot(offset, axis))
-    }));
-    let visibility = MixedVisibility::new(triangles, samples.len());
+    let mut written = vec![false; ATLAS * ATLAS];
+    let protected = atlas.protected;
+    drop(atlas.owner);
+    drop(atlas.xyz);
+    surface_wrap::samples(&triangles, &coords, None, &excluded, center, basis, ATLAS, None, &[],
+        |at, point| {
+            if !written[at] && protected[at] == 0 {
+                samples.push((at, point));
+                written[at] = true;
+            }
+        });
     let srgb = &*SRGB_BYTES;
     let encode_rgb = select_transfer::<true>(1);
     let mut png = vec![[0u8; 4]; ATLAS * ATLAS];
     let (mut visible, mut has_coverage) = (false, false);
-    for (id, [x, y, z]) in samples {
-        if !visibility.visible([x, y, z]) { continue; }
+    for (id, [x, y]) in samples {
         visible = true;
         let (rgb, alpha) = sample_clamped_document_rgba(&pixels, size, [x + 0.5, y + 0.5], srgb, &LINEAR_BYTES);
         let [r, g, b] = encode_rgb(rgb, [0.; 3], false).map(unit_byte);
@@ -147,7 +139,7 @@ fn project_mark(config: &Path) -> Result<PathBuf> {
         let row = ATLAS - 1 - id / ATLAS;
         png[row * ATLAS + id % ATLAS] = [r, g, b, a];
     }
-    if !visible { return Err("标记没有命中可见且 UV 独立的材质表面".into()); }
+    if !visible { return Err("标记没有命中可绘制的材质表面".into()); }
     if !has_coverage { return Err("标记的可见部分全透明".into()); }
     let mut info = png::Info::with_size(ATLAS as u32, ATLAS as u32);
     info.color_type = png::ColorType::Rgba;

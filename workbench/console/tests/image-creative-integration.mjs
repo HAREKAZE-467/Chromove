@@ -64,8 +64,8 @@ tip.filter(ImageFilter.GaussianBlur(3)).save(sys.argv[2])`,markFile,path.join(da
     imageLayer:{documentId:'design',layerId:'logo',x:.5,y:.5,scale:.28}},201);
   doc=imported.document;
   const logo=doc.paint.imageDocuments.design.layers.find(l=>l.kind==='image').id;
-  const fontPath=process.env.ARACHNE_TEST_TTF??new URL('../public/fonts/ibm-plex-mono/IBMPlexMono-Bold.ttf',import.meta.url).pathname;
-  const fontBytes=await fs.readFile(decodeURI(fontPath));
+  const fontPath=process.env.ARACHNE_TEST_TTF??path.resolve(import.meta.dirname,'../public/fonts/ibm-plex-mono/IBMPlexMono-Bold.ttf');
+  const fontBytes=await fs.readFile(fontPath);
   const font=await api(paint+'/fonts',{revision:doc.revision,name:path.basename(fontPath),data:fontBytes.toString('base64')},201);doc=font.document;
   assert.equal(doc.paint.textFonts[font.id].weight,700);
   const reached=await request(paint+'/fonts/'+font.id);
@@ -93,7 +93,7 @@ tip.filter(ImageFilter.GaussianBlur(3)).save(sys.argv[2])`,markFile,path.join(da
   const editor=page.locator('.editor-area[data-editor=image]').first(),stage=editor.locator('.document-image-stage');
   const panel=page.locator('.editor-area[data-editor=imageLayers]').first();
   const properties=page.locator('.editor-area[data-editor=imageProperties]').first();
-  const canvas=editor.getByLabel('素材文档画布');
+  const canvas=editor.getByLabel('图像文档画布');
   const row=id=>panel.locator('[data-image-layer-id="'+id+'"]');
   const select=id=>row(id).locator('.document-layer-select').click();
   const choose=async(name,option,scope=editor)=>{
@@ -184,7 +184,7 @@ tip.filter(ImageFilter.GaussianBlur(3)).save(sys.argv[2])`,markFile,path.join(da
   await properties.locator('summary').filter({hasText:/^边缘去杂色$/}).click();
   const strength=properties.locator('input[aria-label="去杂色强度"]').locator('..');
   await strength.dblclick();
-  const value=strength.getByRole('spinbutton',{name:'输入数值'});
+  const value=strength.getByLabel('输入数值',{exact:true});
   await value.fill('80');await value.press('Enter');await saved('保存边缘去杂色');
   assert.equal(layer(logo).edgeDecontaminate.amount,.8);
   const cleanedEdge=await exportPng('cleaned-edge');
@@ -220,8 +220,12 @@ assert np.count_nonzero(a[:,:,:3]!=b[:,:,:3])>20`,originalEdge,cleanedEdge);
   assert.notEqual(await handle.getAttribute('cx'),dragged);
   await page.keyboard.press(key+'+Shift+z');
   assert.equal(await handle.getAttribute('cx'),dragged);
+  await editor.getByRole('button',{name:'锁定点',exact:true}).click();
+  assert.equal(await handle.getAttribute('data-pinned'),'');
+  assert.ok(await editor.getByLabel('控制点 X',{exact:true}).isDisabled());
   await editor.getByRole('button',{name:'应用变形',exact:true}).click();await saved('提交平滑局部变形');
   const warped=layer(logo).warp;
+  assert.deepEqual(warped.pins,[6]);
   assert.equal(warped.mode,'smooth');assert.equal(warped.points.length,25);
   const p=[.33,.26],q=warpPoint(warped,p),back=warpPoint(warped,q,true);
   assert.ok(Math.hypot(p[0]-back[0],p[1]-back[1])<1e-6);
@@ -244,15 +248,20 @@ print(json.dumps([int(error[:,:,3].max()),int(np.max(error[a[:,:,3]>64])),int((a
   // Leave the styled and warped art visible while making a full-resolution
   // viewport edit. The unlinked mask avoids retargeting any older mask paint.
   await commands(op('addLayer',{layerId:'detail',kind:'pixel',patch:{name:'细线'}}));
+  // This benchmark compares the two server rendering paths. An already cached
+  // local brush tile satisfies a stroke without sending an HTTP request.
+  await page.route('**/image-document-editors.mjs*',async route=>{
+    const response=await route.fetch(),source=await response.text();
+    const body=source.replace('localBrush:(edits,displayed)=>usesBrushTiles()?', 'localBrush:(edits,displayed)=>false?')
+      .replace('nativeCanvas:prefs.autoDetail,','nativeCanvas:!window.serverBaseline&&prefs.autoDetail,')
+      .replace('fastSize,visiblePixels,strokeBleed,','fastSize,visiblePixels:window.serverBaseline?undefined:visiblePixels,strokeBleed,');
+    assert.notEqual(source,body);
+    await route.fulfill({response,body});
+  });
   await page.reload();await canvas.waitFor();await wait4K();await select('detail');
   await editor.getByRole('button',{name:'画笔',exact:true}).click();
   await editor.getByRole('button',{name:'实际像素',exact:true}).click();
-  let legacy=false;
-  await page.route('**/image-live',route=>{
-    const payload=route.request().postDataJSON();
-    if(legacy)delete payload.window;
-    return route.continue({postData:JSON.stringify(payload)});
-  });
+
   const timings=[],repetitions=Number(process.env.ARACHNE_BRUSH_TIMING_SAMPLES||1);
   for(const percent of [100,200,400]){
     if(percent!==100){
@@ -261,9 +270,9 @@ print(json.dumps([int(error[:,:,3].max()),int(np.max(error[a[:,:,3]>64])),int((a
       await until(()=>canvas.boundingBox().then(b=>Math.abs(b.width-4096*percent/100)<64),'缩放到 '+percent+'%');
     }
     for(const baseline of [true,false])for(let trial=0;trial<repetitions;trial++){
-      legacy=baseline;
+      await page.evaluate(on=>{window.serverBaseline=on;},baseline);
       const before=doc.revision;
-      const ready=page.waitForResponse(r=>r.ok()&&r.url().endsWith('/image-live')&&r.request().postDataJSON()?.operation?.stroke?.stamps?.length);
+      const ready=page.waitForResponse(r=>r.ok()&&r.url().endsWith('/image-live')&&[r.request().postDataJSON()?.operation,...(r.request().postDataJSON()?.operations??[])].some(op=>op?.stroke?.stamps?.length));
       await page.mouse.move(...await point(.49,.51));
       const start=performance.now();
       await page.mouse.down();

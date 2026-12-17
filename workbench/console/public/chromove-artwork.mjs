@@ -1,4 +1,5 @@
 // SPDX-License-Identifier: GPL-3.0-only
+import {submitArtwork} from './chromove-master.mjs';
 import {instanceDialog} from './chromove-instances.mjs';
 const sessions=new Map();
 export const targetLayers=doc=>[doc.paint,...Object.values(doc.paint.textureSets??{})].flatMap(s=>s.layers);
@@ -83,6 +84,7 @@ export function createArtworkTools({read,system,eligible,run,api,pngData,selectA
     const independent=item=>[...sessions.values()].some(link=>link.project===doc.id&&link.independent&&
       link.target?.id===item.id&&link.target.image===item.image&&doc.paint.imageDocuments?.[link.documentId]);
     instanceDialog(doc,asset,layer,{read,eligible,independent,
+      references:()=>api(endpoint(doc.id)+'/assets/'+asset+'/references'),
       locate(name,id){system().project.selectTextureSet(name,id);if(name===doc.source.material)selectLayer(id);},
       edit(items,copy){const first=items.find(l=>l.id===layer?.id)??items[0];return open(asset,first,copy,items.map(l=>l.id));},
       async relink(items,file,origin){
@@ -95,11 +97,14 @@ export function createArtworkTools({read,system,eligible,run,api,pngData,selectA
         }finally{bitmap.close();}
         if(read()?.id!==origin.id||read().revision!==origin.revision)throw Error('工程已变化，请重新选择');
         const message=document.createElement('output');
+        let installed;
         if(!await run(async()=>{
-          const result=await api(endpoint(doc.id)+'/assets',{revision:doc.revision,name:file.name,data,
+          const result=await submitArtwork(body=>api(endpoint(doc.id)+'/assets',body),{revision:doc.revision,name:file.name,data,
             decalTarget:{id:items[0].id,image:asset,ids:items.map(l=>l.id)}});
+          installed=result.asset.id;
           await restore(result.document);return result.document;
         },message))throw Error(message.textContent||'请先结束当前编辑');
+        return installed;
       }
     });
   }
@@ -184,7 +189,7 @@ export function createArtworkTools({read,system,eligible,run,api,pngData,selectA
       const blob=await generate(revision);
       const data=await pngData(blob);
       check(goal);
-      result=await api(endpoint(id)+'/assets',{revision,name:link.name+(link.source?' · 修改版.png':'.png'),data,decalTarget:goal.target?
+      result=await submitArtwork(body=>api(endpoint(id)+'/assets',body),{revision,name:link.name+(link.source?' · 修改版.png':'.png'),data,decalTarget:goal.target?
         {id:goal.target.id,image:goal.target.image,ids:goal.members?.length?goal.members:undefined}:undefined});
       return result.document;
     },output);

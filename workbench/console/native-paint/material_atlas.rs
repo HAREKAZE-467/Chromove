@@ -165,7 +165,9 @@ fn atlas_flags(owner: FaceIndices, mut protected: Vec<u8>, mut collision: Vec<u8
             // Export canonical bool bytes even for legacy uint8 masks.
             *protected = u8::from(*protected != 0);
             *collision = u8::from(*collision != 0);
-            u8::from(owner >= 0 && *protected == 0 && *collision == 0)
+            // Shared UV is a coverage diagnostic, not a lock. Layers and strokes
+            // are composited in order into the one texel sampled by all owners.
+            u8::from(owner >= 0 && *protected == 0)
         })
         .collect();
     AtlasFlags { owner, protected, collision, allowed }

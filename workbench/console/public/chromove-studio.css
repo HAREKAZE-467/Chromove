@@ -43,6 +43,8 @@
 #assistant-pause{color:#ffbb8b}
 #assistant-tools :focus-visible{outline:2px solid var(--studio-light)}
 @media(max-width:1120px){#assistant-tools #assistant-mode{display:none}}
+#wt-actions [hidden]{display:none!important}
+#delivery-dialog #wt-actions{flex-wrap:wrap}
 #studio-export{min-height:25px;padding:2px 16px}
 #studio-export:enabled:hover,#delivery-dialog button.primary:enabled:hover{background:var(--studio-light)}
 /* Chromove keeps blend/opacity in the shared header, including at narrow widths. */

@@ -13,6 +13,7 @@ const tools=[
   ['place','放置贴花','M3 5h18v14H3z M4 17l6-6 4 4 3-3 4 4 M15 8h1v1h-1z'],
   ['select','选区 · 打开贴图','M4 8V4h4m3 0h2m3 0h4v4m0 3v2m0 3v4h-4m-3 0h-2m-3 0H4v-4m0-3v-2'],
   ['paint','画笔 · B','M10 14C9 11 18 3 21 3c0 4-7 12-9 13z M10 14c-6-2-3 6-7 6 7 2 11-2 7-6z'],
+  ['eraser','橡皮擦 · 2D 贴图 · E','M3 14l10-11 8 7-10 11H9z M7 10l8 7 M9 21h12'],
   ['pen','钢笔 · 编辑路径','M4 20l3-12 7-2 4 4-2 7z M4 20l7-7 M13 4l2-2 7 7-2 2z M11 11h2v2h-2z'],
   ['mask','蒙版画笔','M3 5h18v14H3z M16 12a4 4 0 1 1-8 0 4 4 0 1 1 8 0'],
   ['fillLayer','新建填充图层','M11 3l9 9-8 8-9-9z M7 3l5 5M4 12h15m1 5q-4 5 0 5t0-5'],
@@ -50,6 +51,7 @@ export function installStudio(host,hooks,bridge,getAreas){
   function render(event){
     layout=event.detail;
     const {visible,name,focusMode}=layout;
+    rail.querySelector('[data-tool=eraser]').hidden=!visible.includes('uv');
     const mode=visible.includes('uv')?visible.includes('viewport')?'both':'uv':'viewport';
     views.hidden=name!=='material'||focusMode;
     rail.hidden=views.hidden;
@@ -86,7 +88,7 @@ export function installStudio(host,hooks,bridge,getAreas){
     const view=areas.editors().find(e=>e.kind==='viewport'&&e.isReady?.());
     await view?.chooseMode?.(key);
   }
-  const captions={select:'选区',pen:'钢笔',mask:'蒙版',new:'新建',view:'移动','adjust-decal':'变换',place:'贴花',paint:'画笔',fillLayer:'填充'};
+  const captions={eraser:'橡皮',select:'选区',pen:'钢笔',mask:'蒙版',new:'新建',view:'移动','adjust-decal':'变换',place:'贴花',paint:'画笔',fillLayer:'填充'};
   for(const [key,label,path] of tools){
     const b=button('',label,()=>void choose(key).catch(e=>hooks.error(e.message)));
     b.dataset.tool=key;b.setAttribute('aria-label',label);
@@ -121,6 +123,8 @@ export function installStudio(host,hooks,bridge,getAreas){
     let action;
     if(mod&&key==='e'&&(layout.name==='material'||e.shiftKey&&layout.name==='drawing'))action=()=>hooks.exportStudio(!e.shiftKey);
     else if(!mod&&!e.shiftKey){
+      if(key==='e'&&layout.name==='material'&&area('uv')&&!e.target.closest('.editor-viewport'))
+        action=()=>void choose('eraser').catch(error=>hooks.error(error.message));
       const panel=panels.find(p=>p[2]===e.key);
       if(panel&&!menuButtons[panels.indexOf(panel)].hidden)action=()=>toggle(panel[0]);
       if(key==='tab'&&layout.name!=='modeling'&&(e.target.matches('canvas,body')||e.target.closest('.editor-viewport,.editor-image-stage,.area-content[tabindex]')))action=()=>getAreas().toggleFocus();

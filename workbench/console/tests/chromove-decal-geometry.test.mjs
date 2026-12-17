@@ -8,6 +8,12 @@ import {containsDecal} from '../public/chromove-decal-adjustment.mjs';
 const original={center:[0,0,0],normal:[0,0,1],up:[0,1,0],rotation:0,size:2,depth:1};
 const right=new Vector3(1,0,0),aspect=[1,.5];
 const near=(a,b)=>assert.ok(Math.abs(a-b)<1e-8);
+test('view projection keeps its saved frame when dragged over a bend',()=>{
+  const hit={point:[1,2,3],normal:[0,1,0]};
+  const moved=followSurface({...original,mapping:'view'},hit);
+  assert.deepEqual(moved,{center:hit.point,normal:original.normal,up:original.up});
+  assert.deepEqual(followSurface(original,hit).normal,hit.normal);
+});
 test('old projectors preserve dimensions, UV sampling and alpha selection',()=>{
   assert.deepEqual(footprint(original,aspect),aspect);
   assert.deepEqual(sourceUV(original,[.15,.85]),[.15,.85]);
@@ -48,5 +54,8 @@ test('surface following transports the tangent over a bend and rejects a back-fa
   near(Math.hypot(...q.up),1);
   const restored=followSurface(q,{point:original.center,normal:original.normal});
   near(new Vector3(...restored.up).distanceTo(new Vector3(...original.up)),0);
+  const side=followSurface(original,{point:[1,0,0],normal:[1,0,0]});
+  assert.deepEqual(side.normal,[1,0,0]);
+  near(new Vector3(...side.up).dot(new Vector3(...side.normal)),0);
   assert.equal(followSurface(original,{normal:[0,0,-1]}),null);
 });

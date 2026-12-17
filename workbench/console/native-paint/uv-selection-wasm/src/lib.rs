@@ -12,6 +12,14 @@ use serde::{Deserialize, Serialize};
 mod adjustment_hue;
 #[path = "../../adjustment_schema.rs"]
 mod adjustment_schema;
+#[path = "../../workbench_plan.rs"]
+mod workbench_plan;
+#[path = "../../stripe_profile.rs"]
+mod stripe_profile;
+#[path = "../../loft.rs"]
+mod loft;
+#[path = "../../design_pixels.rs"]
+mod design_pixels;
 mod mesh_shading;
 #[path = "../../marking.rs"]
 mod marking;
@@ -36,6 +44,8 @@ mod drawing_image_import;
 mod drawing_layer_edit;
 #[path = "../../pen_path.rs"]
 mod pen_path;
+#[path = "../../pen_split.rs"]
+mod pen_split;
 mod pen_gesture;
 mod pen_session;
 #[path = "../../document_dimensions.rs"]
@@ -99,6 +109,10 @@ mod model_binding;
 mod model_connectivity;
 mod model_bounds;
 mod arrangement;
+mod path_layout;
+mod components;
+mod global_style;
+mod theme_layout;
 mod mesh_winding;
 mod knife_screen;
 mod mesh_material;
@@ -159,6 +173,7 @@ mod render_readback;
 mod transfer;
 #[path = "../../working_display.rs"]
 mod working_display;
+mod project_space;
 mod working_colors;
 #[path = "../../render_exr_spaces.rs"]
 mod render_exr_spaces;
@@ -257,6 +272,7 @@ enum Request {
     Add { previous: Shape, next: Shape },
     Subtract { previous: Shape, next: Shape },
     Intersect { previous: Shape, next: Shape },
+    Offset { shape: Shape, pixels: f64 },
     Transform { shape: Shape, transform: Transform },
 }
 
@@ -393,6 +409,26 @@ fn edit(request: Request) -> Result<Option<Selection>, &'static str> {
         Request::Add { previous, next } => combine(previous, next, OverlayRule::Union),
         Request::Subtract { previous, next } => combine(previous, next, OverlayRule::Difference),
         Request::Intersect { previous, next } => combine(previous, next, OverlayRule::Intersect),
+        Request::Offset { shape, pixels } => {
+            use i_overlay::mesh::float::{
+                outline::offset::OutlineOffset,
+                style::{LineJoin, OutlineStyle},
+            };
+            if !pixels.is_finite() || !(0.25..=512.).contains(&pixels.abs()) {
+                return Err("轮廓偏移量的绝对值须为 0.25 至 512 像素");
+            }
+            let input = shape.polygons()?;
+            if input.len() != 1 || input[0].len() != 1 || input[0][0].len() > MAX_POINTS {
+                return Err("请选择一个闭合轮廓");
+            }
+            let style = OutlineStyle::new(pixels / 4096.).line_join(LineJoin::Round(0.15));
+            let outline = input[0][0].outline(&style);
+            if outline.is_empty() {
+                return Ok(None);
+            }
+            let canvas = vec![vec![rectangle([0., 0., 1., 1.])]];
+            clip(&outline, &canvas, OverlayRule::Intersect, None, true)
+        }
         Request::Transform { shape, transform } => {
             let feather = shape.feather;
             let mut regions = shape.polygons()?;
@@ -742,6 +778,26 @@ mod wasm {
     }
 
     #[no_mangle]
+    pub unsafe extern "C" fn theme_layout(pointer:*const u8,length:usize,header:usize)->u64{
+        reply(&super::theme_layout::process(unsafe{std::slice::from_raw_parts(pointer,length)},header))
+    }
+
+    #[no_mangle]
+    pub unsafe extern "C" fn global_style(pointer:*const u8,length:usize)->u64{
+        reply(&super::global_style::process(unsafe{std::slice::from_raw_parts(pointer,length)}))
+    }
+
+    #[no_mangle]
+    pub unsafe extern "C" fn component_plan(pointer:*const u8,length:usize)->u64{
+        reply(&super::components::process(unsafe{std::slice::from_raw_parts(pointer,length)}))
+    }
+
+    #[no_mangle]
+    pub unsafe extern "C" fn path_layout(pointer: *const u8,length: usize)->u64{
+        reply(&super::path_layout::process(unsafe{std::slice::from_raw_parts(pointer,length)}))
+    }
+
+    #[no_mangle]
     pub unsafe extern "C" fn plan_arrangement(pointer: *const u8, length: usize) -> u64 {
         let bytes = unsafe { std::slice::from_raw_parts(pointer, length) };
         reply(&super::arrangement::process(bytes))
@@ -935,6 +991,83 @@ mod wasm {
     pub unsafe extern "C" fn plan_image_fill(pointer: *const u8, length: usize) -> u64 {
         let bytes = unsafe { std::slice::from_raw_parts(pointer, length) };
         reply(&super::fill_tool::process(bytes))
+    }
+
+    // One caller-owned buffer for each complete job. Inputs and outputs never overlap.
+    #[no_mangle]
+    pub unsafe extern "C" fn loft_v1(ptr:*mut f64,len:usize,rows:usize,
+        segments:usize,count:usize,twist:f64)->u32 {
+        let Some(split)=rows.checked_mul(5).and_then(|v|v.checked_add(3)) else {return 0};
+        if len<split || (len-split)%6!=0 {return 0;}
+        let data=unsafe {std::slice::from_raw_parts_mut(ptr,len)};
+        let (input,output)=data.split_at_mut(split);
+        let (position,sections)=input.split_at(3);
+        let position=[position[0],position[1],position[2]];
+        match super::loft::generate(sections.as_chunks::<5>().0,segments,count,position,twist,output.as_chunks_mut::<6>().0){
+            Ok(())=>1,
+            Err("请分开重叠的控制点")=>2,
+            Err("曲线急转，请增加控制点")=>3,
+            Err("选区包含退化面")=>4,
+            _=>0,
+        }
+    }
+
+    #[no_mangle]
+    pub unsafe extern "C" fn raster_job_v1(ptr:*mut u8,len:usize,w:usize,h:usize,
+        op:u32,index:usize,value:f64,option:bool)->bool {
+        use super::design_pixels as pixels;
+        if !(1..=4096).contains(&w)|| !(1..=4096).contains(&h)|| !value.is_finite(){return false;}
+        let n=w*h;
+        if len<4*n || len>12*n {return false;}
+        let data=unsafe{std::slice::from_raw_parts_mut(ptr,len)};
+        let (rgba,tail)=data.split_at_mut(4*n);
+        match op {
+            0 if tail.len()==n && index<n => {pixels::select(rgba,tail,w,index,value,option);true}
+            1 if tail.len()==n => pixels::repair(rgba,tail,w),
+            2 | 4 if index<16 && value.abs()<=16. && (value==0.||index&8!=0)=>{
+                let stride=(index&11).count_ones() as usize + (index&4);
+                if tail.len()!=n*stride {return false;}
+                // WT plug-in maps normal X to A and Y to G. Preserve the established
+                // raster operation 2, including unchecked channels and height input.
+                if op==4 {for p in rgba.chunks_exact_mut(4){p.swap(1,3);}}
+                pixels::material(rgba,tail,w,index as u32,value,option);
+                if op==4 {for p in rgba.chunks_exact_mut(4){p.swap(1,3);}}
+                true
+            }
+            3 if w.is_power_of_two()&&h.is_power_of_two()=>pixels::dds(rgba,tail,w,h,option),
+            _=>false,
+        }
+    }
+
+    #[no_mangle]
+    pub unsafe extern "C" fn stripe_silhouette(pointer: *const u8, length: usize) -> u64 {
+        let bytes=unsafe{std::slice::from_raw_parts(pointer,length)};
+        let profile=serde_json::from_slice::<Vec<u8>>(bytes).ok()
+            .and_then(|alpha|super::stripe_profile::silhouette(&alpha));
+        reply(&serde_json::json!(profile))
+    }
+
+    #[no_mangle]
+    pub unsafe extern "C" fn stripe_widths(pointer: *const u8, length: usize) -> u64 {
+        type Input = (super::stripe_profile::Motif, bool, f64, Vec<f64>);
+        let bytes = unsafe { std::slice::from_raw_parts(pointer, length) };
+        if let Ok((m,closed,total,samples)) = serde_json::from_slice::<Input>(bytes) {
+            if m.valid() && total > 0. && samples.iter().all(|s| (0.0..=1.).contains(s)) {
+                let profile = m.fit(total,closed);
+                let widths: Vec<f64> = samples.into_iter().map(|t| profile.width(t)).collect();
+                return reply(&serde_json::json!(widths));
+            }
+        }
+        reply(&serde_json::json!({"error":"路径纹样参数无效"}))
+    }
+
+    #[no_mangle]
+    pub unsafe extern "C" fn plan_workbench_action(pointer: *const u8, length: usize) -> u64 {
+        type Input = (String, serde_json::Value, Vec<(u32,String)>, Option<(u32,String)>);
+        let bytes = unsafe { std::slice::from_raw_parts(pointer,length) };
+        let result = serde_json::from_slice::<Input>(bytes).ok().and_then(|(name,args,bindings,asset)|
+            super::workbench_plan::compile(&name,args,&bindings,asset.as_ref()));
+        reply(&result.unwrap_or_else(|| serde_json::json!({"error":"建模或贴图参数无效"})))
     }
 
     #[no_mangle]

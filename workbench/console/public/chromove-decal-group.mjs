@@ -61,24 +61,30 @@ export function decalFrame(members,assets){
   return {members,projector,aspects:members.map(l=>footprint(l.projector,imageAspect(assets[l.image]))),aspect:[extent.x/size,extent.y/size],low,high};
 }
 
+export function groupCommand(group,value){
+  const frame=({center,normal,up,size,rotation})=>({center,normal,up,size,rotation});
+  return {op:'transformDecals',ids:group.members.map(l=>l.id),start:frame(group.projector),end:frame(value)};
+}
+
+// Interactive preview only. The writer resolves members from the current revision.
 export function groupUpdates(group,value){
-  const start=group.projector,normal=new Vector3(...start.normal);
+  const start=group.projector,from=basis(start),to=basis(value);
   const origin=new Vector3(...start.center),target=new Vector3(...value.center);
-  const turn=value.rotation*radians,scale=clamp(value.size/start.size,group.low,group.high);
+  const scale=clamp(value.size/start.size,group.low,group.high);
+  const remap=(v,s=1)=>to.right.clone().multiplyScalar(v.dot(from.right)*s)
+    .addScaledVector(to.up,v.dot(from.up)*s).addScaledVector(to.normal,v.dot(from.normal));
+  const turn=!from.normal.equals(to.normal)||!from.right.equals(to.right);
   return group.members.map(({id,projector:p})=>{
-    // Scale in the common plane, preserving the distance to each local surface.
     const offset=new Vector3(...p.center).sub(origin);
-    const z=offset.dot(normal);
-    const center=offset.multiplyScalar(scale).addScaledVector(normal,z*(1-scale))
-      .applyAxisAngle(normal,turn).add(target).toArray();
+    const center=remap(offset,scale).add(target).toArray();
     const out={...p,center};
     if(scale!==1){
       out.size=clamp(p.size*scale,.02,40);
       out.depth=clamp(p.depth*scale,.005,15);
     }
     if(turn){
-      out.normal=new Vector3(...p.normal).applyAxisAngle(normal,turn).toArray();
-      out.up=new Vector3(...p.up).applyAxisAngle(normal,turn).toArray();
+      out.normal=remap(new Vector3(...p.normal)).toArray();
+      out.up=remap(new Vector3(...p.up)).toArray();
     }
     return {op:'update',id,patch:{projector:out}};
   });

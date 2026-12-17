@@ -10,6 +10,13 @@ assert.deepEqual(initialMaps(slots,a,[],null),[a,b,e]);
 assert.deepEqual(initialMaps(slots,a,[c],null),[a,b,c]);
 assert.deepEqual(initialMaps(slots,a,[],[a,e]),[a,e]);
 assert.equal(scopeTitle([e],names),'贴图 05');
+const many=Object.fromEntries(Array.from({length:50},(_,i)=>['n'+i,{triangleCount:i,textured:true}]));
+for(const saved of [null,Object.keys(many)]){
+  const kept=initialMaps(many,'n0',Object.keys(many),saved);
+  assert.deepEqual(kept,Object.keys(many));
+}
+assert.deepEqual(initialMaps(many,'n0',[],['n22','n39']),['n22','n39']);
+assert.deepEqual(initialMaps(many,'n0',[],null,Object.keys(many).map(n=>[n,null])),Object.keys(many));
 let calls=0;
 const send=sharedPreview(async (_,init)=>{
   calls++;init.signal.throwIfAborted();

@@ -289,41 +289,9 @@ pub(super) struct BrushSurface<'a> {
     pub(super) allowed: &'a [u8],
 }
 
-// Keep all receivers of a shared texel. The first owner alone cannot represent
-// mirrored geometry. Rasterize only faces near this stroke, using the same
-// texel centers as registration and the same max coverage as regular ink.
-struct SharedUv {
-    faces: Vec<[[f32; 2]; 3]>,
-    target: Option<Vec<u8>>,
-}
+use crate::material_mesh::SharedUv;
 
 impl SharedUv {
-    fn load(mesh: &MaterialMesh) -> Result<Self> {
-        use crate::registration_cache::CacheReader;
-        let mut file = CacheReader::open(&mesh.bundle.join("surfaces.npz"))?;
-        let count = mesh.valid.len();
-        let mut target: Option<Vec<u8>> = if file.has_array("paint_target") {
-            Some(file.array("paint_target", &[Some(count)], 1)?)
-        } else { None };
-        if !file.has_array("uv") {
-            return Ok(Self { faces: Vec::new(), target: None });
-        }
-        let shape = &[Some(count), Some(3), Some(2)];
-        let mut faces: Vec<[[f32; 2]; 3]> = match file.array_format("uv")?.1 {
-            4 => file.array("uv", shape, 1)?,
-            8 => file.array::<[[f64; 2]; 3]>("uv", shape, 1)?.into_iter()
-                .map(|tri| tri.map(|uv| uv.map(|v| v as f32))).collect(),
-            _ => return Err("共享表面 UV 格式无效".into()),
-        };
-        let mut valid = mesh.valid.iter();
-        faces.retain(|_| valid.next().is_some_and(|&v| v != 0));
-        if let Some(flags) = &mut target {
-            let mut valid = mesh.valid.iter();
-            flags.retain(|_| valid.next().is_some_and(|&v| v != 0));
-        }
-        Ok(Self { faces, target })
-    }
-
     fn sample(&self, mesh: &MaterialMesh, atlas: &crate::material_atlas::MaterialAtlas,
         step: usize, hits: &mut [Hit], radius: f32, softness: f32, record: &mut impl FnMut(i32, f32)) {
         use crate::registration_atlas::triangle_samples;
@@ -368,6 +336,7 @@ impl SharedUv {
             match step {
                 16 => triangle_samples::<16>(side,0..side,vertices,coords,&mut visit),
                 8 => triangle_samples::<8>(side,0..side,vertices,coords,&mut visit),
+                4 => triangle_samples::<4>(side,0..side,vertices,coords,&mut visit),
                 _ => triangle_samples::<1>(side,0..side,vertices,coords,&mut visit),
             };
         }

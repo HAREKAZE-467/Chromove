@@ -255,6 +255,7 @@ try{
   const projector=latest(moved)[0].projector;
   assert.notDeepEqual(projector.center,decal.projector.center);
   assert.ok(projector.size>decal.projector.size);
+  assert.ok(Math.abs(projector.depth-Math.max(.005,Math.min(15,decal.projector.depth*projector.size/decal.projector.size)))<1e-8);
   assert.ok(Math.abs(projector.rotation-decal.projector.rotation)>30);
   latest(moved).forEach(l=>assert.deepEqual(l.projector,projector));
   await button('自由变换').click();await button('旋转').click();await drag(a,z);

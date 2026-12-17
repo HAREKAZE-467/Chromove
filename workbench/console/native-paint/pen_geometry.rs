@@ -7,9 +7,8 @@ type Point = [f64; 2];
 const TOLERANCE: f64 = 0.2 / 4096.0;
 const MAX_DEPTH: u8 = 14;
 
-fn midpoint([ax, ay]: Point, [bx, by]: Point) -> Point {
-    [(ax + bx) * 0.5, (ay + by) * 0.5]
-}
+#[path = "pen_split.rs"]
+mod pen_split;
 
 fn length(x: f64, y: f64) -> f64 {
     // Normalize before squaring, matching the original two-argument
@@ -45,9 +44,7 @@ fn subdivide([a, b, c, d]: [Point; 4], depth: u8, emit: &mut impl FnMut(Point)) 
         emit(d);
         return;
     }
-    let (ab, bc, cd) = (midpoint(a, b), midpoint(b, c), midpoint(c, d));
-    let (abc, bcd) = (midpoint(ab, bc), midpoint(bc, cd));
-    let shared = midpoint(abc, bcd);
+    let [ab, abc, shared, bcd, cd] = pen_split::split([a, b, c, d], 0.5);
     subdivide([a, ab, abc, shared], depth + 1, emit);
     subdivide([shared, bcd, cd, d], depth + 1, emit);
 }

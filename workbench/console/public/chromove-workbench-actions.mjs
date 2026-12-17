@@ -3,6 +3,7 @@ import {pattern} from './chromove-agent-candidates.mjs';
 import {viewSettings} from './chromove-model-layers.mjs';
 
 export const extraTitles={
+  chromove_component:'编辑组件',chromove_save_plan:'保存设计版本',chromove_plan:'管理方案',chromove_copy_layer:'从方案复制图层',
   chromove_gap:'检查部件间距',chromove_index:'读取清单',chromove_geometry:'查看网格坐标',chromove_edit_mesh:'编辑顶点、边或面',
   chromove_uv:'重新布局 UV',chromove_stack:'管理图层',chromove_brush:'绘制笔触',
   chromove_asset:'制作素材',chromove_view:'视觉复核',chromove_photo:'摄影棚拍摄',
@@ -16,6 +17,15 @@ const ids=d=>Object.keys(d.paint.imageDocuments??{});
 const assets=d=>Object.keys(d.paint.assets).filter(k=>d.paint.assets[k].purpose!=='selection');
 function indexPage(d,scene,a){
   const {names,objects}=scene,slot=names[a.slot];
+  if(a.kind==='plans'||a.kind==='components'){
+    const system=d.paint.designSystem,book=system?.versions;
+    const ix=id=>d.paint.layers.findIndex(l=>l.id===id);
+    const rows=a.kind==='plans'?(book?.items??[]).map((item,i)=>[i,+(book.active===item.id),+(item.kind==='snapshot'),
+      (item.state??d.paint).layers.length]):(system?.groups??[]).flatMap(g=>[
+        [ix(g.id),ix(g.id),-1],...g.instances.map(links=>[ix(links.find(l=>l.source===g.id).target),ix(g.id),
+          links.reduce((n,l)=>n+l.overrides.length,0)])]);
+    return [rows.length,...rows.slice(a.offset,a.offset+24)];
+  }
   const items=({objects,layers:(slot===d.source.material?d.paint:d.paint.textureSets?.[slot])?.layers??[],
     canvases:ids(d).map(id=>d.paint.imageDocuments[id]),assets:assets(d).map(id=>d.paint.assets[id])})[a.kind];
   if(a.kind==='layers'&&!slot)throw Error('贴图不存在');
@@ -31,6 +41,10 @@ export function summary(scene,{args:a,name}){
   const slot=a.slot!=null?'贴图 '+(a.slot+1)+' '+(scene.names[a.slot]??'')+' · ':'';
   const op=a.operation??a.mode??a.kind??a.method;
   let s=slot+(labels[op]??'');
+  if(name==='chromove_component')s=({create:'创建组件',copy:'关联复制',reset:'重置覆盖',detach:'解除关联'})[op];
+  if(name==='chromove_save_plan')s=(op==='branch'?'新建方案':'保存快照')+' · '+a.label;
+  if(name==='chromove_plan'||name==='chromove_copy_layer')s=(op==='delete'?'删除':op==='open'?'打开':'复制图层')+' · 方案序号 '+a.plan;
+  if(name==='chromove_index'&&['plans','components'].includes(a.kind))s=a.kind==='plans'?'方案和快照编号':'母版与实例编号';
   if(name==='chromove_brush')s+=' · '+a.points.length+' 个点 · 半径 '+a.radius+' · '+a.color;
   if(name==='chromove_uv')s+=' · 可能改变现有图案的位置';
   if(name==='chromove_photo'||name==='chromove_view')s='镜头 '+a.yaw+'° / '+a.pitch+'° · '+(a.size??512)+' px';
@@ -82,7 +96,7 @@ export async function prepare(d,scene,{name,args},h){
 }
 export const readOnly=n=>['chromove_index','chromove_view','chromove_geometry','chromove_gap'].includes(n);
 export const needsReview=({name,args})=>['chromove_gap','chromove_geometry','chromove_view','chromove_project','chromove_deliver','chromove_uv'].includes(name)||
-  args.operation==='remove';
+  ['remove','detach','reset','open','delete'].includes(args.operation);
 export const separate=p=>['save-copy','backup','export-glb','export-textures','render'].includes(p.route);
 export async function deliver(d,p,h,valid,show){
   const root='/api/projects/'+d.id,rev=d.revision;

@@ -1,5 +1,7 @@
 //! Orthographic decal visibility at the original UV sample positions.
 
+#[path="surface_wrap.rs"]
+pub(crate) mod surface_wrap;
 use crate::registration_cache::FaceIndices;
 use std::ffi::c_void;
 use std::mem::MaybeUninit;
@@ -491,10 +493,20 @@ fn direction(vector: Point) -> Option<Point> {
     (length.is_finite() && length > 0.0).then(|| vector.map(|x| x / length))
 }
 
+#[derive(Clone, Copy, Default, serde::Deserialize, PartialEq)]
+#[serde(rename_all="lowercase")]
+enum Mapping {
+    #[default]
+    Surface,
+    View,
+}
+
 // Keep the public v2 C layout unchanged. Material decals carry their
 // non-destructive image transform alongside the original projection.
 #[derive(serde::Deserialize, Clone)]
 pub(crate) struct DecalFrame {
+    #[serde(default)]
+    mapping: Mapping,
     #[serde(default = "identity_stretch")]
     stretch: [f32; 2],
     #[serde(default = "full_crop")]
@@ -675,13 +687,32 @@ impl DecalProjection {
         projector: &SpatialProjector, frame: DecalFrame,
     ) -> Result<Self, &'static str> {
         use crate::material_atlas::Positions;
+        let surface = crate::material_mesh::SharedUv::load(mesh)
+            .map_err(|_| "无法读取贴花的原始 UV 表面")?;
+        if !surface.faces.is_empty() {
+            let (basis,_) = projector.basis(&frame).ok_or("贴花方向无效")?;
+            let axes = std::array::from_fn(|i| basis.map(|row| row[i]));
+            let mut hits = Vec::new();
+            surface_wrap::samples(&mesh.target, &surface.faces, surface.target.as_deref(),
+                &mesh.protected, projector.center, axes, atlas.side,
+                (frame.mapping == Mapping::View).then_some(projector.depth), &frame.guards, |at,[x,y]| {
+                    if atlas.allowed[at] != 0 {hits.push((at as i32,frame.sample([x,y,0.])));}
+                });
+            // A layer contributes at most once to each shared texel. Traversal
+            // starts at the picked face. Later layers then win in the compositor.
+            hits.sort_by_key(|&(id,_)|id);
+            hits.dedup_by_key(|(id,_)|*id);
+            let (ids,uv) = hits.into_iter().unzip();
+            return Ok(Self {ids:FaceIndices::Narrow(ids),uv});
+        }
+        // Older registrations without triangle UVs only contain atlas points.
         let geometry = atlas.geometry()?;
         let Positions::Narrow(points) = &geometry.positions else {
             return Err("三维贴花的表面或投影图像格式无效");
         };
         let (ids, uv) = match &atlas.owner {
-            FaceIndices::Narrow(owners) => spatial_project(&geometry.ids,owners,points,&mesh.normals,&mesh.positions,projector,frame),
-            FaceIndices::Wide(owners) => spatial_project(&geometry.ids,owners,points,&mesh.normals,&mesh.positions,projector,frame),
+            FaceIndices::Narrow(owners) => spatial_project(&geometry.ids,owners,points,&mesh.normals,mesh.projection_faces(),projector,frame.clone()),
+            FaceIndices::Wide(owners) => spatial_project(&geometry.ids,owners,points,&mesh.normals,mesh.projection_faces(),projector,frame.clone()),
         }.ok_or("三维贴花的变换或原 UV 索引无效")?;
         Ok(Self {ids:FaceIndices::Narrow(ids),uv})
     }
@@ -727,7 +758,7 @@ pub unsafe extern "C" fn arachne_project_spatial_decal_v2(
                 )
             };
             spatial_project(ids, owners, points, normals, triangles, projector,
-                DecalFrame { stretch: identity_stretch(), crop: full_crop(), bend: [0.0; 2], guards: Vec::new() })
+                DecalFrame { mapping: Mapping::Surface, stretch: identity_stretch(), crop: full_crop(), bend: [0.0; 2], guards: Vec::new() })
                 .map(|(ids, uv)| DecalProjection { ids: FaceIndices::$variant(ids), uv })
         }};
     }

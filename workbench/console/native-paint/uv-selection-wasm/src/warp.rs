@@ -314,6 +314,8 @@ pub(super) struct SavedGeometry {
     #[serde(skip_serializing_if = "Vec::is_empty")]
     v: Vec<f64>,
     points: Vec<Point>,
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pins: Vec<usize>,
 }
 
 impl SavedGeometry {
@@ -339,8 +341,9 @@ fn saved_warp(value: &Value) -> Option<SavedGeometry> {
         "skew" | "distort" | "perspective" => 0,
         _ => return None,
     };
+    let has_pins=usize::from(fields.contains_key("pins"));
     let (u, v) = if kind == SMOOTH {
-        if fields.len() != 4 {
+        if fields.len() != 4+has_pins {
             return None;
         }
         fn knots(values: &Value) -> Option<Vec<f64>> {
@@ -349,7 +352,7 @@ fn saved_warp(value: &Value) -> Option<SavedGeometry> {
         }
         (knots(&value["u"])?, knots(&value["v"])?)
     } else {
-        if fields.len() != 2 {
+        if fields.len() != 2+has_pins {
             return None;
         }
         (Vec::new(), Vec::new())
@@ -365,7 +368,15 @@ fn saved_warp(value: &Value) -> Option<SavedGeometry> {
         .iter()
         .map(crate::drawing_validation::vector::<2>)
         .collect::<Option<_>>()?;
-    Some(SavedGeometry { mode: mode.into(), kind, points, u, v })
+    let mut pins=Vec::new();
+    if let Some(raw)=fields.get("pins"){
+        for pin in raw.as_array()?{
+            let index=usize::try_from(pin.as_u64()?).ok()?;
+            if index>=count||pins.last().is_some_and(|last|*last>=index){return None;}
+            pins.push(index);
+        }
+    }
+    Some(SavedGeometry { mode: mode.into(), kind, points, u, v, pins })
 }
 
 pub(super) fn valid_saved_warp(value: &Value) -> bool {

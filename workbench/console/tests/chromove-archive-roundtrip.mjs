@@ -21,7 +21,7 @@ for(const name of ['tide-station-r17','mavic-4-pro-studio','mavic-4-pro','tidewi
   const call=async(dir,...args)=>JSON.parse((await exec(cli,['--json','--data-dir',dir.path,...args],{
     env:{...process.env,ARACHNE_DATA_DIR:dir.path,ARACHNE_ALLOW_EXTERNAL_DATA:'1',CHROMOVE_DEV_WORKSPACE:path.resolve('../..')}
   })).stdout);
-  const file=path.resolve('../../examples',name+'.zip'),out=path.join(source.path,'copy.arcd');
+  const file=path.resolve(process.env.CHROMOVE_TEST_EXAMPLES||'../../examples',name+'.zip'),out=path.join(source.path,'copy.arcd');
   try{
     const {project}=await call(source,'project','open',file);
     await call(source,'--project',project,'project','save','--output',out);

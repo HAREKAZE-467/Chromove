@@ -1,6 +1,5 @@
 import {Matrix3,Matrix4,Vector3} from 'three';
-import {spawnSync} from 'node:child_process';
-import {paintToolsExecutable} from './paint-tools.mjs';
+import {compute} from './native-compute.mjs';
 import {createHash} from 'node:crypto';
 import {unpack,writer,loadPart,encodeMesh,worldMatrix,triangles,occupiedUv} from './mesh-glb.mjs';
 import {deletionStep,deleteMeshParts} from './mesh-delete.mjs';
@@ -141,10 +140,7 @@ function weldMesh(mesh,op,countOnly){
     input.marked=mesh.sharpEdges;
     input.shading=Array.from(mesh.faces,([id,face])=>[id,face.map(c=>[c.id,c.n?.toArray()??null])]);
   }
-  const native=spawnSync(paintToolsExecutable(),['mesh-weld'],{input:JSON.stringify(input),encoding:'utf8',maxBuffer:64*1024*1024,windowsHide:true});
-  if(native.error)throw native.error;
-  if(native.status!==0)throw Error(native.stderr.trim()||'网格焊接失败');
-  const plan=JSON.parse(native.stdout);
+  const plan=compute('mesh-weld',input);
   const targets=new Map(plan.merges);
   const edits=new Map();
   for(const [faceId,i,n] of plan.normals){

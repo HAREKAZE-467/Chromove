@@ -445,6 +445,19 @@ fn write_projections(
     Ok(choices.iter().filter(|&&choice| choice >= 0).count())
 }
 
+// The optional adapter records the exact material labels on the GLB. A
+// repeated texture may have no triangle entirely inside a single UV tile.
+// Keep the UV canvas available without inventing a 3D receiver for it.
+fn bound_texture(metadata: &[u8], name: &str) -> bool {
+    #[derive(Deserialize)]
+    struct Metadata { extras: Option<serde_json::Value> }
+    serde_json::from_slice::<Metadata>(metadata).ok()
+        .and_then(|m| m.extras)
+        .is_some_and(|extra| extra["chromoveWtBindings"].as_array().is_some_and(|rows| {
+            rows.iter().any(|row| row.get(0).and_then(|v| v.as_str()) == Some(name))
+        }))
+}
+
 fn build(output: &Path, source: &Source, model: &RegisteredGlb<'_>, modeling: Option<Modeling>) -> Result<()> {
     let (registration, uv) = if source.format.as_deref() == Some("glb") {
         let registration: Registration = read_json(&source.review_source.with_file_name("registration.json"))?;
@@ -480,8 +493,10 @@ fn build(output: &Path, source: &Source, model: &RegisteredGlb<'_>, modeling: Op
     stage("栅格化原 UV 并核对保护区")?;
     let selection = receivers.selection(selected);
     let baseline = edited.then(|| baseline_flags(source)).transpose()?;
-    let atlas = if selected < 0 && model.detached_material(&source.material) {
-        registration_atlas::Atlas::blank(ATLAS, None)
+    let flat_binding = selected >= 0 && selection.is_empty() &&
+        bound_texture(model.metadata, &source.material);
+    let atlas = if flat_binding || selected < 0 && model.detached_material(&source.material) {
+        registration_atlas::Atlas::blank(ATLAS, baseline)
     } else {
         registration_atlas::rasterize(&receivers.points, &receivers.uv, &receivers.protected, &selection, ATLAS, baseline)?
     };

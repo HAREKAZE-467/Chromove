@@ -245,6 +245,7 @@ mod model_surface_key;
 #[allow(dead_code)]
 #[path = "uv-selection-wasm/src"]
 mod material_rules {
+    pub(crate) mod project_space;
     use crate::source_materials;
     mod material_graph;
     pub(crate) mod material_stack;
@@ -416,6 +417,9 @@ pub use document_export::write_document_export;
 pub use document_preview::{prepare_document_asset, prepare_document_selection, run_document_previews, write_document_preview};
 mod shapes;
 mod vector_path;
+pub mod loft;
+#[cfg(test)]
+mod design_pixels;
 mod source_material_mark;
 pub use source_material_mark::{prepare_source_material_mark, project_source_material_mark};
 mod transfer;
@@ -427,3 +431,5 @@ pub mod layer_geometry;
 mod numeric_expression;
 pub mod material_command;
 pub mod project_patch;
+
+pub mod design_index;

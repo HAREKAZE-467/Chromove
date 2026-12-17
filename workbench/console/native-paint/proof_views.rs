@@ -176,9 +176,6 @@ impl ProofViews {
             return Err("交付预览像素不完整".into());
         }
         if let Some(&id) = self.slots.get(slot) {
-            if self.colors.len() >= 128 {
-                return Err("预览最多支持 128 个纹理集".into());
-            }
             let mut bytes = frame;
             let mut image = Vec::new();
             let mut stride = 15;
@@ -208,9 +205,6 @@ impl ProofViews {
             return Err("预览像素不完整".into());
         }
         if let Some(&id) = self.slots.get(slot) {
-            if self.colors.len() >= 128 {
-                return Err("预览最多支持 128 个纹理集".into());
-            }
             self.colors.insert(
                 id,
                 frame.chunks_exact(15).map(|p| [p[0], p[1], p[2]]).collect(),

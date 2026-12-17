@@ -1,8 +1,12 @@
 // SPDX-License-Identifier: GPL-3.0-only
+import {textFonts} from './image-text-style.mjs';
+import {themeDialog} from './chromove-theme-ui.mjs';
+import {versionDialog} from './chromove-versions.mjs';
+import {styleDialog} from './chromove-global-styles.mjs';
 import {dialog,element,instances} from './chromove-instances.mjs';
 import {defaultLibraryMaterial} from './paint-library.mjs';
 import {libraryFill} from './smart-material-placement.mjs';
-import {surfacePattern,finishOps,styleOps} from './chromove-design-ops.mjs';
+import {surfacePattern,textPathOperation,finishOps,styleOps} from './chromove-design-ops.mjs';
 import {readPath} from './chromove-vector.mjs';
 import {tileEditor} from './chromove-tile-editor.mjs';
 
@@ -91,9 +95,43 @@ export function setupDesign(ctx){
       await load(doc.id);
     },()=>editor().areas.switchWorkspace('material')),true);d.box.showModal();
   }
+  function components(){
+    const doc=read(),p=doc.paint,d=dialog('组件与实例');
+    const groups=p.designSystem?.groups??[],current=selected()?.id;
+    const title=id=>p.layers.find(l=>l.id===id)?.name||id;
+    const occupied=new Set();
+    const action=(parent,label,id,action)=>d.button(parent,label,apply(d,doc,()=>[{op:'component',id,action}]));
+    for(const group of groups){
+      group.members.forEach(id=>occupied.add(id));
+      const row=element('div',null,d.body);row.className='instance-row';
+      element('strong','母版 · '+title(group.id),row);
+      action(row,'关联复制',group.id,'copy');
+      action(row,'解除全部关联',group.id,'detach');
+      for(const links of group.instances){
+        const root=links.find(l=>l.source===group.id).target;
+        links.forEach(l=>occupied.add(l.target));
+        const entry=element('div',null,d.body);entry.className='instance-row';
+        const count=links.reduce((n,l)=>n+l.overrides.length,0);
+        element('span',(links.some(l=>l.target===current)?'当前 · ':'')+title(root)+' · '+count+' 项覆盖',entry);
+        action(entry,'重置覆盖',root,'reset').disabled=!count;
+        action(entry,'解除关联',root,'detach');
+      }
+    }
+    const choices=p.layers.filter(l=>l.kind==='group'&&!occupied.has(l.id)).map(l=>[l.id,l.name]);
+    if(choices.length){
+      const group=field(d.body,'主贴图组中的文件夹',choices,choices.find(([id])=>id===current)?.[0]??choices[0][0]);
+      d.button(d.footer,'创建组件',apply(d,doc,()=>[{op:'component',action:'create',id:group.value}]),true);
+    }else if(!groups.length)element('p','在主贴图组中将所选图层编组后，在这里创建母版。',d.body);
+    element('p','母版同步颜色、不透明度与贴花位置等属性。直接编辑实例即可局部覆盖。笔触和蒙版图案独立，调整组结构前请解除关联。',d.body);
+    d.box.showModal();
+  }
+  trigger('design-components',components);
+  trigger('design-theme',()=>themeDialog({doc:read(),field,element,dialog,write,api,fonts:textFonts,slot:ctx.slot()}));
+  trigger('design-versions',()=>versionDialog({doc:read(),field,element,dialog,apply}));
+  trigger('design-styles',()=>styleDialog({doc:read(),field,element,dialog,apply,fonts:textFonts}));
   function catalog(){
     const doc=read(),d=dialog('素材索引'),p=doc.paint;
-    const categories=[['images','图像'],['decal','贴花'],['materials','材质'],['pattern','图案'],['brushes','笔刷'],['templates','图层模板'],['model','模型']];
+    const categories=[['images','图像'],['decal','贴花'],['materials','材质'],['pattern','图案'],['brushes','笔刷'],['components','组件'],['templates','图层模板'],['model','模型']];
     const filter=field(d.body,'类型',categories,'images'),search=field(d.body,'搜索','search','',{placeholder:'名称或贴图组'});
     const list=element('div',null,d.body);
     const jump=fn=>()=>{
@@ -119,6 +157,9 @@ export function setupDesign(ctx){
           const name=a.name+' · '+a.width+' × '+a.height+(refs.length?' · '+refs.length+' 处 · '+[...new Set(refs.flatMap(r=>r.names))].join(' / '):'');
           add(name,()=>type==='decal'?artwork.manage(id):ctx.reveal(id),id,type==='decal'?'关联源稿':'定位');
         }
+      }else if(type==='components'){
+        for(const g of p.designSystem?.groups??[])add(p.layers.find(l=>l.id===g.id)?.name+' · '+g.instances.length+' 个实例',components,null,'管理');
+        add('从图层组创建组件',components);
       }else if(type==='templates'){
         for(const l of p.layers)if(l.kind==='group')add(l.name,()=>{openLibrary();lib().saveSmart(l.id);},null,'保存为预设');
         add('个人库 · 图层组预设',()=>{openLibrary();lib().showTemplates();});
@@ -179,12 +220,38 @@ export function setupDesign(ctx){
   }
   function repeat(){
     const doc=read(),d=dialog('沿路径排列'),paths=[];
-    for(const image of Object.values(doc.paint.imageDocuments??{})){
+    for(const [documentId,image] of Object.entries(doc.paint.imageDocuments??{})){
       if(image.width!==4096||image.height!==4096)continue;
-      for(const l of image.layers)if(l.shape?.kind==='path'&&!l.warp)paths.push([image.name+' · '+l.name,l]);
+      for(const l of image.layers)if(l.shape?.kind==='path'&&!l.warp)paths.push([image.name+' · '+l.name,l,documentId]);
     }
     if(!paths.length){d.box.remove();throw Error('请先用 UV 钢笔生成一条 4K 平面路径');}
     const path=field(d.body,'路径',paths.map(([name],i)=>[i,name]),0);
+    const letters=element('details',null,d.body);
+    element('summary','路径文字 · 排版或重排',letters);
+    const text=field(letters,'文字层',[],null);
+    const start=field(letters,'起点 %','number',0,{min:0,max:98,step:1});
+    const end=field(letters,'终点 %','number',100,{min:2,max:100,step:1});
+    const offset=field(letters,'法向偏移 px','number',0,{min:-2048,max:2048,step:1});
+    const mirror=field(letters,'水平镜像路径并保持文字正读','checkbox',false);
+    const help=element('p',null,letters);
+    function texts(){
+      const [,guide,documentId]=paths[+path.value];
+      const image=doc.paint.imageDocuments[documentId];
+      text.replaceChildren();
+      for(const l of image.layers)if(l.text&&!l.locked)text.add(new Option(l.name,l.id));
+      end.value=guide.shape.geometry.closed?50:100;
+      help.textContent=text.options.length?
+        '按所选区段拉伸文字并替换当前变形网格。修改路径、字体或字距后可再次排版。闭合路径请选择一段。':
+        '请先在同一素材画布创建可编辑的文字层。';
+    }
+    path.onchange=texts;texts();
+    d.button(letters,'排版文字',apply(d,doc,()=>{
+      const [,guide,documentId]=paths[+path.value];
+      const item=doc.paint.imageDocuments[documentId].layers.find(l=>l.id===text.value);
+      if(!item)throw Error('请选择同一画布上的文字');
+      return [textPathOperation(documentId,item,doc.paint.assets[item.asset],readPath(guide),{
+        start:start.valueAsNumber,end:end.valueAsNumber,offset:offset.valueAsNumber,mirror:mirror.checked})];
+    }));
     const choices=Object.entries(doc.paint.assets).filter(([,a])=>a.purpose!=='selection').map(([id,a])=>[id,a.name]);
     const id=field(d.body,'图案',choices,asset()||choices[0]?.[0]);
     const count=field(d.body,'数量','number',8,{min:2,max:48,step:1});

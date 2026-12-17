@@ -200,17 +200,20 @@ export function registerAreaEditors(registry,bridge){
       const state=adjustment.state();
       transformOptions.hidden=!!state.count||state.protect||adjustment.tool()!=='free';
       groupOptions.hidden=state.protect||adjustment.tool()!=='free';
+      fitMembers.hidden=!state.count;
+      fitMembers.setAttribute('aria-pressed',String(state.fitted));
+      fitMembers.textContent=state.fitted?'取消逐层贴合':'逐层贴合';
       advancedTransform.hidden=!!state.count;
       if(groupOptions.hidden||state.count)advancedTransform.setAttribute('aria-expanded','false');
       for(const [name,input] of groupInputs){
-        const label=(state.count?'整体':'贴花')+(name==='scale'?'缩放':'旋转');
+        const label=name.length===1?'中心 '+name.toUpperCase():(state.count?'整体':'贴花')+(name==='scale'?'缩放':'旋转');
         input.setAttribute('aria-label',label);
         input.parentElement.firstChild.nodeValue=label;
       }
       for(const button of groupOptions.querySelectorAll('button'))button.disabled=adjustment.saving();
       const quick=adjustment.tool()==='move'&&!adjustment.dirty();
       acceptDecal.hidden=quick;
-      for(const button of singleTools)button.hidden=!!state.count||quick&&button.dataset.decalOption!=='follow';
+      for(const button of singleTools)button.hidden=(!!state.count||quick)&&!['follow','viewPlane'].includes(button.dataset.decalOption);
       for(const [name,input] of groupInputs){
         input.disabled=adjustment.saving();
         if(document.activeElement!==input)input.value=Number(state[name].toFixed(3));
@@ -238,8 +241,8 @@ export function registerAreaEditors(registry,bridge){
       status.textContent=adjustment.saving()?'正在保存贴花…':state.protect?
         (state.truncated?'高密度模型仅显示部分范围 · ':'')+'青色为投射范围 · 单击加保护，点红区移除 · 以实际贴图为准':!adjustment.visible()?
         '转动或缩放视图找回贴花 · Esc 取消':state.count?
-        '联合变换 · '+state.count+' 层 · 拖动平移 · 四角等比 · 圆点旋转'+(adjustment.tool()==='free'?' · Enter 确认':' · 松手保存'):adjustment.tool()==='move'?
-        (state.follow?'随形移动':'平面移动')+' · Alt 拖框复制 · 拖动中 Ctrl 暂停吸附 · Ctrl+T 变换':
+        '联合变换 · '+state.count+' 层 · '+(state.follow?'随形移动':state.viewPlane?'视图平移':'投射平面')+' · 四角等比 · 圆点旋转'+(adjustment.tool()==='free'?' · Enter 确认':' · 松手保存'):adjustment.tool()==='move'?
+        (state.follow?'随形移动':state.viewPlane?'视图平移':'投射平面')+' · Alt 拖框复制 · 拖动中 Ctrl 暂停吸附 · Ctrl+T 变换':
         (state.crop?'橙色边点裁切 · 向外拖动可恢复':'四角等比 · 边点拉伸 · 圆点旋转')+' · Enter 确认 · Esc 取消';
       status.title=status.textContent;
     }
@@ -276,7 +279,7 @@ export function registerAreaEditors(registry,bridge){
       const doc=project.document,layer=selectedLayer(project);
       if(!layer||view.dataset.state!=='ready')return false;
       const ids=jointSelection();
-      if(!ids&&!layer.projector)return false;
+      if(!ids&&!layer.projector)return tool==='free'&&!!surfaceWorkflow?.transform();
       if(bridge.busy()||modeler.isDragging()||painter.isEditing())return true;
       let group=null;
       if(ids){
@@ -388,7 +391,8 @@ export function registerAreaEditors(registry,bridge){
         if(radius)painter.setSettings({...painter.getSettings(),worldRadius:radius});
         return chooseMode('paint');
       },
-      valid:()=>shown&&!artworkPreview&&!dropPending&&!adjustment.dirty()&&!modeler.isDragging()&&
+      routeLinked:(hit,layer)=>decalAt(hit)?.id===layer.id,
+      valid:()=>shown&&!view.hasAttribute('data-model-marquee')&&!artworkPreview&&!dropPending&&!adjustment.dirty()&&!modeler.isDragging()&&
         !painter.isEditing()&&!bridge.materialPreview().inspection&&['view','place',adjustmentMode].includes(mode),
       ink:()=>({...painter.getSettings(),erase:elements['brush-erase'].checked})
     });
@@ -400,21 +404,35 @@ export function registerAreaEditors(registry,bridge){
       bridge.linkedHit(p?viewport.pickTargetUV(p.x,p.y):null);
     });
     view.addEventListener('viewport-camera',()=>modelMarker(),{signal});
+    function receivesHit(layer,hit){
+      if(!hit.sourceMaterial)return true;
+      if(!layer?.id.startsWith('surface-'))return false;
+      const doc=project.document,stack=doc.paint.textureSets?.[hit.sourceMaterial];
+      const other=stack?.layers.find(l=>l.id===layer.id);
+      return !!other?.projector&&other.image===layer.image&&other.opacity!==0&&
+        layerIsVisible(stack.layers,other)&&!layerLockOwner(stack.layers,other)&&projectionIsCurrent(doc,other);
+    }
+    function pickMovement(x,y,draft){
+      const hit=viewport.pickTargetUV(x,y,true);
+      if(!hit?.sourceMaterial)return hit;
+      const members=draft.group?.members??[selectedLayer(project)];
+      return members.every(l=>receivesHit(l,hit))?hit:null;
+    }
     function pickDecal(event){
-      const hit=viewport.pickTargetUV(event.clientX,event.clientY);
-      if(paired)bridge.linkedHit(hit,true);
+      const hit=viewport.pickTargetUV(event.clientX,event.clientY,true);
+      if(paired)bridge.linkedHit(hit?.sourceMaterial?null:hit,true);
       return decalAt(hit);
     }
     function decalAt(hit){
       const doc=project.document;
       if(!hit||!doc)return null;
       const layers=doc.paint.layers;
-      return layers.findLast(layer=>layer.projector&&layer.opacity!==0&&
+      return layers.findLast(layer=>layer.projector&&layer.opacity!==0&&receivesHit(layer,hit)&&
         layerIsVisible(layers,layer)&&!layerLockOwner(layers,layer)&&projectionIsCurrent(doc,layer)&&
         containsDecal(hit,layer.projector,doc.paint.assets[layer.image],alphaMaps.get(layer.image)));
     }
     view.addEventListener('pointerdown',event=>{
-      if(artworkPreview||event.button!==0||event.target.tagName!=='CANVAS'||event.altKey||
+      if(marquee.isArmed()||artworkPreview||event.button!==0||event.target.tagName!=='CANVAS'||event.altKey||
          view.dataset.renderPhase==='paused'||regionGesture.armed()||focusGesture.armed()||picking)return;
       if(armedAsset&&!scopedPlacement){
         event.preventDefault();event.stopImmediatePropagation();
@@ -517,8 +535,8 @@ export function registerAreaEditors(registry,bridge){
         ctx.error(Error('请在双视图的当前材质上放置普通贴花'));return null;
       }
       const hits=viewport.traceUV(u,v,true,project.document.source.material);
-      if(hits.length!==1){
-        ctx.error(Error(hits.length?'此处有多处映射，请在模型上选择落点':'请拖到有映射的 UV 区域'));return null;
+      if(!hits.length){
+        ctx.error(Error('请拖到有映射的 UV 区域'));return null;
       }
       return {...hits[0],u,v,fromUV:true};
     }
@@ -1081,13 +1099,13 @@ export function registerAreaEditors(registry,bridge){
     };
     zoneLabel.append('新增半径',zoneSize,'%');
     zoneControls.append(zoneLabel,zoneInfo,transformButton('clearGuards','清空保护','清除当前贴花的局部保护区，取消变换可恢复'));
-    const singleTools=[transformButton('protect','保护区','青色为几何投射范围，红色为保护区。半径相对贴花尺寸，位置固定在模型上'),transformButton('follow','随形','移动时让贴花沿曲面转向，离开有效表面则回到拖动前的位置'),
+    const singleTools=[transformButton('protect','保护区','青色为几何投射范围，红色为保护区。半径相对贴花尺寸，位置固定在模型上'),transformButton('viewPlane','视图平移','沿当前视图平面移动，关闭后沿投射平面移动'),transformButton('follow','随形','移动时让贴花沿曲面转向，离开有效表面则回到拖动前的位置'),
       artworkAction(true),artworkAction(false)];
     const groupOptions=el('div','chromove-decal-options'),groupInputs=new Map();
-    for(const [key,label,unit] of [['scale','整体缩放','%'],['rotation','整体旋转','°']]){
+    for(const [key,label,unit] of [['scale','整体缩放','%'],['rotation','整体旋转','°'],['x','中心 X',''],['y','中心 Y',''],['z','中心 Z','']]){
       const wrap=el('label'),input=el('input');input.type='number';input.step='any';
       input.setAttribute('aria-label',label);
-      input.title=key==='scale'?'相对进入变换时的大小，100% 为原大小':'输入角度，负值反向旋转';
+      input.title=key.length===1?'输入模型空间中的中心坐标':key==='scale'?'相对进入变换时的大小，100% 为原大小':'输入角度，负值反向旋转';
       input.dataset.decalField=key;
       const refresh=()=>input.value=Number(adjustment.state()[key].toFixed(3));
       input.onchange=()=>{adjustment.groupField(key,input.valueAsNumber);refresh();};
@@ -1103,6 +1121,10 @@ export function registerAreaEditors(registry,bridge){
       const turn=button(degrees>0?'+90°':'−90°',()=>adjustment.groupField('rotation',adjustment.state().rotation+degrees),'相对当前角度旋转 '+degrees+'°');
       turn.dataset.turn=String(degrees);groupOptions.append(turn);
     }
+    const fitMembers=button('逐层贴合',()=>{adjustment.fitMembers();view.querySelector('canvas')?.focus({preventScroll:true});},
+      '完成组合移动后，沿每张贴花的法线贴合当前贴图。再次变换将退出逐层贴合，Enter 确认');
+    fitMembers.dataset.decalFit='members';
+    groupOptions.append(fitMembers);
     groupOptions.append(button('重置变换',()=>adjustment.groupField('reset',0),'恢复本次调整前的位置、比例和角度'));
     const advancedTransform=button('形变与裁切',()=>{
       advancedTransform.setAttribute('aria-expanded',String(advancedTransform.getAttribute('aria-expanded')!=='true'));
@@ -1609,17 +1631,46 @@ export function registerAreaEditors(registry,bridge){
       modeler.setObjectSelection(value.ids,value.ids.at(-1));
       await modeler.replayTransform(value,play,signal,issue);
     });
+    function canSelectDecals(){
+      return mode==='view'&&!artworkPreview&&!armedAsset&&!picking&&view.dataset.state==='ready'&&
+        view.dataset.renderPhase!=='paused'&&!focusGesture.armed()&&!regionGesture.armed()&&
+        !modeler.isDragging()&&!painter.isEditing()&&!bridge.busy()&&!bridge.materialPreview().inspection&&
+        project.document?.paint.layers.some(l=>l.kind==='decal'&&l.projector);
+    }
+    function selectDecalsInBox([left,bottom,right,top],action){
+      if(!canSelectDecals())return;
+      const doc=project.document,layers=doc.paint.layers,bounds=view.getBoundingClientRect();
+      const selected=new Set(action==='replace'?[]:bridge.layerSelection());
+      for(const layer of layers){
+        if(layer.kind!=='decal'||!layer.projector||layer.opacity===0||!layerIsVisible(layers,layer)||
+           layerLockOwner(layers,layer)||!projectionIsCurrent(doc,layer))continue;
+        const point=viewport.screenPoint(layer.projector.center,true,true);
+        if(!point)continue;
+        const x=2*point[0]/bounds.width-1,y=1-2*point[1]/bounds.height;
+        if(x<left||x>right||y<bottom||y>top)continue;
+        const hit=viewport.pickTargetUV(bounds.left+point[0],bounds.top+point[1],true);
+        if(!hit||!receivesHit(layer,hit)||!containsDecal(hit,layer.projector,doc.paint.assets[layer.image],alphaMaps.get(layer.image)))continue;
+        if(action==='subtract')selected.delete(layer.id);else selected.add(layer.id);
+      }
+      bridge.selectMaterialLayers([...selected]);
+      status.textContent='已选 '+selected.size+' 层 · Ctrl+T 变换 · Shift+B 框选';
+    }
     function canBoxSelect(){
       return inModeling()&&view.dataset.state==='ready'&&!!modelState&&!modelState.dragging&&!viewport.isElementGizmoBusy?.()&&
         (mode==='object'||modelState.activeId!=null&&modelState.topologyState!=='loading');
     }
     function showModelStatus(){
+      if(mode==='view'){
+        status.textContent=marquee.isArmed()?'框选贴花中心 · Ctrl 加选 · Shift 减选 · Esc 取消':'';
+        return;
+      }
       status.textContent=marquee.isArmed()?'拖动框选，Shift 或中键减选，Esc 取消':
         (modelState?.summary||'')+(modelState?.localActive?'　局部视图':'');
     }
-    const marquee=createViewportMarquee({host:view,button:boxSelect,canStart:canBoxSelect,
+    const marquee=createViewportMarquee({host:view,button:boxSelect,canStart:()=>canBoxSelect()||canSelectDecals(),
+      armedAction:event=>mode==='view'&&!event.ctrlKey&&!event.metaKey?'replace':'extend',
       activeOperation:()=>inModeling()&&viewportTool==='select'&&view.dataset.renderPhase!=='paused'&&!focusGesture.armed()&&!regionGesture.armed()?boxOperation:null,
-      pick:event=>{if(!pickSceneOrModel(event))modeler.pick(event);},select:(rect,action)=>{if(project.sceneElement)project.selectSceneElement?.(null,'viewport');modeler.boxSelect(rect,action);},onChange:showModelStatus,signal});
+      pick:event=>{if(!pickSceneOrModel(event))modeler.pick(event);},select:(rect,action)=>{if(mode==='view')return selectDecalsInBox(rect,action);if(project.sceneElement)project.selectSceneElement?.(null,'viewport');modeler.boxSelect(rect,action);},onChange:showModelStatus,signal});
     function frameSceneObjects(ids){
       if(mode!=='object'&&mode!=='edit')setMode('object');
       return modeler.frameObjects(ids);
@@ -1750,9 +1801,20 @@ export function registerAreaEditors(registry,bridge){
         }
         void project.commands([op],origin).catch(error=>{project.draft(null);ctx.error(error);});
       },
-      sample:pickMaterial,place:(projector,hit)=>{const origin=placement;if(!origin||origin.layerId!==project.layerId)return;void bridge.validateSurface(hit,origin).then(()=>project.commands([{op:'update',id:origin.layerId,patch:{projector}}],origin)).then(()=>{placement=null;setMode('view');}).catch(ctx.error);},isHandHeld:()=>false,uvClip:()=>null
+      sample:pickMaterial,
+      place:({center,normal,up},hit)=>{
+        const origin=placement;
+        if(!origin||origin.layerId!==project.layerId)return;
+        const previous=project.document.paint.layers.find(l=>l.id===origin.layerId)?.projector;
+        if(!previous)return;
+        const patch={projector:{...previous,center,normal,up}};
+        void bridge.validateSurface(hit,origin)
+          .then(()=>project.commands([{op:'update',id:origin.layerId,patch}],origin))
+          .then(()=>{placement=null;setMode('view');}).catch(ctx.error);
+      },
+      isHandHeld:()=>false,uvClip:()=>null
     });
-    adjustment=createDecalAdjustment({view,viewport,signal,
+    adjustment=createDecalAdjustment({view,viewport,signal,pickMovement,
       centers:()=>{
         const doc=project.document,selected=new Set(bridge.layerSelection());
         return doc.paint.layers.filter(l=>l.projector&&l.opacity!==0&&!selected.has(l.id)&&
@@ -1760,7 +1822,9 @@ export function registerAreaEditors(registry,bridge){
       },
       getUV:()=>paired&&shown?bridge.decalPane():null,preview:operation=>project.draft(operation),refine:bridge.refineProjection,
       commit:async(operation,origin,hit)=>{
-        if(hit)await bridge.validateSurface(hit,origin);
+        if(Array.isArray(hit)){
+          for(const contact of hit)await bridge.validateSurface(contact,origin);
+        }else if(hit)await bridge.validateSurface(hit,origin);
         if(operation.op==='duplicate'){
           const before=new Set(project.document.paint.layers.map(l=>l.id));
           const updated=await project.commands([operation],origin);
@@ -1994,6 +2058,9 @@ export function registerAreaEditors(registry,bridge){
     registerEditorCommands(ctx,signal,()=>view.querySelector('canvas')?.focus({preventScroll:true}),()=>{
       if(disposed||view.dataset.state!=='ready'||bridge.busy()||modeler.isDragging()||painter.isEditing())return [];
       const items=[['视图',viewItems()]];
+      if(canSelectDecals())items.push(['选择',[
+        {label:'框选贴花中心',icon:'boxTool',shortcut:'Shift+B',run:()=>marquee.toggle()}
+      ]]);
       if(inModeling()&&modelState){
         if(!project.sceneElement)items.push([mode==='object'?'物体':'网格',meshItems()]);
         if(mode==='object'&&!project.sceneElement&&modelState.selectedIds.length)
@@ -2356,6 +2423,10 @@ export function registerAreaEditors(registry,bridge){
       if(event.defaultPrevented||event.isComposing||event.target.closest('input,select,.custom-select,textarea,[contenteditable]'))return;
       const key=event.key.toLowerCase(),mod=event.metaKey||event.ctrlKey;
       if(artworkPreview&&key==='b')return;
+      if(key==='b'&&event.shiftKey&&!mod&&!event.altKey&&canSelectDecals()){
+        if(!event.repeat)marquee.toggle();
+        event.preventDefault();event.stopPropagation();return;
+      }
       const decal=decalShortcut(event);
       if(decal&&(event.repeat?mode===adjustmentMode:startDecalAdjustment(decal))){
         event.preventDefault();event.stopPropagation();return;
@@ -2559,7 +2630,7 @@ export function registerAreaEditors(registry,bridge){
         if(!paired||!shown||artworkPreview||!['view',adjustmentMode].includes(mode)||adjustment.dirty()||
           adjustment.tool()==='free'||bridge.busy()||painter.isEditing()||modeler.isDragging()||bridge.materialPreview().inspection)return;
         const hits=viewport.traceUV(u,v,true);
-        const layer=hits.length===1&&decalAt(hits[0]);
+        const layer=hits.map(hit=>decalAt(hit)).find(Boolean);
         if(!layer)return;
         if(selectHit(layer,event)&&startDecalAdjustment('move'))adjustment.beginUV(event);
       },
@@ -3097,7 +3168,14 @@ function createTextureCanvas(ctx,bridge,uv){
     const expand=button('放大 UV',ctx.maximize,'最大化 UV · Ctrl+空格');
     const guide=button('线框',()=>{wire=!wire;guide.setAttribute('aria-pressed',String(wire));if(frame)drawPreviewChannel(canvas,frame,drawnChannel,wire&&!frame.request.inspectMask);},'显示 UV 辅助线');
     let wire=true;guide.setAttribute('aria-pressed','true');
-    const erase=button('擦除',()=>{elements['brush-erase'].checked=!elements['brush-erase'].checked;syncBrush();},'擦除当前绘画图层的笔触');
+    // UV erasing is local to this pane. Keep the layer and its source selected,
+    // and let the first stroke create the mask in the same undo operation.
+    let eraserLayer=null,restore=false;
+    const eraser=button('橡皮擦',()=>tool('eraser'),'擦除当前贴花或绘画图层 · E');
+    const erase=button('擦除',()=>tool(mode==='eraser'?'paint':'eraser'),'擦除当前绘画图层的笔触');
+    const eraseActions=['擦除','恢复'].map((label,index)=>button(label,()=>{
+      restore=!!index;syncBrush();stage.focus({preventScroll:true});
+    },index?'在当前贴花的原始范围内恢复':'擦掉当前贴花，露出下方图层'));
     const select=button('选区',()=>{surfacePen?.cancel();selection.choose();},'矩形 M · 套索 L · 选区变换 V');
     const maskBrush=button('蒙版',()=>tool('mask'),'在当前图层上遮盖或恢复，首次使用会创建蒙版');
     const inspectRegion=button('选区指令',()=>bridge.regionAssistant(stage,selection.clip()?.clip),'打开创作助手 · Alt+Enter');
@@ -3105,14 +3183,17 @@ function createTextureCanvas(ctx,bridge,uv){
     deselect.className='selection-dismiss';deselect.hidden=true;
     if(uv)stage.append(deselect);
     const clipped=button('取消选区',()=>selection.clear(),'取消选区限制 · Ctrl+D');
-    const surface=button('跨缝',()=>{seam=!seam;syncBrush();},'从 UV 映射到模型表面绘制，跳过无映射和多处映射区域');
+    const surface=button('跨缝',()=>{seam=!seam;syncBrush();},'从 UV 映射到模型表面绘制，重叠 UV 共享笔触，跳过无映射区域');
     const maskButtons=['遮盖','恢复'].map((label,i)=>button(label,()=>{bridge.setMaskInk(i);syncBrush();}));
     function syncBrush(){
       if(!uv)return;
       const l=selectedLayer(project),paint=mode==='paint',mask=mode==='mask';
       for(const [b,active] of [[brush,paint],[maskBrush,mask],[hand,mode==='orbit'&&!surfacePen?.active()],[select,mode==='select']])
         b.setAttribute('aria-pressed',String(active));
-      erase.setAttribute('aria-pressed',String(elements['brush-erase'].checked));
+      const rubber=mode==='eraser',decal=rubber&&l?.kind==='decal';
+      eraser.setAttribute('aria-pressed',String(rubber));
+      erase.setAttribute('aria-pressed',String(rubber));
+      eraseActions.forEach((b,i)=>{b.hidden=!decal;b.setAttribute('aria-pressed',String(i===Number(restore)));});
       const blocked=!!slot||!!bridge.materialPreview().inspection||!!selection?.isTransforming();
       surfacePen?.sync();
       ctx.root.dispatchEvent(new Event('studio-tool',{bubbles:true}));
@@ -3122,12 +3203,14 @@ function createTextureCanvas(ctx,bridge,uv){
       maskBrush.disabled=slot?brush.disabled||!project.document?.paint.textureSets?.[slot]?.layers.length:
         blocked||!l||!!layerLockOwner(project.document.paint.layers,l);
       ink.value=bridge.foreground();if(fillColor)fillColor.value=ink.value;
-      ink.hidden=erase.hidden=!paint;
+      ink.hidden=!paint;
+      erase.hidden=!paint&&!(rubber&&!decal);
       maskButtons.forEach((b,i)=>{b.hidden=!mask;b.setAttribute('aria-pressed',String(i===bridge.maskInk()));});
       clipped.hidden=!selection?.hasSelection();
       if(uv)deselect.hidden=clipped.hidden||!!selection?.isTransforming();
       inspectRegion.hidden=clipped.hidden||!bridge.assistantVisible?.();
-      surface.disabled=!paired||!clipped.hidden;
+      surface.hidden=rubber;
+      surface.disabled=rubber||!paired||!clipped.hidden;
       if(surface.disabled)seam=false;
       surface.setAttribute('aria-pressed',String(seam));
       surface.title=!paired?'在双视图中使用':!clipped.hidden?'取消选区后可以沿模型跨缝绘制':'在同一物体的相邻表面跨 UV 接缝绘制 · 跳过无映射及多处映射区域';
@@ -3135,10 +3218,30 @@ function createTextureCanvas(ctx,bridge,uv){
       layerLabel.title=layerLabel.textContent;
       if(seam)layerLabel.textContent='跨缝 · 同一物体';
       else if(paint&&clipped.hidden)layerLabel.textContent+=' · Alt 取色';
-      tools.hidden=(!paint&&!mask)||!!slot;
+      if(rubber)layerLabel.textContent+=' · '+(decal&&restore?'恢复贴花':'橡皮擦');
+      tools.hidden=(!paint&&!mask&&!rubber)||!!slot;
     }
     async function tool(next){
       if(selection?.isTransforming()||surfacePen?.busy())return;
+      if(next==='eraser'){
+        try{
+          const doc=project.document,l=selectedLayer(project),target=bridge.propertyTarget();
+          if(!l||target.multiple||target.layerId!==l.id||!['decal','paint'].includes(l.kind))
+            throw Error('请在图层面板中选中一张贴花或一个绘画图层');
+          if(layerLockOwner(doc.paint.layers,l)||!layerIsVisible(doc.paint.layers,l))
+            throw Error('请先显示并解锁当前图层');
+          if(l.kind==='decal'&&l.maskEnabled===false)throw Error('请先在当前贴花的属性中启用已有蒙版');
+          if(slot||bridge.materialPreview().inspection)throw Error('请先切回所选图层的 2D 贴图');
+          if(uvFlow.tool()!=='move')await uvFlow.switchTool('move');
+          surfacePen?.cancel();
+          if(!await bridge.pairedBrush('view')||disposed||selectedLayer(project)?.id!==l.id)return;
+          selection.stop();seam=false;restore=false;eraserLayer=l.id;mode='eraser';
+          elements['brush-erase'].checked=l.kind==='paint';
+          painter.setMode(l.kind==='paint'?'paint':'mask');
+          syncBrush();layout();stage.focus({preventScroll:true});
+        }catch(error){ctx.error(error);}
+        return;
+      }
       if(slot)return uvFlow.switchTool(next==='view'?'move':next).catch(ctx.error);
       if(uvFlow&&uvFlow.tool()!=='move')await uvFlow.switchTool('move');
       surfacePen?.cancel();
@@ -3155,6 +3258,7 @@ function createTextureCanvas(ctx,bridge,uv){
       if(!uv||painter.isEditing()||selection?.isTransforming()||selection?.isDragging())return;
       const active=!slot&&['paint','mask'].includes(next)?next:'orbit';
       if(mode!==active){
+        if(mode==='eraser')elements['brush-erase'].checked=false;
         mode=active;selection?.stop();painter.setMode(mode);syncBrush();layout();
       }else syncBrush();
     }
@@ -3225,10 +3329,10 @@ function createTextureCanvas(ctx,bridge,uv){
         canStart:()=>!!project.document&&shown&&!slot&&!bridge.materialPreview().inspection&&
           !selection?.hasSelection()&&!selection?.isTransforming()&&!selection?.isDragging(),
         getModel:()=>paired?bridge.surfacePenModel():null,handHeld:()=>space||!!nav,report:ctx.error});
-      for(const [key,b] of Object.entries({view:hand,paint:brush,pen:surfacePen.toggle,select,mask:maskBrush}))b.dataset.studioUv=key;
-      toolbar.append(hand,brush,surfacePen.toggle,surfacePen.edit,surfacePen.refine,select,maskBrush,add,expand,guide);
+      for(const [key,b] of Object.entries({view:hand,paint:brush,eraser,pen:surfacePen.toggle,select,mask:maskBrush}))b.dataset.studioUv=key;
+      toolbar.append(hand,brush,eraser,surfacePen.toggle,surfacePen.edit,surfacePen.refine,select,maskBrush,add,expand,guide);
       elements['uv-selection-options'].append(inspectRegion);
-      tools.append(clipped,ink,erase,...maskButtons,surface,...['brush-uv-radius','brush-hardness','brush-opacity'].map(id=>elements[id].closest('label')));
+      tools.append(clipped,ink,erase,...eraseActions,...maskButtons,surface,...['brush-uv-radius','brush-hardness','brush-opacity'].map(id=>elements[id].closest('label')));
       host.insertBefore(tools,stage);canvas.tabIndex=0;
       footer.replaceChild(layerLabel,uvShortcutHints);
       trackPointer(stage,signal,p=>{
@@ -3319,13 +3423,14 @@ function createTextureCanvas(ctx,bridge,uv){
   },{passive:false,signal});
   const painter=createSurfaceTools({viewport:{},host:controls.dummy,uvHost:stage,elements,settingsKey:'arachne-area-brush:'+ctx.areaId,isHandHeld:()=>space||!!nav,uvClip:()=>selection?.clip(),onIdle:()=>sync(),
     context:()=>{const doc=project.document,l=selectedLayer(project),target=bridge.propertyTarget();
-      const origin={id:doc?.id,revision:doc?.revision,layerId:l?.id,target:mode==='mask'?'mask':'material'};
+      const rubber=mode==='eraser',mask=mode==='mask'||rubber&&l?.kind==='decal';
+      const origin={id:doc?.id,revision:doc?.revision,layerId:l?.id,target:mask?'mask':'material'};
       const usable=shown&&!slot&&!bridge.materialPreview().inspection&&!target.multiple&&target.layerId===l?.id&&
-        (mode==='select'||target.target===origin.target&&(mode==='mask'?hasMaterialMask(l):l?.kind==='paint'))&&
+        (rubber?l?.id===eraserLayer:mode==='select'||target.target===origin.target&&(mask?hasMaterialMask(l):l?.kind==='paint'))&&
         (!bridge.busy()||bridge.materialStrokes.saving)&&bridge.materialStrokes.accepts(ctx.areaId,origin);
       return {...origin,enabled:false,uvEnabled:uv?!!usable:!bridge.busy(),
         surfaceAtUV:uv&&seam&&paired&&!selection?.hasSelection()?bridge.surfaceAtUV:null,
-        brushColor:bridge.foreground(),maskValue:bridge.maskInk(),maskTarget:mode==='mask',layer:l?{...l,visible:layerIsVisible(doc.paint.layers,l),locked:!!layerLockOwner(doc.paint.layers,l)}:null};},
+        brushColor:bridge.foreground(),maskValue:rubber?Number(restore):bridge.maskInk(),maskTarget:mask,layer:l?{...l,visible:layerIsVisible(doc.paint.layers,l),locked:!!layerLockOwner(doc.paint.layers,l)}:null};},
     preview:(op,origin)=>uv?bridge.materialStrokes.preview(ctx.areaId,op,origin):project.draft(op),
     commit:(op,origin)=>uv?bridge.materialStrokes.submit(ctx.areaId,op,origin):
       void project.commands([op],origin).catch(error=>{project.draft(null);ctx.error(error);}),
@@ -3355,7 +3460,7 @@ function createTextureCanvas(ctx,bridge,uv){
       return {active,interactive,id:l?.id,projectId:doc?.id,revision:doc?.revision,image,
         canTransform:pixels||!!image,canClear:pixels&&mode!=='mask',canFillMaterial:paint,canFillMask:editable};
     },
-    activate:()=>{mode='select';seam=false;painter.setMode('orbit');syncBrush();bridge.refreshDecal();return true;},
+    activate:()=>{elements['brush-erase'].checked=false;mode='select';seam=false;painter.setMode('orbit');syncBrush();bridge.refreshDecal();return true;},
     onError:ctx.error,onSelectionDisplay:syncBrush,preview:op=>project.draft(op),
     commit:async(op,owner)=>{
       try{await project.commands([op],{id:owner.projectId,revision:owner.revision});return true;}
@@ -3393,6 +3498,9 @@ function createTextureCanvas(ctx,bridge,uv){
     updateSlot(project.document);
     if(uv){
       if(paired)bridge.refreshDecal();
+      const layer=selectedLayer(project);
+      if(mode==='eraser'&&(layer?.id!==eraserLayer||layer?.kind==='decal'&&layer.maskEnabled===false||
+          layerLockOwner(project.document.paint.layers,layer)||!layerIsVisible(project.document.paint.layers,layer)))followTool('view');
       if(slot||mode==='paint'&&selectedLayer(project)?.kind!=='paint'||
           mode==='mask'&&(!selectedLayer(project)||!hasMaterialMask(selectedLayer(project))))followTool('view');
       syncBrush();
@@ -3430,7 +3538,7 @@ function createTextureCanvas(ctx,bridge,uv){
       const edit=Array.isArray(op)?op[0]:op;
       const next=edit?.op==='textureSet'&&edit.name===slot?edit.edit:edit&&Object.hasOwn(slotSources,edit.documentId)?op:null;
       if(next!==slotDraft){slotDraft=next;slotView.update(next);}
-    },getBrushSettings:()=>painter.getSettings(),setBrushSettings:settings=>painter.setSettings(settings),setPaintMode(next){selection?.stop();mode=next;painter.setMode(next);layout();},getState:()=>({zoom,pan,channel,tool:mode==='select'?'orbit':mode,...(slot?{textureSet:slot}:{})}),isEditing:()=>uv&&board.busy()||uvFlow&&uvFlow.editing()||!!nav||!!surfacePen?.busy()||!!surfacePen?.hasDraft()||painter.isEditing()||selection?.isTransforming()||selection?.isDragging(),
+    },getBrushSettings:()=>painter.getSettings(),setBrushSettings:settings=>painter.setSettings(settings),setPaintMode(next){selection?.stop();mode=next;painter.setMode(next);layout();},getState:()=>({zoom,pan,channel,tool:mode==='select'||mode==='eraser'?'orbit':mode,...(slot?{textureSet:slot}:{})}),isEditing:()=>uv&&board.busy()||uvFlow&&uvFlow.editing()||!!nav||!!surfacePen?.busy()||!!surfacePen?.hasDraft()||painter.isEditing()||selection?.isTransforming()||selection?.isDragging(),
     setVisible(visible){
       if(shown===visible)return;
       shown=visible;

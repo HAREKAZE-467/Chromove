@@ -1,4 +1,5 @@
 // Independent native texture stacks, laid out together without baking a new atlas.
+import {updateScope} from './texture-scope.mjs';
 import {boardTransform} from './board-transform.mjs';
 import {projectDocument,registeredTextureSlots,registerTextureSlots} from './material-focus.mjs';
 import {boardRequest,initialMaps} from './board-scheduler.mjs';
@@ -53,9 +54,9 @@ export function mountTextureBoard({ctx,bridge,signal,stage,uvFlow,draw,save,canO
   });
   const busy=()=>!!(gesture||queue||linking||transform.active());
   function syncLinks(){
-    link.disabled=projectTo.disabled=linking||selected.length<2||selected.length>32;
+    link.disabled=projectTo.disabled=linking||selected.length<2;
     projectTo.setAttribute('aria-pressed',String(uvFlow.projectsTo(selected)));
-    link.title=selected.length>32?'一次最多选择 32 张贴图':'为显示的 '+selected.length+' 张贴图新建共用绘画层';
+    link.title='为显示的 '+selected.length+' 张贴图新建共用绘画层';
   }
   async function linkSelection(projecting){
     if(busy()||!canOpen()){notice.textContent='请先完成当前编辑';return;}
@@ -103,6 +104,13 @@ export function mountTextureBoard({ctx,bridge,signal,stage,uvFlow,draw,save,canO
       input.type='checkbox';input.checked=selected.includes(name);input.value=name;
       label.append(document.createTextNode(labelFor(name)+(labelFor(name).includes(name)?'':'  ·  '+name.slice(0,8))));
     });
+    const count=add(picker,'small');
+    list.onchange=()=>updateScope(list,count);
+    for(const [title,value] of [['全部贴图',true],['清空选择',false]])button(picker,title,()=>{
+      for(const box of list.querySelectorAll('input'))box.checked=value;
+      list.onchange();
+    });
+    list.onchange();
     button(picker,'取消',()=>picker.close());
     button(picker,'应用',async()=>{
       const chosen=[...list.querySelectorAll(':checked')].map(el=>el.value);
@@ -132,7 +140,7 @@ export function mountTextureBoard({ctx,bridge,signal,stage,uvFlow,draw,save,canO
       names=Object.keys(slots);
       let saved;
       try{saved=JSON.parse(localStorage.getItem(key));}catch{}
-      selected=initialMaps(slots,d.source.material,Object.keys(d.paint.textureSets??{}),saved);
+      selected=initialMaps(slots,d.source.material,Object.keys(d.paint.textureSets??{}),saved,d.paint.wtBinding?.slots);
       build();
     }catch(e){if(!controller.signal.aborted)notice.textContent=e.message;}
     finally{if(loading===controller){loading=null;groups.disabled=false;}}

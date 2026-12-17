@@ -76,9 +76,47 @@ fn verify_centers(target: &[Triangle], cache: &mut CacheReader) -> Result<()> {
     Ok(())
 }
 
+// Keep all receivers of a shared texel. The first owner alone cannot represent
+// mirrored geometry. Rasterize only faces near this stroke, using the same
+// texel centers as registration and the same max coverage as regular ink.
+pub(crate) struct SharedUv {
+    pub(crate) faces: Vec<[[f32; 2]; 3]>,
+    pub(crate) target: Option<Vec<u8>>,
+}
+
+impl SharedUv {
+    pub(crate) fn load(mesh: &MaterialMesh) -> Result<Self> {
+        let mut file = CacheReader::open(&mesh.bundle.join("surfaces.npz"))?;
+        let count = mesh.valid.len();
+        let mut target: Option<Vec<u8>> = if file.has_array("paint_target") {
+            Some(file.array("paint_target", &[Some(count)], 1)?)
+        } else { None };
+        if !file.has_array("uv") {
+            return Ok(Self { faces: Vec::new(), target: None });
+        }
+        let shape = &[Some(count), Some(3), Some(2)];
+        let mut faces: Vec<[[f32; 2]; 3]> = match file.array_format("uv")?.1 {
+            4 => file.array("uv", shape, 1)?,
+            8 => file.array::<[[f64; 2]; 3]>("uv", shape, 1)?.into_iter()
+                .map(|tri| tri.map(|uv| uv.map(|v| v as f32))).collect(),
+            _ => return Err("共享表面 UV 格式无效".into()),
+        };
+        let mut valid = mesh.valid.iter();
+        faces.retain(|_| valid.next().is_some_and(|&v| v != 0));
+        if let Some(flags) = &mut target {
+            let mut valid = mesh.valid.iter();
+            flags.retain(|_| valid.next().is_some_and(|&v| v != 0));
+        }
+        Ok(Self { faces, target })
+    }
+}
+
 pub struct MaterialMesh {
     pub(crate) bundle: PathBuf,
     pub(crate) positions: Vec<Triangle>,
+    // The receiver indices still address all UV-valid faces. Only the depth
+    // test is local to this material, independently of render visibility.
+    projection_faces: Option<Vec<Triangle>>,
     pub(crate) valid: Vec<u8>,
     pub(crate) target: Vec<Triangle>,
     pub(crate) normals: Vec<Point>,
@@ -89,6 +127,10 @@ pub struct MaterialMesh {
 }
 
 impl MaterialMesh {
+    pub(crate) fn projection_faces(&self) -> &[Triangle] {
+        self.projection_faces.as_deref().unwrap_or(&self.positions)
+    }
+
     pub(crate) fn load(bundle: &Path, faces: &Path) -> Result<Self> {
         let mut mesh = CacheReader::open(&bundle.join("surfaces.npz"))?;
         let (kind, width, dims) = mesh.array_format("positions")?;
@@ -106,6 +148,11 @@ impl MaterialMesh {
             |triangle: [[f64; 3]; 3]| triangle.map(|point| point.map(|value| value as f32)),
         )?;
         let face_count = [Some(count)];
+        let projection_faces = if mesh.has_array("paint_target") {
+            let targets: Vec<u8> = mesh.array("paint_target", &face_count, 1)?;
+            targets.contains(&0).then(|| positions.iter().zip(targets)
+                .filter_map(|(&face, target)| (target != 0).then_some(face)).collect())
+        } else { None };
         let mut valid: Vec<u8> = mesh.array("uv_valid", &face_count, 1)?;
         for flag in &mut valid {
             *flag = u8::from(*flag != 0);
@@ -155,6 +202,7 @@ impl MaterialMesh {
         Ok(Self {
             bundle: bundle.to_owned(),
             positions,
+            projection_faces,
             valid,
             target,
             normals,

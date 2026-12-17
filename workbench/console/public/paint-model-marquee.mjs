@@ -1,4 +1,4 @@
-export function createViewportMarquee({host,button,canStart,activeOperation=()=>null,pick,select,onChange,signal}){
+export function createViewportMarquee({host,button,canStart,activeOperation=()=>null,armedAction=()=>'extend',pick,select,onChange,signal}){
   const overlay=document.createElement('span');
   overlay.className='editor-model-marquee';
   overlay.hidden=true;
@@ -29,7 +29,7 @@ export function createViewportMarquee({host,button,canStart,activeOperation=()=>
     if((!armed&&!operation)||drag||!canStart()||event.altKey||!(armed?[0,1].includes(event.button):event.button===0)||!event.target.matches('canvas'))return;
     const bounds=event.target.getBoundingClientRect();
     if(!bounds.width||!bounds.height)return;
-    const action=armed?(event.shiftKey||event.button===1?'subtract':'extend'):
+    const action=armed?(event.shiftKey||event.button===1?'subtract':armedAction(event)):
       event.ctrlKey||event.metaKey?'subtract':event.shiftKey?'extend':operation;
     drag={pointer:event.pointerId,bounds,start:point(event,bounds),action,persistent:!armed};
     event.target.focus({preventScroll:true});

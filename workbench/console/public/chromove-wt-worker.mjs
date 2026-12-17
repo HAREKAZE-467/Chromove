@@ -1,6 +1,4 @@
 // SPDX-License-Identifier: GPL-3.0-only
-import {designColor,packMaterial,pixels} from './chromove-wt-maps.mjs';
-import {encodeDDS,checkDDS,referenceDDS,checkSupplement} from './chromove-dds.mjs';
 import {gameArchive} from './chromove-wt-archive.mjs';
 
 function tile(bytes,width,height,channel){
@@ -24,6 +22,8 @@ function preview(bytes,w,h,channels){
 
 const report=status=>postMessage({status});
 async function bake(set,group,zip,show){
+    const {designColor,packMaterial,pixels}=await import('./chromove-wt-maps.mjs');
+    const {encodeDDS,checkDDS,referenceDDS}=await import('./chromove-dds.mjs');
     const {width:w,height:h,urls,hashes,base,write,strength,flipY,material}=set;
     const n=pixels(w,h);
     const canvas=new OffscreenCanvas(w,h),ctx=canvas.getContext('2d',{willReadFrequently:true});
@@ -73,9 +73,9 @@ async function bake(set,group,zip,show){
         metallic:write.metal?await read('metallic',true):null,
         normal:write.normal?await read('normal'):null,
         height:write.normal&&strength?await read('height',true):null,
-        strength:write.normal?strength:0,flipY
+        strength:write.normal?strength:0,flipY,wtLayout:set.wtLayout
       });
-      if(show)preview(packed,w,h,[['R · 光滑度',0],['G · 法线 X',1],['B · 金属度',2],['A · 法线 Y',3]]);
+      if(show)preview(packed,w,h,[['R · 光滑度',0],[set.wtLayout?'G · 法线 Y':'G · 法线 X',1],['B · 金属度',2],[set.wtLayout?'A · 法线 X':'A · 法线 Y',3]]);
       await emit(packed,1);
     }
 
@@ -83,6 +83,8 @@ async function bake(set,group,zip,show){
 }
 self.onmessage=async({data})=>{
   try{
+    // Install onmessage before awaiting WASM startup, including on a cold cache.
+    const {checkSupplement}=await import('./chromove-dds.mjs');
     const {sets,plan,selected}=data,zip=plan&&gameArchive(plan);
     for(const [i,set] of sets.entries()){
       if(plan&&plan.groups[i].slot!==set.slot)throw Error('贴图组顺序已改变，请重新导出');

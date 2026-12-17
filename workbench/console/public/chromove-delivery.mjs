@@ -5,7 +5,9 @@ const tasks={
   boards:['展示图 · ZIP','选择展示画板，按各自的版式批量输出 PNG 与文件清单。'],
   maps:['贴图 PNG · ZIP','默认导出颜色贴图。需要 DDS 和 BLK 时，请选「游戏涂装 DDS」。'],
   pbr:['PBR 材质 · ZIP','默认导出全部贴图组和八张独立贴图，可另选 RGBA 通道组合。'],
-  game:['游戏涂装 · DDS','颜色贴图 _c 与可选材质贴图 _n，连同 BLK 一起下载为 ZIP。'],
+  game:['游戏涂装 · DDS',window.arachneDesktop?.wtPlugin?
+    '4K 直装会把 DDS 和 BLK 写入 UserSkins，同名自动另存。普通导出可下载 ZIP。':
+    '颜色贴图 _c 与可选材质贴图 _n，连同 BLK 一起下载为 ZIP。'],
   texture:['工程贴图 · ZIP','按材质槽整理贴图及工程文件。游戏用 DDS 请选游戏涂装。'],
   model:['三维模型 · GLB','嵌入当前模型和全部已绘制材质的 4K 贴图。'],
   render:['渲染图片','打开出图设置，选择相机、尺寸和图片格式。'],
@@ -74,6 +76,7 @@ export function installDelivery({syncTransfer,exportProject,state}){
     actions.hidden=!game;
     $('export-recent').hidden=!$('purpose-options').hidden||game||task==='project'||task==='render';
     $('export-recent').open=!$('export-recent').hidden;
+    dialog.dispatchEvent(new Event('delivery-task'));
     content.scrollTop=0;
   }
   footer.prepend(actions);

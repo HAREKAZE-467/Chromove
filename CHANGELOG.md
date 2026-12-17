@@ -1,5 +1,18 @@
 # 版本记录
 
+## v0.1.6 · 本机载具导入、曲面贴花与 4K 涂装导出
+
+**从 0.1.5 或更早版本升级，请下载 [Windows x64 完整便携包](https://github.com/HAREKAZE-467/Chromove/releases/download/v0.1.6/Chromove-0.1.6-Windows-x64.zip)**，与 SHA256SUMS.txt 核对后，退出旧版，完整解压到新目录，运行 Chromove.exe。保留原来的工程和旧版目录。此次更新包含新的桌面插件接口，0.1.5 的内置更新无法安装这些接口，本次不提供增量包。0.1.6 保留了对后续兼容版本的内置更新支持。
+
+- 在「新建工程 → 战争雷霆 · 本机游戏资源」检测或选择游戏目录，按中英文名称、型号搜索载具，核对并绑定本机模型与贴图。支持手动换图、按原名批量补图和可选的 UV2 转换。
+- 三维贴花可以选择曲面展开或视角投影。按 Ctrl+T 直接在模型上变换，按 E 在 2D 贴图或双视图擦除、恢复。贴图组支持拖动排序。
+- 增加路径文字、多层描边、虚线、关联组件和配色复用。可单独生成一个部件的 4K 预览。
+- 在「导出 → 游戏涂装 DDS」生成 ZIP，或将 4K DDS 和 BLK 直接写入 UserSkins。同名目录会另存。
+
+本次为 Windows x64 公测版，未做 Authenticode 签名。请用工程副本试用。载具可用性取决于本机资源，重叠 UV 会共享图案，复杂接缝与游戏内效果请自行核对。程序不附带游戏资源。
+
+感谢 [patodois 的 wt-unpack](https://github.com/patodois/wt-unpack) 和 [MinatoJT 的 WarThunder-Camo-Translator](https://github.com/MinatoJT/WarThunder-Camo-Translator)。两项插件复用了这些项目的 MIT 许可代码。
+
 ## v0.1.5 · 工作台助手、精细建模与增量更新
 
 **首次升级**　0.1.4 及更早版本请下载 Windows x64 完整便携包，解压到新目录后运行 Chromove.exe。0.1.5 开始可在「设置 → 检查更新」获取后续兼容版本。更新清单使用独立的 Ed25519 签名，Windows 可执行文件尚无 Authenticode 签名。

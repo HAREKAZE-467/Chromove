@@ -54,3 +54,19 @@ npm run package:win
 4. 升级写到默认工作台目录下的 `updates/<安装构建编号>/slots`，与工程分离。重启先校验签名和全部文件，再由 Rust 核对服务版本和构建编号。切换失败后保留旧版并锁定，修复原因后可解除锁定。回退只切换软件版本。
 5. 更新覆盖工作台、计算库、原生服务和 CLI。主进程、预加载桥、Electron、浏览器或更新协议变化时，需要另发兼容的完整宿主，不要把依赖新宿主的变更当成普通更新。保留此前安装的公钥，换密钥需安排一次完整过渡。
 6. 开发验证使用 `node --test workbench/console/tests/chromove-updates.test.mjs`。正式公测还要从已发布的旧宿主测试一次真实下载、重启和回退。
+
+## 可选的战争雷霆插件
+
+0.1.6 需要完整的 Windows 桌面端。仅更新工作台无法给 0.1.5 添加插件接口。以下命令在仓库根目录运行，需要 Git、Rust、Node.js 及已配置的 Windows 构建环境。两个 Rust 组件都使用随源码提供的锁文件，UV2 转换需要 [MinatoJT 的上游代码](https://github.com/MinatoJT/WarThunder-Camo-Translator) 中的 51f5e761fd23b7f44ea7a81d75cac533b93725ba。请使用全新临时目录。
+
+```powershell
+$pluginBuild = Join-Path $env:TEMP ("chromove-plugins-" + [guid]::NewGuid())
+git clone https://github.com/MinatoJT/WarThunder-Camo-Translator.git "$pluginBuild/upstream"
+node workbench/console/native-wt/prepare-camo.mjs "$pluginBuild/upstream" "$pluginBuild/camo"
+cargo build --locked --release --target-dir "$pluginBuild/build" --manifest-path workbench/console/native-wt/Cargo.toml
+cargo build --locked --release --target-dir "$pluginBuild/build" --manifest-path "$pluginBuild/camo/Cargo.toml" --bin chromove-camo
+$env:CHROMOVE_WINDOWS_WT_DIR = "$pluginBuild/build/release"
+npm run package:win
+```
+
+构建前请确认两个组件 chromove-wt.exe 和 chromove-camo.exe 均已生成。插件清单与两份 MIT 许可会随 Windows 包一起写入。游戏资源由用户从本机安装目录读取。

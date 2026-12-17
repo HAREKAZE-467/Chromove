@@ -36,6 +36,83 @@ function coordinates(length){
   return new Float64Array(kernel.memory.buffer,coordinatePointer,length);
 }
 
+// All results are copied before releasing the shared Wasm allocation.
+export function loftBuffer(sections,segments,count,position,twist){
+  requireKernel();
+  const offset=3+5*sections.length,n=((sections.length-1)*count+1)*segments*6;
+  if(!Number.isSafeInteger(n)||8*(offset+n)>0xffffffff)throw Error('放样几何超过单个 WASM 缓冲区');
+  const ptr=kernel.allocate_coordinates(offset+n);
+  try{
+    const input=new Float64Array(kernel.memory.buffer,ptr,offset);
+    input.set(position);
+    for(let i=0;i<sections.length;i++)input.set(sections[i],3+i*5);
+    const status=kernel.loft_v1(ptr,n+offset,sections.length,segments,count,twist);
+    if(status!==1)throw Error(['曲线放样参数无效',null,'请分开重叠的控制点','曲线急转，请增加控制点','选区包含退化面'][status]);
+    return new Float64Array(kernel.memory.buffer,ptr+8*offset,n).slice();
+  }finally{kernel.release_coordinates(ptr,offset+n);}
+}
+
+export function rasterJob(op,w,h,planes,byteLength,index=0,value=0,option=false,target){
+  requireKernel();
+  // A complete replacement of _n needs no copy of a base image.
+  const n=w*h,skip=(op===2||op===4)&&!planes[0]?4*n:0;
+  planes=planes.map(p=>p&&!ArrayBuffer.isView(p)?Uint8Array.from(p):p);
+  if(planes.some(p=>p&&p.BYTES_PER_ELEMENT!==1))throw Error('需要字节像素缓冲区');
+  const length=planes.reduce((total,p)=>total+(p?.byteLength??0),skip);
+  const size=Math.max(n*4,length,byteLength+(op===0||op===3?n*4:0));
+  if(!Number.isInteger(w)||!Number.isInteger(h)||w<1||h<1||w>4096||h>4096||size>12*n)
+    throw Error('像素缓冲区尺寸无效');
+  const ptr=kernel.allocate(size);
+  try{
+    const data=new Uint8Array(kernel.memory.buffer,ptr,size);
+    let start=skip;
+    for(const plane of planes){
+      if(!plane)continue;
+      data.set(new Uint8Array(plane.buffer,plane.byteOffset,plane.byteLength),start);
+      start+=plane.byteLength;
+    }
+    if(!kernel.raster_job_v1(ptr,size,w,h,op,index,value,option))return null;
+    if(!byteLength)return true;
+    const at=ptr+((op===0||op===3)?4*n:0);
+    const bytes=new Uint8Array(kernel.memory.buffer,at,byteLength);
+    if(!target)return bytes.slice();
+    target.set(bytes);
+    return target;
+  }finally{kernel.release(ptr,size);}
+}
+
+export function nearestPenSegment({anchors,closed},point,tolerance){
+  if(!point||!Number.isFinite(tolerance)||tolerance<=0)return null;
+  const data=coordinates(12);
+  let result=null;
+  const count=anchors.length-(closed?0:1);
+  for(let i=0;i<count;i++){
+    const a=anchors[i],b=anchors[(i+1)%anchors.length];
+    data.set(a.point);data.set(b.point,6);data.set(point,8);
+    for(let j=0;j<2;j++){
+      data[2+j]=a.point[j]+(a.outgoing?.[j]??0);
+      data[4+j]=b.point[j]+(b.incoming?.[j]??0);
+    }
+    data[10]=tolerance;
+    if(kernel.nearest_pen_cubic_v1(data.byteOffset)){
+      tolerance=data[10];result={index:i,t:data[11]};
+    }
+  }
+  return result;
+}
+
+// Four absolute controls in, five inner controls of the two new segments out.
+// Copy the result before another operation reuses the shared Wasm arena.
+export function splitPenCubic(a,b,c,d,t=.5){
+  const points=[a,b,c,d];
+  if(!Number.isFinite(t)||t<=0||t>=1||points.some(p=>p?.length!==2||!p.every(Number.isFinite)))
+    throw Error('曲线坐标或插入位置无效');
+  const data=coordinates(10);
+  for(let i=0;i<4;i++)data.set(points[i],i*2);
+  if(!kernel.split_pen_cubic_v1(data.byteOffset,t))throw Error('无法分割这段曲线');
+  return Array.from({length:5},(_,i)=>[data[2*i],data[2*i+1]]);
+}
+
 // The cached source is also used for color sampling. Never modify it in place.
 export function previewRGBAChannel(input,output,channel){
   const index=['r','g','b','a'].indexOf(channel);
@@ -308,6 +385,19 @@ export function snapCanvasAngle(point,anchor,clip=false){
   data.set(point);data.set(anchor,2);
   kernel.snap_canvas_angle(coordinatePointer,clip);
   return [data[0],data[1]];
+}
+
+export function surfacePenShape(kind,start,end,square=false){
+  if(!['rectangle','ellipse'].includes(kind)||[start,end].some(p=>p?.length!==2||!p.every(Number.isFinite)))return null;
+  const data=coordinates(24);
+  data.set(start);data.set(end,2);
+  if(!kernel.surface_pen_shape_v1(data.byteOffset,kind==='ellipse',square))return null;
+  const anchors=[];
+  for(let i=0;i<24;i+=6){
+    const point=[data[i],data[i+1]];
+    anchors.push(kind==='ellipse'?{point,incoming:[data[i+2],data[i+3]],outgoing:[data[i+4],data[i+5]]}:{point});
+  }
+  return {anchors,closed:true};
 }
 
 export function shapeDragBounds(start,end,centered,square){
@@ -1610,6 +1700,19 @@ export const documentGeometry={
   }
 };
 
+// Compute the same bounded, read-only action as the native agent-plan CLI.
+export function workbenchAction(name,args,bindings=[],asset=null){
+  return projectJSON('plan_workbench_action',[name,args,bindings,asset]);
+}
+
+export function stripeSilhouette(alpha){
+  return projectJSON('stripe_silhouette',Array.from(alpha));
+}
+
+export function stripeWidths(motif,closed,length,positions){
+  return projectJSON('stripe_widths',[motif,!!closed,length,positions]);
+}
+
 function withKernelBytes(bytes,invoke){
   const pointer=kernel.allocate(bytes.length);
   try{
@@ -1663,6 +1766,10 @@ function projectJSON(entry,request,contents,tail){
 export const uvMeshTopology=mesh=>projectJSON('uv_mesh_topology',mesh);
 export const uvSelectionLink=request=>projectJSON('uv_selection_link',request);
 export const layoutMarking=request=>projectJSON('layout_marking',request);
+export const themeLayout=(request,guide)=>projectJSON('theme_layout',request,guide);
+export const globalStyle=request=>projectJSON('global_style',request);
+export const componentPlan=request=>projectJSON('component_plan',request);
+export const pathLayout=request=>projectJSON('path_layout',request);
 export const planArrangement=request=>projectJSON('plan_arrangement',request);
 export const planMeshFaces=request=>projectJSON('plan_mesh_faces',request);
 export const knifeScreen=request=>projectJSON('knife_screen',request);
@@ -2381,6 +2488,7 @@ export function buildProfileGlb(parts){
 }
 
 const editSelection=request=>projectJSON('edit_selection',request);
+export const offsetUVOutline=(shape,pixels)=>editSelection({operation:'offset',shape,pixels});
 export const planLayerStack=request=>projectJSON('plan_layer_stack',request);
 export const planSceneOutline=request=>projectJSON('plan_scene_outline',request);
 export const planSmartMaterial=request=>projectJSON('plan_smart_material',request);

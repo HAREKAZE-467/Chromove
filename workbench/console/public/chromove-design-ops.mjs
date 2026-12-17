@@ -1,30 +1,23 @@
 // SPDX-License-Identifier: GPL-3.0-only
+import {pathLayout} from './uv-selection-geometry.mjs';
 // Sample a cubic path by cumulative distance rather than by control-point index.
 export function surfacePattern(path,image,count,scale,rotate=true){
   const a=path?.anchors;
   if(!a||a.length<2||!Number.isInteger(count)||count<2||count>48||!(scale>=.01&&scale<=1))
     throw Error('请选择有效路径，数量 2–48，尺寸 1–100%');
-  const points=[{p:a[0].point,d:0}];
-  for(let i=0;i<a.length-(path.closed?0:1);i++){
-    const l=a[i],r=a[(i+1)%a.length];
-    for(let step=1;step<=64;step++){
-      const t=step/64,v=1-t;
-      const p=l.point.map((x,k)=>x*v**3+3*(x+(l.outgoing?.[k]??0))*v*v*t+
-        3*(r.point[k]+(r.incoming?.[k]??0))*v*t*t+r.point[k]*t**3);
-      const last=points.at(-1),dx=p[0]-last.p[0],dy=p[1]-last.p[1],len=Math.hypot(dx,dy);
-      if(len>1e-10)points.push({p,d:last.d+len,angle:Math.atan2(dy,dx)*180/Math.PI});
-    }
-  }
-  if(points.length<2)throw Error('路径长度为零');
-  let j=1;
-  return Array.from({length:count},(_,i)=>{
-    const d=points.at(-1).d*i/(path.closed?count:count-1);
-    while(j<points.length-1&&points[j].d<d)j++;
-    const from=points[j-1],to=points[j];
-    const [x,y]=from.p.map((v,k)=>v+(to.p[k]-v)*(d-from.d)/(to.d-from.d));
-    if([x,y].some(n=>!Number.isFinite(n)||n<0||n>1))throw Error('路径超出 UV 范围，请调整后再试');
-    return {op:'add',kind:'decal',patch:{name:'图案 · '+(i+1),space:'uv',image,x,y,scale,rotation:rotate?to.angle:0}};
-  });
+  return pathLayout({kind:'array',path,count}).map(([x,y,angle],i)=>({
+    op:'add',kind:'decal',patch:{name:'图案 · '+(i+1),space:'uv',image,x,y,scale,rotation:rotate?angle:0}
+  }));
+}
+
+// Reflow the existing editable text layer. Its font, tracking, content and
+// immutable text bitmap remain owned by the normal typography editor.
+export function textPathOperation(documentId,layer,asset,path,{start=0,end=100,offset=0,mirror=false}={}){
+  if(!layer?.text||layer.locked||!asset)throw Error('请选择可编辑的文字层');
+  if(layer.warp?.pins?.length)throw Error('请先解锁文字的变形控制点');
+  const patch=pathLayout({kind:'text',path,size:[asset.width,asset.height],
+    range:[start/100,end/100],offset,mirror});
+  return {op:'image',action:'updateLayer',documentId,layerId:layer.id,patch};
 }
 export function finishOps(layer,finish,amount,slot){
   if(!layer||layer.kind==='group'||!Number.isFinite(amount)||amount<0||amount>1)throw Error('请选择图层并输入 0–1 的强度');

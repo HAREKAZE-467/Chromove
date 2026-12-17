@@ -1,4 +1,5 @@
 // SPDX-License-Identifier: GPL-3.0-only
+import {rasterJob} from './uv-selection-geometry.mjs';
 // All pixel buffers are straight RGBA. A region owns whole source pixels,
 // including their alpha, so rebuilding never double blends a soft edge.
 export function raster(width,height,data){
@@ -27,24 +28,11 @@ export function region(a,{selection,protect,area}={}){
   return out;
 }
 export function colorMask(a,seed,tolerance,connected=false){
-  const n=size(a),d=a.data,m=new Uint8Array(n),w=a.width;
+  const n=size(a);
   if(!Number.isInteger(seed)||seed<0||seed>=n)throw Error('请在图内取色');
-  const k=seed*4;
-  for(let i=0;i<n;i++){
-    const p=i*4;
-    m[i]=d[k+3]?+(d[p+3]>0&&Math.max(Math.abs(d[p]-d[k]),Math.abs(d[p+1]-d[k+1]),Math.abs(d[p+2]-d[k+2]))<=tolerance):+(d[p+3]===0);
-  }
-  if(!connected)return m;
-  const out=new Uint8Array(n),q=new Uint32Array(n);let head=0,end=0;
-  function visit(i){if(m[i]&&!out[i]){out[i]=1;q[end++]=i;}}
-  visit(seed);
-  while(head<end){
-    const i=q[head++];
-    if(i%w)visit(i-1);
-    if(i%w<w-1)visit(i+1);
-    visit(i-w);visit(i+w);
-  }
-  return out;
+  const mask=rasterJob(0,a.width,a.height,[a.data],n,seed,tolerance,connected);
+  if(!mask)throw Error('选色参数无效');
+  return mask;
 }
 export function combine(a,b,m){
   same(a,b);
@@ -66,21 +54,11 @@ export function repaint(a,m,rgb,amount){
 // Propagate only from known neighbours. Do not sample project textures,
 // other candidates or the hidden pixels inside the region being repaired.
 export function repair(a,holes){
-  const {width:w,height:h}=a,n=w*h,out=copy(a),p=pixels(out);
-  const queue=new Uint32Array(n),pending=holes.slice();
-  let front=0,end=0;
-  function seed(i,j){
-    if(pending[j]===1){pending[j]=2;queue[end++]=j;p[j]=p[i];}
-  }
-  function spread(i){
-    if(i%w)seed(i,i-1);
-    if(i%w<w-1)seed(i,i+1);
-    seed(i,i-w);seed(i,i+w);
-  }
-  for(let i=0;i<n;i++)if(!pending[i]&&a.data[i*4+3])spread(i);
-  if(!end&&holes.includes(1))throw Error('没有相邻的可见像素用于推断，请缩小范围');
-  while(front<end)spread(queue[front++]);
-  return out;
+  const {width:w,height:h}=a;
+  if(holes.length!==w*h)throw Error('蒙版尺寸不一致');
+  const bytes=rasterJob(1,w,h,[a.data,holes],w*h*4);
+  if(!bytes)throw Error('没有相邻的可见像素用于推断，请缩小范围');
+  return raster(w,h,new Uint8ClampedArray(bytes.buffer));
 }
 export function extend(a,border){
   const {width:w,height:h}=a,out=raster(w+2*border,h+2*border);

@@ -1,3 +1,9 @@
+mod compute_worker;
+mod wt_local;
+mod design_pixels;
+mod design_job;
+#[path = "cli/agent_plan.rs"]
+mod agent_plan;
 mod icc_profiles;
 mod local_workbench;
 mod mesh_delete;
@@ -68,6 +74,17 @@ fn main() -> ExitCode {
                 Err(error) => Err(error.into()),
             }
         }
+        [command, root] if command == "wt-search" => wt_local::search::run(Path::new(root),io::stdin().lock(),io::stdout().lock()),
+        [command, root] if command == "wt-local-packages" => wt_local::packages(Path::new(root),io::stdout().lock()),
+        [command] if command == "wt-local" => wt_local::run(None,io::stdout().lock()),
+        [command, root] if command == "wt-local" => wt_local::run(Some(Path::new(root)),io::stdout().lock()),
+        [command] if command == "design-job-v1" =>
+            design_job::run(io::stdin().lock(), io::BufWriter::new(io::stdout().lock())),
+        [command] if command == "compute-worker" =>
+            compute_worker::run(io::stdin().lock(), io::BufWriter::new(io::stdout().lock())),
+        [command] if command == "design-group" => arachne_paint::design_index::group::run(io::stdin().lock(),io::BufWriter::new(io::stdout().lock())),
+        [command] if command == "design-check" => arachne_paint::design_index::admission::run(io::stdin().lock(),io::BufWriter::new(io::stdout().lock())),
+        [command] if command == "design-index" => arachne_paint::design_index::contract::run(io::stdin().lock(),io::BufWriter::new(io::stdout().lock())),
         [command] if command == "mesh-intersect" => mesh_intersect::run(io::stdin().lock(), io::BufWriter::new(io::stdout().lock())),
         [command] if command == "mesh-delete" => mesh_delete::run(io::stdin().lock(), io::BufWriter::new(io::stdout().lock())),
         [command] if command == "mesh-assembly" => arachne_paint::object_edit::run(io::stdin().lock(), io::BufWriter::new(io::stdout().lock())),

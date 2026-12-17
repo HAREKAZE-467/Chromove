@@ -1,10 +1,9 @@
 import Module from 'manifold-3d';
-import {spawnSync} from 'node:child_process';
+import {compute} from './native-compute.mjs';
 import {Box3,Vector2,Vector3} from 'three';
 import {ExtendedTriangle} from 'three-mesh-bvh';
 import {polygonNormal,triangles} from './mesh-glb.mjs';
 import {chartFaces} from './mesh-operators.mjs';
-import {paintToolsExecutable} from './paint-tools.mjs';
 
 let kernel;
 export function combinePrimitives(parts){
@@ -31,8 +30,7 @@ export function combinePrimitives(parts){
 function checkIntersectionsNative(tris){
   const count=tris.length;
   if(count<2)return true;
-  let exe;
-  try{exe=paintToolsExecutable();}catch{return false;}
+
   const idsBytes=count*12,vertsBytes=count*72;
   const buf=Buffer.allocUnsafe(4+idsBytes+vertsBytes);
   buf.writeUInt32LE(count,0);
@@ -49,9 +47,8 @@ function checkIntersectionsNative(tris){
     buf.writeDoubleLE(c.x,voff+48);buf.writeDoubleLE(c.y,voff+56);buf.writeDoubleLE(c.z,voff+64);
     voff+=72;
   }
-  const run=spawnSync(exe,['mesh-intersect'],{input:buf,windowsHide:true,maxBuffer:1024*1024});
-  if(run.error||run.status!==0)return false;
-  const reply=run.stdout.toString('utf8').trim();
+  let reply;
+  try{reply=compute('mesh-intersect',buf);}catch{return false;}
   if(reply==='intersect')throw Error('实体包含自交或互相接触的独立表面');
   return reply==='ok';
 }

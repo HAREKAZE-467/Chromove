@@ -12,6 +12,7 @@ import {windowsSigning} from './windows-signing.mjs';
 import {windowsMenuIcons} from './windows-menu-icons.mjs';
 import {APP_VERSION,PACKAGE_VERSION} from '../public/app-version.mjs';
 import {generateUpdate,signingKey} from './update-release.mjs';
+import {stagePlugins} from './stage-wt-plugins.mjs';
 import {stageWorkbench} from './stage-workbench.mjs';
 import {Data,NtExecutable,NtExecutableResource,Resource} from 'resedit';
 
@@ -122,11 +123,13 @@ try{
   await copy(path.join(native,'Windows.md'),path.join(bundle,'使用说明.md'));
   const sourceCommit=run('git',['rev-parse','HEAD'],{stdio:'pipe',encoding:'utf8'}).trim();
   const sourceDirty=Boolean(run('git',['status','--porcelain'],{stdio:'pipe',encoding:'utf8'}).trim());
-  const info={version:APP_VERSION,packageVersion:PACKAGE_VERSION,buildId:randomUUID(),sourceCommit,sourceDirty,platform:'windows-x64',
+  const signer=windowsSigning();
+  const extensions=await stagePlugins({app,folder:consoleOut,licenses:path.join(resources,'licenses'),
+    source:process.env.CHROMOVE_WINDOWS_WT_DIR,key:signing?.key,signer});
+  const info={...extensions,version:APP_VERSION,packageVersion:PACKAGE_VERSION,buildId:randomUUID(),sourceCommit,sourceDirty,platform:'windows-x64',
     electron,inputs,updateKey:signing?.updateKey,created:new Date().toISOString()};
   await write(path.join(resources,'build-info.json'),info);
 
-  const signer=windowsSigning();
   if(signer)for(const file of ['Chromove.exe','bin/arachne.exe','resources/workspace/workbench/console/arachne-paint-tools.exe',
     'resources/workspace/workbench/console/arachne_paint.dll'])signer.sign(path.join(bundle,file));
   if(signing){

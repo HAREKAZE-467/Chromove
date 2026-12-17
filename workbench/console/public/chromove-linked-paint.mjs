@@ -42,12 +42,12 @@ export function createUVLookup(root,target){
       if(candidates.some(hit=>hit.xyz.distanceToSquared(point)<1e-12))continue;
       // Local area ratio gives a radius in model units for a circular UV dab.
       const linear=new Matrix3().setFromMatrix4(t.mesh.matrixWorld);
-      const face=ab.applyMatrix3(linear).cross(ac.applyMatrix3(linear));
+      const face=new Vector3().crossVectors(ab.applyMatrix3(linear),ac.applyMatrix3(linear));
       const scale=Math.sqrt(face.length()/Math.abs(t.det));
       if(!Number.isFinite(scale)||scale<=0)continue;
       const normal=face.normalize();
       if(linear.determinant()<0)normal.negate();
-      const hit=project(point,normal,scale,t.mesh.id);candidates.push({...hit,xyz:point});
+      const hit=project(point,normal,scale,t.mesh.id,t,ab,ac);candidates.push({...hit,xyz:point});
       if(candidates.length>=12)break;
     }
     return candidates;

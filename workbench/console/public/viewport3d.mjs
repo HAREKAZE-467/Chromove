@@ -1045,20 +1045,25 @@ export function createViewport({host,axisRoot,onAxisAlign,onStatus=()=>{},onMate
   }
   let uvLookup=null;
   const slotLookups=new Map();
-  function projectorOutline(projector,axes,aspect,mask){
+  function projectorOutline(projector,axes,aspect,mask,slot=doc.source.material){
     if(!model||!manifest||host.dataset.state!=='ready')return null;
-    return projectionOutline(model,doc.source.material,mesh=>pickVisible(mesh,model),projector,axes,aspect,mask);
+    return projectionOutline(model,slot,mesh=>pickVisible(mesh,model),projector,axes,aspect,mask);
   }
-  function projectorUV(projector){
+  function projectorUV(projector,contact=false,slot=doc.source.material){
     if(!model||!manifest||host.dataset.state!=='ready')return null;
     const center=toView(projector.center),n=toView(projector.normal).normalize();
     const ray=new THREE.Raycaster(center.clone().addScaledVector(n,projector.depth),n.clone().negate(),0,2*projector.depth);
     const hits=ray.intersectObject(model,true).sort((a,b)=>Math.abs(a.distance-projector.depth)-Math.abs(b.distance-projector.depth));
-    for(const {object,face} of hits){
+    for(const {object,face,point,uv:location} of hits){
       if(!face||!pickVisible(object,model))continue;
       const material=Array.isArray(object.material)?object.material[face.materialIndex]:object.material;
-      if((material.userData.sourceMaterial||material.name)!==doc.source.material)continue;
-      if(face.normal.clone().applyNormalMatrix(new THREE.Matrix3().getNormalMatrix(object.matrixWorld)).dot(n)<=.1)continue;
+      if((material.userData.sourceMaterial||material.name)!==slot)continue;
+      const normal=face.normal.clone().applyNormalMatrix(new THREE.Matrix3().getNormalMatrix(object.matrixWorld));
+      if(normal.dot(n)<=(contact ? .15 : .1))continue;
+      if(contact){
+        if(!location||![location.x,location.y].every(v=>v>=0&&v<=1))continue;
+        return {point:fromView(point),normal:fromView(normal),u:location.x,v:location.y};
+      }
       const {uv,position}=object.geometry.attributes;
       if(!uv)continue;
       const indices=[face.a,face.b,face.c];
@@ -1079,18 +1084,22 @@ export function createViewport({host,axisRoot,onAxisAlign,onStatus=()=>{},onMate
     }
     return slotLookups.get(slot);
   }
-  function traceUV(u,v,geometryOnly=false,slot){
+  function traceUV(u,v,geometryOnly=false,slot,withTangents=false){
     if(!model||!manifest||host.dataset.state!=='ready')return [];
     const bounds=renderer.domElement.getBoundingClientRect();
     const lookup=lookupFor(slot||doc.source.material);
-    return lookup(u,v,mesh=>pickVisible(mesh,model),(xyz,n,scale,objectId)=>{
+    return lookup(u,v,mesh=>pickVisible(mesh,model),(xyz,n,scale,objectId,t,ab,ac)=>{
       const point=fromView(xyz),normal=fromView(n);
       if(geometryOnly)return {point,normal,scale,objectId};
       const pixel=screenPoint(point);
       const surface=pixel&&pickTargetUV(bounds.left+pixel[0]*bounds.width/host.clientWidth,
         bounds.top+pixel[1]*bounds.height/host.clientHeight,!!slot);
       const visible=surface&&(!slot||(surface.sourceMaterial||doc.source.material)===slot)&&Math.hypot(...surface.point.map((x,i)=>x-point[i]))<Math.max(.0001,radius*.0001);
-      return {point,normal,u,v,pixel:visible?pixel:null};
+      const tangents=withTangents?[
+        fromView(ab.clone().multiplyScalar(t.s/t.det).addScaledVector(ac,-t.y/t.det)),
+        fromView(ac.clone().multiplyScalar(t.x/t.det).addScaledVector(ab,-t.r/t.det))
+      ]:undefined;
+      return {point,normal,u,v,pixel:visible?pixel:null,tangents};
     });
   }
   const uvRay=new THREE.Raycaster(),uvPointer=new THREE.Vector2();
@@ -1120,7 +1129,12 @@ export function createViewport({host,axisRoot,onAxisAlign,onStatus=()=>{},onMate
     uvRay.setFromCamera(uvPointer,camera);
     const root=includeSource?(previewModel||model):model;
     const hit=includeSource==='brush'?brushHit(root,uvRay,pickVisible):
-      uvRay.intersectObject(root,true).find(hit=>pickVisible(hit.object,root));
+      uvRay.intersectObject(root,true).find(hit=>{
+        if(!pickVisible(hit.object,root))return false;
+        if(typeof includeSource!=='string')return true;
+        const material=Array.isArray(hit.object.material)?hit.object.material[hit.face?.materialIndex]:hit.object.material;
+        return (material?.userData.sourceMaterial||material?.name)===includeSource;
+      });
     if(!hit?.uv||!hit.face)return null;
     const material=Array.isArray(hit.object.material)?hit.object.material[hit.face.materialIndex]:hit.object.material;
     const name=material.userData.sourceMaterial||material.name;
@@ -1154,14 +1168,14 @@ export function createViewport({host,axisRoot,onAxisAlign,onStatus=()=>{},onMate
     const normal=new THREE.Vector3().setFromMatrixColumn(camera.matrixWorld,2);
     return {right:fromView(right),up:fromView(up),normal:fromView(normal),radius};
   }
-  function projectorPoint(clientX,clientY,projector){
+  function projectorPoint(clientX,clientY,projector,viewPlane=false){
     if(!camera||!model)return null;
     const rect=renderer.domElement.getBoundingClientRect();
     if(!rect.width||!rect.height)return null;
     uvPointer.set(2*(clientX-rect.left)/rect.width-1,1-2*(clientY-rect.top)/rect.height);
     camera.updateMatrixWorld();
     uvRay.setFromCamera(uvPointer,camera);
-    const normal=toView(projector.normal).normalize();
+    const normal=viewPlane?camera.getWorldDirection(new THREE.Vector3()):toView(projector.normal).normalize();
     if(Math.abs(uvRay.ray.direction.dot(normal))<.035)return null;
     const plane=new THREE.Plane().setFromNormalAndCoplanarPoint(normal,toView(projector.center));
     const point=uvRay.ray.intersectPlane(plane,new THREE.Vector3());

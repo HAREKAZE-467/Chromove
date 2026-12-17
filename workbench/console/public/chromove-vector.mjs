@@ -1,4 +1,5 @@
 // SPDX-License-Identifier: GPL-3.0-only
+import {splitPenCubic} from './uv-selection-geometry.mjs';
 const grid=4096;
 const add=(p,q)=>p.map((x,i)=>x+q[i]);
 const sub=(p,q)=>p.map((x,i)=>x-q[i]);
@@ -11,7 +12,7 @@ const mapPath=(path,point,vector)=>({closed:path.closed,anchors:path.anchors.map
 }))});
 
 // Split a cubic without changing its outline or its neighbouring joins.
-export function editAnchor(path,index,action){
+export function editAnchor(path,index,action,t=.5){
   const anchors=structuredClone(path.anchors),n=anchors.length;
   if(index==null||!anchors[index]||n<2)throw Error('请先单击一个节点');
   const node=anchors[index];
@@ -20,9 +21,8 @@ export function editAnchor(path,index,action){
     if(!path.closed&&index===n-1)index--;
     const a=anchors[index],b=anchors[(index+1)%n];
     const p=add(a.point,a.outgoing||zero),q=add(b.point,b.incoming||zero);
-    const l=mid(a.point,p),c=mid(p,q),r=mid(q,b.point);
-    const u=mid(l,c),v=mid(c,r),point=mid(u,v);
-    if(point.some(x=>x<0||x>1))throw Error('曲线中点位于画布之外');
+    const [l,u,point,v,r]=splitPenCubic(a.point,p,q,b.point,t);
+    if(point.some(x=>x<0||x>1))throw Error('插入点位于画布之外');
     a.outgoing=sub(l,a.point);b.incoming=sub(r,b.point);
     anchors.splice(++index,0,{point,incoming:sub(u,point),outgoing:sub(v,point)});
   }else if(action==='smooth'){
@@ -81,7 +81,10 @@ export function pathPatch(path,style,layer,canvasCenter=[.5,.5]){
     min[i]=at-radius;max[i]=at+radius;
   }
   const center=mid(min,max),[x,y]=world(center);
-  const padding=style.stroke?Math.max(style.strokeWidth,style.endWidth??0):0;
+  const bands=style.outlineWidth?style.bands??[]:[];
+  const border=bands.reduce((sum,[width])=>sum+width,style.outlineWidth??0);
+  const reach=style.lineJoin==='miter'?4:style.lineCap==='square'?Math.SQRT2:1;
+  const padding=style.stroke?(Math.max(style.strokeWidth,style.endWidth??0)+2*border)*reach:0;
   const extent=sub(max,min).map(n=>n+padding+2);
   const ratio=Math.max(1,Math.max(...extent)/grid);
   const size=extent.map(n=>Math.min(grid,Math.ceil(n/ratio)));
@@ -92,7 +95,14 @@ export function pathPatch(path,style,layer,canvasCenter=[.5,.5]){
   return {x,y,scale,shape:{kind:'path',geometry,width:size[0],height:size[1],cornerRadius:0,
     ...(mirror&&{mirror}),
     ...(style.stroke&&style.endWidth!=null&&{endWidth:Math.round(style.endWidth/ratio)}),
+    ...(style.stroke&&style.dash&&{dash:style.dash.map((v,i)=>i===2?Math.round(v/ratio):Math.max(1,Math.round(v/ratio)))}),
+    ...(style.stroke&&style.outlineWidth&&{outlineWidth:Math.max(1,Math.round(style.outlineWidth/ratio)),outlineColor:style.outlineColor}),
+    ...(style.stroke&&bands.length&&{bands:bands.map(([width,color])=>[Math.max(1,Math.round(width/ratio)),color])}),
+    ...(style.stroke&&style.motif&&{motif:[style.motif[0],Math.max(4,Math.round(style.motif[1]/ratio)),
+      Math.round(style.motif[2]/ratio),style.motif[3]]}),
+    ...(style.stroke&&style.lineCap&&{lineCap:style.lineCap}),
+    ...(style.stroke&&style.lineJoin&&{lineJoin:style.lineJoin}),
     ...(style.stroke&&style.strokeEnd&&{strokeEnd:style.strokeEnd}),
-    ...(fill&&style.fillEnd&&{fillEnd:style.fillEnd,fillAngle:style.fillAngle??0}),
+    ...(fill&&style.fillEnd&&{fillEnd:style.fillEnd,fillAngle:style.fillAngle??0,...(style.radialFill&&{radialFill:true})}),
     fill,stroke:style.stroke,strokeWidth:Math.max(1,Math.round(style.strokeWidth/ratio))}};
 }

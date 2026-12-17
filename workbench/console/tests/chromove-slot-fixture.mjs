@@ -1,11 +1,16 @@
 // SPDX-License-Identifier: GPL-3.0-only
-export function panels(separate=false){
+export function panels(separate=false,seam=false){
   const arrays=[new Float32Array([-.47,-.5,0,.47,-.5,0,.47,.5,0,-.47,.5,0]),
     new Float32Array([0,0,1,0,0,1,0,0,1,0,0,1]),new Float32Array([0,1,1,1,1,0,0,0]),new Uint16Array([0,1,2,0,2,3])];
   const left=arrays[0],right=left.slice();
   for(let i=0;i<left.length;i+=3){left[i]-=.5;right[i]+=.5;}
   const middle=left.slice();for(let i=0;i<middle.length;i+=3)middle[i]+= .5;
   for(let i=0;i<left.length;i+=3){left[i]-=.5;right[i]+=.5;}
+  if(seam)for(let i=0;i<left.length;i+=3){
+    left[i]=i===0||i===9?-1:0;
+    right[i]=left[i]+1;
+    middle[i]=left[i]+2;
+  }
   arrays.push(right,middle);
   const bytes=Buffer.concat(arrays.map(a=>Buffer.from(a.buffer)));let offset=0;
   const gltf={asset:{version:'2.0'},scene:0,scenes:[{nodes:[0]}],

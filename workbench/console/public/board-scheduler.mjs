@@ -2,10 +2,15 @@
 // Limit board work separately so the active viewport can still make progress.
 import {materialScheduler,requestMaterial,requestSavedPreview} from './material-preview-requests.mjs';
 
-export function initialMaps(slots,current,edited,saved){
+export function initialMaps(slots,current,edited,saved,bindings){
   const names=Object.keys(slots);
-  const restored=Array.isArray(saved)?names.filter(n=>saved.includes(n)):[];
+  const prior=new Set(Array.isArray(saved)?saved:[]);
+  const restored=names.filter(n=>prior.has(n));
   if(restored.length)return restored;
+  if(bindings?.length){
+    const maps=new Set([...bindings.map(([n])=>n),current,...edited]);
+    return names.filter(n=>maps.has(n));
+  }
   const active=new Set([current,...edited].filter(n=>Object.hasOwn(slots,n)));
   const ranked=names.filter(n=>slots[n].textured)
     .sort((a,b)=>(slots[b].triangleCount??0)-(slots[a].triangleCount??0));

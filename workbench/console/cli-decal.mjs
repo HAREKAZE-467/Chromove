@@ -3,6 +3,7 @@
 import {isDeepStrictEqual as equal} from 'node:util';
 import {layerLockOwner,layerIsVisible,materialMaskFields} from './public/paint-layer-tree.mjs';
 import {projectionIsCurrent} from './public/paint-surface-state.mjs';
+import {designIndex,planTransforms} from './design-objects.mjs';
 import {editPaint} from './paint.mjs';
 import {read,travel} from './store.mjs';
 
@@ -19,23 +20,43 @@ function scope(doc,slot){
   const sets=doc.paint.textureSets??{};
   if(typeof slot!=='string'||!Object.hasOwn(sets,slot)||!Array.isArray(sets[slot].layers))
     reject('wrong_slot','目标贴图组不存在',404);
-  return {...doc,source:{...doc.source,material:slot},paint:{...doc.paint,layers:sets[slot].layers,textureSets:{...sets,[doc.source.material]:{layers:doc.paint.layers}}}};
+  const {[slot]:selected,...remaining}=sets;
+  return {...doc,source:{...doc.source,material:slot},paint:{...doc.paint,layers:selected.layers,
+    textureSets:{...remaining,[doc.source.material]:{layers:doc.paint.layers}}}};
 }
 function otherStacks(doc,slot){
   return [[doc.source.material,doc.paint.layers],...Object.entries(doc.paint.textureSets??{}).map(([name,set])=>[name,set.layers])]
     .filter(([name])=>name!==slot);
 }
 const find=(doc,id)=>doc.paint.layers.find(l=>l.id===id);
+// A scoped view is an immutable snapshot for the duration of one request.
+const projectionGroups=new WeakMap();
+function linkedReceivers(doc,id){
+  if(!id.startsWith('surface-'))return [];
+  return otherStacks(doc,doc.source.material).filter(([,stack])=>stack.some(item=>item.id===id));
+}
 function blocked(doc,l){
   const layers=doc.paint.layers;
-  if(l.id.startsWith('surface-')&&otherStacks(doc,doc.source.material).some(([,stack])=>stack.some(x=>x.id===l.id)))return 'linked_surface';
+  const receivers=linkedReceivers(doc,l.id);
+  if(receivers.length){
+    if(!projectionGroups.has(doc))projectionGroups.set(doc,designIndex(doc).projections);
+    const group=projectionGroups.get(doc).find(keys=>keys.some(k=>k.scope==='main'&&k.id===l.id));
+    if(!group||group.length!==receivers.length+1)return 'linked_surface';
+    for(const [name,stack] of receivers){
+      if(!group.some(k=>k.scope==='texture'&&k.name===name))return 'linked_surface';
+      const item=stack.find(v=>v.id===l.id);
+      if(layerLockOwner(stack,item))return 'locked';
+      if(!layerIsVisible(stack,item))return 'hidden';
+      if(!projectionIsCurrent(doc,item))return 'stale_projection';
+    }
+  }
   if(layerLockOwner(layers,l))return 'locked';
   if(!layerIsVisible(layers,l))return 'hidden';
   if(l.projector&&!projectionIsCurrent(doc,l))return 'stale_projection';
   return null;
 }
 function position(l){
-  return l.projector?{space:'projector',center:l.projector.center,size:l.projector.size,image:l.image}:
+  return l.projector?{space:'projector',center:l.projector.center,size:l.projector.size,depth:l.projector.depth,image:l.image}:
     {space:'uv',x:l.x,y:l.y,scale:l.scale,image:l.image};
 }
 function operation(doc,m){
@@ -48,19 +69,20 @@ function operation(doc,m){
   if(space!==position(l).space||!Number.isFinite(k)||k<=0||!Array.isArray(d)||
      d.length!==3||!d.every(Number.isFinite)||(space==='uv'&&d[2]!==0))
     reject('usage','请检查坐标系、偏移量和缩放倍数');
-  const p=l.projector;
-  const patch=p?{projector:{...p,center:p.center.map((n,i)=>n+d[i]),size:p.size*k}}:
-    {x:l.x+d[0],y:l.y+d[1],scale:l.scale*k};
+  const patch={};
   if(image!=null){
     if(typeof image!=='string'||!Object.hasOwn(doc.paint.assets,image))reject('not_found','图片不属于本工程',404);
     patch.image=image;
   }
-  const a=position(l),b=position({...l,...patch});
-  if(equal(a,b)||!(p?[...b.center,b.size]:[b.x,b.y,b.scale]).every(Number.isFinite))
+
+  if(k===1&&d.every(n=>!n)&&(!patch.image||patch.image===l.image))
     reject('usage','没有有效的变换');
-  return {op:'update',id:l.id,patch};
+  return {id:l.id,patch,movement:{scaleBy:k,delta:d}};
 }
 
+function targets(doc,ids){
+  return ids.map(id=>({id,slots:[doc.source.material,...linkedReceivers(doc,id).map(([name])=>name)]}));
+}
 function describe(original,saved,ids,slot){
   const before=scope(original,slot),after=scope(saved,slot);
   const changes=[];
@@ -72,8 +94,15 @@ function describe(original,saved,ids,slot){
     }
   }
   const untouched=doc=>doc.paint.layers.filter(l=>!ids.includes(l.id));
-  return {changes,verification:{
-    maskUnchanged:ids.every(id=>materialMaskFields.every(key=>equal(find(before,id)[key],find(after,id)[key]))),
+  const recipients=targets(before,ids);
+  const unrelated=doc=>otherStacks(doc,slot).map(([name,layers])=>[name,
+    layers.filter(l=>!recipients.some(r=>r.id===l.id&&r.slots.includes(name)))]);
+  return {changes,recipients,verification:{
+    nonRecipientsUnchanged:equal(unrelated(original),unrelated(saved)),
+    maskUnchanged:recipients.every(({id,slots})=>slots.every(name=>{
+      const a=find(scope(original,name),id),b=find(scope(saved,name),id);
+      return a&&b&&materialMaskFields.every(key=>equal(a[key],b[key]));
+    })),
     otherLayersUnchanged:equal(untouched(before),untouched(after)),
     otherSlotsUnchanged:equal(otherStacks(original,slot),otherStacks(saved,slot))
   }};
@@ -160,10 +189,11 @@ export function createDecalCommands(announce,notify){
       saved=travel(project,revision,'undo',1);
     }else{
       if(!Array.isArray(q.moves)||q.moves.length<1||q.moves.length>128)reject('usage','请指定 1 至 128 张贴花');
-      const ops=q.moves.map(move=>operation(doc,move));
-      ids=ops.map(op=>op.id);
+      const moves=q.moves.map(move=>operation(doc,move));
+      ids=moves.map(op=>op.id);
       if(new Set(ids).size!==ids.length)reject('usage','同一批次不可重复指定图层');
-      if(q.dryRun)return {project,revision,slot,action:'plan',requestId:q.requestId,operations:ops};
+      const ops=planTransforms(doc,q.revision,moves);
+      if(q.dryRun)return {project,revision,slot,action:'plan',requestId:q.requestId,operations:ops,recipients:targets(doc,ids)};
       const operations=slot===original.source.material?ops:ops.map(edit=>({op:'textureSet',name:slot,edit}));
       saved=editPaint(original,{revision,operations});
     }

@@ -139,7 +139,7 @@ export function runProcess(j,exe,args,{onLine}={}){
     });
   });
 }
-export function mime(name){return ({'.icc':'application/vnd.iccprofile','.png':'image/png','.jpg':'image/jpeg','.jpeg':'image/jpeg','.webp':'image/webp','.svg':'image/svg+xml','.woff2':'font/woff2','.woff':'font/woff','.ttf':'font/ttf','.otf':'font/otf','.ttc':'font/collection','.json':'application/json','.html':'text/html','.css':'text/css','.mjs':'text/javascript','.js':'text/javascript','.wasm':'application/wasm','.log':'text/plain','.glb':'model/gltf-binary'})[path.extname(name).toLowerCase()]||'application/octet-stream';}
+export function mime(name){return ({'.icc':'application/vnd.iccprofile','.png':'image/png','.jpg':'image/jpeg','.jpeg':'image/jpeg','.webp':'image/webp','.svg':'image/svg+xml','.woff2':'font/woff2','.woff':'font/woff','.ttf':'font/ttf','.otf':'font/otf','.ttc':'font/collection','.json':'application/json','.html':'text/html','.css':'text/css','.mjs':'text/javascript','.js':'text/javascript','.wasm':'application/wasm','.log':'text/plain; charset=utf-8','.glb':'model/gltf-binary'})[path.extname(name).toLowerCase()]||'application/octet-stream';}
 const planSubmission=request=>processRenderOptions({operation:'jobSubmission',catalog:renderOptionsCatalog,request});
 function submissionRecord(job){
   if(!job)return null;
@@ -182,6 +182,17 @@ function submitJob(pid,type,revision,requestId,task,previous,renderOptions){
   const prior=requestId?jobsForRequest(pid,requestId,'exact'):null;
   const {reuse,fields}=planSubmission({kind:'single',type,revision,retryOf,previous:submissionRecord(previous),
     prior:submissionRecord(prior),options:renderOptions});
+  if(type==='paint-preview'){
+    const scope=previous?previous.previewMaterials:renderOptions?.previewMaterials;
+    if(scope!==undefined){
+      if(!Array.isArray(scope)||!scope.length||scope.some(name=>typeof name!=='string'||!name))
+        throw Object.assign(Error('请选择要预览的贴图组'),{status:400});
+      const names=[...new Set(scope)].sort();
+      if(!reuse)fields.previewMaterials=names;
+      if(reuse&&JSON.stringify(prior.previewMaterials)!==JSON.stringify(names))
+        throw Object.assign(Error('请求编号已用于其他贴图组'),{status:409});
+    }else if(reuse&&prior.previewMaterials)throw Object.assign(Error('请求编号已用于其他贴图组'),{status:409});
+  }
   if(reuse)return prior;
   let doc;
   if(!previous){
@@ -191,6 +202,8 @@ function submitJob(pid,type,revision,requestId,task,previous,renderOptions){
     doc=readSnapshot(pid,retryOf,revision);
   }
   if(doc&&(doc.workflowType===PAINT)!==type.startsWith('paint-'))throw workflowError();
+  if(doc&&fields.previewMaterials?.some(name=>name!==doc.source.material&&!Object.hasOwn(doc.paint.textureSets??{},name)))
+    throw Object.assign(Error('预览贴图组不在当前工程中'),{status:400});
   if(fields.paintPreviewId!==undefined){
     const current=read(pid);
     if(current.revision!==revision)throw Object.assign(Error('工程修订已变化，请重新确认当前预览'),{status:409,currentRevision:current.revision});

@@ -177,7 +177,7 @@ export function createMaterialMapDialog({read,origin,save,upload}){
       updateOptions(uploaded);
     }catch(failure){
       error.textContent=failure.message;
-      if(failure.status===409&&read()?.id===start.id){start=origin();assets=read().paint.assets;updateOptions();}
+      if((failure.partial||failure.status===409)&&read()?.id===start.id){start=origin();assets=read().paint.assets;updateOptions();}
     }
     finally{pending=false;importButton.textContent='导入贴图…';sync();}
   }

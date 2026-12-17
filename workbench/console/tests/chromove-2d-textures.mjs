@@ -79,6 +79,30 @@ try{
     return fs.readFile(await (await link).path());
   }
   await selectTask('maps');
+  await pick('Shell').uncheck();await pick('Latch').check();
+  const request=page.waitForResponse(r=>r.url().endsWith('/paint/preview')&&r.request().method()==='POST');
+  await page.locator('#delivery-preview-button').click();
+  const job=await (await request).json();
+  assert.deepEqual(job.previewMaterials,['Latch']);
+  await until(async()=>{
+    const current=await api(route+'/jobs/'+job.id);
+    if(current.status==='failed')throw Error(current.error);
+    if(current.status!=='completed')return false;
+    assert.equal(current.paintReport,undefined);
+    assert.deepEqual(Object.keys(current.textureSetBakes),['Latch']);
+    const report=current.textureSetBakes.Latch.report;
+    assert.deepEqual(report.resolution,[4096,4096]);
+    assert.equal(report.protectedTexelsWritten,0);
+    return true;
+  },'只生成附加组 4K');
+  assert.ok(await page.locator('#export-textures').isDisabled());
+  await until(async()=>await page.locator('#delivery-preview-button').isEnabled()&&
+    (await page.locator('#delivery-preview-button').innerText()).includes('重新生成此组'),'单组预览可导出');
+  const only=unzipSync(await download());
+  assert.ok(Object.keys(only).some(name=>name.startsWith('Latch_')));
+  assert.ok(!Object.keys(only).some(name=>name.startsWith('Shell_')));
+  console.log('PASS only Latch baked and exported without a primary preview');
+  await pick('Shell').check();
   await page.locator('#delivery-preview-button').click();
   await until(async()=>!(await page.locator('#export-textures').isDisabled()),'4K 双组预览');
   await page.locator('#close-delivery').click();

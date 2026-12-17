@@ -59,9 +59,34 @@ fn gradient(value: &Value, mask: bool) -> Result<(), &'static str> {
 
 fn valid_shape(value: &Value) -> bool {
     let path = value["kind"] == "path";
-    let effects = ["endWidth", "strokeEnd", "fillEnd", "fillAngle", "mirror"];
+    let effects = ["endWidth", "strokeEnd", "fillEnd", "fillAngle", "mirror", "dash", "outlineWidth", "outlineColor", "radialFill", "bands", "lineCap", "lineJoin", "motif"];
     let valid_kind = if path {
-        let valid_effects = value.get("endWidth").is_none_or(|v| integer(v, 0, 512))
+        let stroke = rgb(&value["stroke"]) && integer(&value["strokeWidth"], 1, 512);
+        let dash = value.get("dash").is_none_or(|v| {
+            stroke && v.as_array().is_some_and(|a| a.len() == 3
+                && integer(&a[0], 1, 4096) && integer(&a[1], 1, 4096)
+                && integer(&a[2], -4096, 4096))
+        });
+        let outline = match (value.get("outlineWidth"), value.get("outlineColor")) {
+            (None, None) => true,
+            (Some(width), Some(color)) => stroke && integer(width, 1, 256) && rgb(color),
+            _ => false,
+        };
+        let bands = value.get("bands").is_none_or(|v| {
+            stroke && value.get("outlineWidth").is_some() && v.as_array().is_some_and(|items|
+                (1..=3).contains(&items.len()) && items.iter().all(|item|
+                    item.as_array().is_some_and(|pair| pair.len() == 2
+                        && integer(&pair[0], 1, 256) && rgb(&pair[1]))))
+        });
+        let ends = value.get("lineCap").is_none_or(|v| stroke
+            && matches!(v.as_str(), Some("round" | "butt" | "square")))
+            && value.get("lineJoin").is_none_or(|v| stroke
+                && matches!(v.as_str(), Some("round" | "bevel" | "miter")));
+        let radial = value.get("radialFill").is_none_or(|flag|
+            flag == true && rgb(&value["fill"]) && rgb(&value["fillEnd"]));
+        let motif = value.get("motif").is_none_or(|v| stroke &&
+            serde_json::from_value::<crate::stripe_profile::Motif>(v.clone()).is_ok_and(|p| p.valid()));
+        let valid_effects = motif && ends && bands && radial && dash && outline && value.get("endWidth").is_none_or(|v| integer(v, 0, 512))
             && ["strokeEnd", "fillEnd"].iter().all(|k| value.get(*k).is_none_or(rgb))
             && value.get("fillAngle").is_none_or(|v| v.as_f64().is_some_and(|n| n.abs() <= 180.))
             && value.get("mirror").is_none_or(|v| matches!(v.as_str(), Some("x" | "y" | "xy")));
@@ -84,7 +109,7 @@ fn valid_shape(value: &Value) -> bool {
             "strokeWidth",
             "cornerRadius",
             "geometry",
-            "endWidth", "strokeEnd", "fillEnd", "fillAngle", "mirror",
+            "endWidth", "strokeEnd", "fillEnd", "fillAngle", "mirror", "dash", "outlineWidth", "outlineColor", "radialFill", "bands", "lineCap", "lineJoin", "motif",
         ],
     )
         && integer(&value["width"], 1, 4096)

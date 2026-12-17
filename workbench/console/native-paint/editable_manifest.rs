@@ -45,6 +45,8 @@ pub(crate) const PAINT_FIELDS: &[&str] = &[
     "surfaceBindings",
     "uvTransfers",
     "gameTemplate",
+    "wtBinding",
+    "designSystem",
     "modelViews",
 ];
 pub(crate) const REGISTRATION: [(&str, u64); 4] = [

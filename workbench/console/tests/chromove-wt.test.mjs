@@ -12,6 +12,11 @@ test('WT packs inverted roughness, normal X, metallic and normal Y',()=>{
   assert.deepEqual(packMaterial(1,1,src),u(245,90,123,140));
   assert.deepEqual(packMaterial(1,1,{...src,flipY:true}),u(245,90,123,115));
 });
+test('imported WT uses A for X, G for DirectX Y, and preserves both in a metal edit',()=>{
+  const base=packMaterial(1,1,{roughness:u(10),normal:u(90,140,255,255),metallic:u(123),wtLayout:true,flipY:true});
+  assert.deepEqual(base,u(245,115,123,90));
+  assert.deepEqual(packMaterial(1,1,{base,wtLayout:true,metallic:u(11)}),u(245,115,11,90));
+});
 test('partial edit preserves unchecked bytes without modifying the reference',()=>{
   const base=u(52,18,33,44);
   assert.deepEqual(packMaterial(1,1,{base,metallic:u(155)}),u(52,18,155,44));

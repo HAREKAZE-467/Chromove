@@ -108,7 +108,10 @@ pub(super) fn apply_layer_geometry(
         if !to.is_null() && !super::warp::valid_saved_warp(to) {
             return Err("变形网格发生折叠或退化");
         }
-        if linked && from != to {
+        // Pins change edit permissions only. A lock operation must not create
+        // another mask resampling step when all coordinates stayed identical.
+        let geometry_changed = ["mode","points","u","v"].iter().any(|&k| from[k]!=to[k]);
+        if linked && geometry_changed {
             let [x, y, scale, sx, sy, rotation] = layer_pose(layer).ok_or("图像素材无效")?;
             let width = dimensions["width"].as_f64().ok_or("图像素材无效")?;
             let height = dimensions["height"].as_f64().ok_or("图像素材无效")?;

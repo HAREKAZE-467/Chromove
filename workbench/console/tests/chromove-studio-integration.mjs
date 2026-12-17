@@ -40,6 +40,9 @@ try{
   }
   browser=await chromium.launch({executablePath:process.env.ARACHNE_BROWSER,args:['--use-angle=swiftshader','--enable-unsafe-swiftshader']});
   const page=await browser.newPage({viewport:{width:1366,height:768}}),errors=[];
+  page.on('response',async r=>{
+    if(r.url().endsWith('/paint/commands')&&!r.ok())console.error('command rejected',r.status(),await r.text());
+  });
   page.on('pageerror',error=>{errors.push(error.message);console.error(error);});
   const png=await page.evaluate(()=>{
     const canvas=document.createElement('canvas');canvas.width=canvas.height=256;
@@ -61,6 +64,20 @@ try{
   doc=second.document;
   await page.goto(base+'/paint.html?project='+doc.id);
   page.setDefaultTimeout(11000);
+  assert.deepEqual(await page.evaluate(async()=>{
+    const {designJob}=await import('/chromove-design-job.mjs');
+    const data=new Uint8ClampedArray(4*1024*1024).fill(255);
+    const image={width:1024,height:1024,data};
+    data[0]=0;
+    const abort=new AbortController();
+    const job=designJob('colorMask',image,[0,0,true],abort.signal);
+    abort.abort();
+    if(!await job.then(()=>false,e=>e.message==='已取消图像处理'))throw Error('无法取消图像处理');
+    const mask=await designJob('colorMask',image,[0,0,true]);
+    const fixed=await designJob('repair',image,[mask]);
+    return [mask[0],mask[1],data[0],fixed.data[0],fixed.data.length];
+  }),[1,0,0,255,4194304]);
+  console.log('PASS isolated WASM image jobs preserve the source and mask');
   if(await page.locator('#welcome-dialog[open]').isVisible())await page.keyboard.press('Escape');
   const btn=text=>page.getByRole('button',{name:text,exact:true}).first();
   const model=page.locator('.editor-viewport[data-state=ready] > canvas').first(),uv=page.getByLabel('UV 画布',{exact:true});
@@ -196,6 +213,9 @@ try{
     assert.ok(copied);assert.notDeepEqual(copied.projector.center,original.projector.center);
     await model.focus();await wait('Control+z');await saved('撤销拖动复制');
     assert.equal(doc.paint.layers.length,2);
+    // The persisted revision can advance before the old DOM row is removed.
+    await loc('#layers [data-layer-id="'+copied.id+'"]').waitFor({state:'detached'});
+    assert.equal(await layerRow.count(),1);
     await layerRow.locator('.layer-select').click();
     await model.focus();await wait('Control+j');await saved('复制贴花');
     assert.equal(doc.paint.layers.filter(l=>l.image===original.image).length,2);
@@ -215,7 +235,14 @@ try{
     await batch.locator('[data-batch=image]').selectOption(second.asset.id,{force:true});
     await batch.locator('[data-batch=blend]').selectOption({index:2},{force:true});
     const combinedBlend=await batch.locator('[data-batch=blend]').inputValue();
-    await shot('batch');await applyBatch.click();await saved('批量修改');
+    await shot('batch');
+    let prompt='';
+    page.once('dialog',async d=>{prompt=d.message();await d.dismiss();});
+    await applyBatch.click();
+    assert.match(prompt,/降低原稿分辨率.*128×128/);
+    assert.equal((await api(route)).revision,doc.revision);
+    page.once('dialog',d=>d.accept());
+    await applyBatch.click();await saved('批量修改');
     for(const item of doc.paint.layers.filter(l=>l.projector)){
       assert.equal(item.opacity,.45);assert.equal(item.image,second.asset.id);
       assert.equal(item.blend,combinedBlend);assert.deepEqual(item.projector,original.projector);
@@ -235,7 +262,10 @@ try{
     assert.equal(await shown('#apply-asset'),false);
     await click('#shelf-more');assert.ok(await shown('#apply-asset'));
     await click('#shelf-more');
+    page.once('dialog',async d=>{prompt=d.message();await d.accept();});
+    prompt='';
     await tile.dragTo(layerRow);await saved('拖动素材替换贴花');
+    assert.match(prompt,/降低原稿分辨率.*128×128/);
     assert.deepEqual(layer().projector,original.projector);assert.equal(layer().image,second.asset.id);
     await layerRow.locator('.layer-select').click();await click('#studio-lock');await saved('图层锁定');
     assert.ok(layer().locked);assert.equal(await loc('#drawing-layer-opacity').isDisabled(),true);

@@ -229,7 +229,7 @@ try{
       if(space==='uv'){
         assert.equal(after.x,.625);assert.equal(after.scale,.22*.85);
       }else{
-        assert.deepEqual(after.center,[.1,0,0]);assert.equal(after.size,Math.sqrt(3)*.85);
+        assert.deepEqual(after.center,[.1,0,0]);assert.equal(after.size,Math.sqrt(3)*.85);assert.ok(Math.abs(after.depth-1.2*.85)<1e-10);
       }
       const changed=await preview('changed-'+space);
       assert.notDeepEqual(changed,before);

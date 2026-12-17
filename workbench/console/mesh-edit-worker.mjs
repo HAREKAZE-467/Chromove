@@ -65,7 +65,7 @@ async function handleJob({file,request,output,baked,geometry,inspection,review})
   if(request.preview&&request.operation?.type==='uvAtlas')return result;
   if(request.preview){
     const parts=result.visibleParts.map(({node,primitive,mesh,materialName,replaceNode})=>({
-      node,primitive,materialName,replaceNode,...previewGeometry(mesh,request.previewEncoding==='indexed32')
+      node,primitive,materialName,replaceNode,...previewGeometry(mesh,request.previewEncoding==='binary32'?'binary32':request.previewEncoding==='indexed32')
     }));
     return {parts,faceCount:result.faceCount,mergedCount:result.mergedCount};
   }
@@ -83,7 +83,9 @@ if(process.argv[2]==='--persistent'){
         const job=JSON.parse(line);
         id=job.id;
         const result=await handleJob(job);
-        process.stdout.write(JSON.stringify({id,ok:true,result})+'\n');
+        if(process.send&&job.request?.previewEncoding==='binary32'&&result.parts?.[0]?.encoding==='binary32'){
+          await new Promise((resolve,reject)=>process.send({id,ok:true,result},err=>err?reject(err):resolve()));
+        }else process.stdout.write(JSON.stringify({id,ok:true,result})+'\n');
       }catch(error){
         process.stdout.write(JSON.stringify({id,ok:false,error:error?.message||'网格求值失败'})+'\n');
       }

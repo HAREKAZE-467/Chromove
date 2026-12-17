@@ -1,6 +1,8 @@
 // SPDX-License-Identifier: GPL-3.0-only
 //! Compile a bounded assistant operation to an existing workbench request.
 //! No project paths, network, subprocesses or writes. The host resolves targets.
+#[path="../workbench_plan.rs"]
+mod workbench_plan;
 use serde::Deserialize;
 use serde_json::{json,Value};
 use std::io::{Read,Error,ErrorKind};
@@ -18,6 +20,9 @@ struct Input {
     mask: Option<bool>,
     source: Option<String>,
     second: Option<String>,
+    #[serde(default)]
+    bindings:Vec<(u32,String)>,
+    asset:Option<(u32,String)>,
 }
 
 fn invalid()->Error {Error::new(ErrorKind::InvalidData,"invalid workbench action")}
@@ -59,6 +64,14 @@ fn stamps(a:&Value,r:f64)->Result<Vec<[f64;2]>,Error>{
     Ok(out)
 }
 fn plan(q:Input)->Result<Value,Error>{
+    if matches!(q.name.as_str(),"chromove_transform"|"chromove_paint"|"chromove_decal"){
+        check(q.slot.is_none() && q.layer.is_none() && q.anchor.is_none() && q.parent.is_none()
+            && q.mask.is_none() && q.source.is_none() && q.second.is_none())?;
+        let mut result=workbench_plan::compile(&q.name,q.args,&q.bindings,q.asset.as_ref()).ok_or_else(invalid)?;
+        result["revision"]=json!(q.revision);
+        return Ok(result);
+    }
+    check(q.bindings.is_empty() && q.asset.is_none())?;
     let a=&q.args;
     let output=|route:&str,body:Value|Ok(json!({"revision":q.revision,"route":route,"body":body}));
     let bind=|value:&Option<String>|value.clone().filter(|s|!s.is_empty()).ok_or_else(invalid);
@@ -68,6 +81,34 @@ fn plan(q:Input)->Result<Value,Error>{
         output("commands",json!({"operations":operations}))
     };
     match q.name.as_str(){
+        "chromove_component"=>{
+            let action=text(a,"operation")?;
+            check(matches!(action,"create"|"copy"|"reset"|"detach"))?;
+            int(&a["layer"],0,63)?;
+            let op=json!({"op":"component","action":action,"id":bind(&q.layer)?});
+            output("commands",json!({"operations":[op]}))
+        }
+        "chromove_save_plan"=>{
+            let action=text(a,"operation")?;
+            let name=text(a,"label")?.trim();
+            check(matches!(action,"snapshot"|"branch")&&!name.is_empty()&&name.encode_utf16().count()<=64)?;
+            let op=json!({"op":"version","action":action,"name":name});
+            output("commands",json!({"operations":[op]}))
+        }
+        "chromove_plan"|"chromove_copy_layer"=>{
+            int(&a["plan"],0,31)?;
+            let mut op=json!({"op":"version","id":bind(&q.source)?});
+            if q.name=="chromove_copy_layer" {
+                int(&a["layer"],0,63)?;
+                op["action"]=json!("copy");
+                op["layerId"]=json!(bind(&q.layer)?);
+            }else{
+                let action=text(a,"operation")?;
+                check(matches!(action,"open"|"delete"))?;
+                op["action"]=json!(action);
+            }
+            output("commands",json!({"operations":[op]}))
+        }
         "chromove_edit_mesh"=>{
             let kind=text(a,"operation")?;
             let mut op=json!({"type":kind,"node":int(&a["node"],0,u32::MAX as u64)?,"primitive":int(&a["primitive"],0,u32::MAX as u64)?});

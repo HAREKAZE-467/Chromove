@@ -3128,6 +3128,11 @@ export function createImagePanel(type,ctx){
       section.append(edit);
       const effects=[];
       if(shape.stroke&&shape.endWidth!=null)effects.push('线宽 '+shape.strokeWidth+' → '+shape.endWidth+' px');
+      if(shape.stroke&&shape.dash)effects.push('虚线 '+shape.dash.slice(0,2).join(' / ')+' px');
+      if(shape.stroke&&shape.outlineWidth)effects.push('外描边 '+[shape.outlineWidth,...(shape.bands??[]).map(b=>b[0])].join(' / ')+' px');
+      if(shape.motif)effects.push((shape.motif[0]?.samples?'自定义宽度':({wave:'波浪',bead:'串珠',diamond:'菱形'})[shape.motif[0]])+' · '+shape.motif[1]+' px');
+      if(shape.lineCap)effects.push(shape.lineCap==='square'?'方头':shape.lineCap==='butt'?'平头':'圆头');
+      if(shape.lineJoin)effects.push(shape.lineJoin==='miter'?'尖角':shape.lineJoin==='bevel'?'斜角':'圆角');
       if(shape.stroke&&shape.strokeEnd)effects.push('描边渐变');
       if(shape.fill&&shape.fillEnd)effects.push('填色渐变 '+(shape.fillAngle??0)+'°');
       if(shape.mirror)effects.push(({x:'左右对称',y:'上下对称',xy:'双轴对称'})[shape.mirror]);

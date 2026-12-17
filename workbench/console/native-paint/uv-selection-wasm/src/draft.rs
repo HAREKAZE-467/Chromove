@@ -236,3 +236,74 @@ pub unsafe extern "C" fn hit_selection_outline(
     }
     inside
 }
+
+/// Convert a drag to four editable anchors, each with incoming and outgoing offsets.
+#[no_mangle]
+pub extern "C" fn surface_pen_shape_v1(data: &mut [f64; 24], ellipse: bool, square: bool) -> bool {
+    let mut bounds = [data[0], data[1], data[2], data[3]];
+    if !bounds.iter().all(|v| (0.0..=1.0).contains(v)) {
+        return false;
+    }
+    shape_drag_bounds(&mut bounds, false, square);
+    let [l, r, t, b] = bounds;
+    if (r - l).min(b - t) < 1.0 / 4096.0 {
+        return false;
+    }
+    let (x, y) = ((l + r) * 0.5, (t + b) * 0.5);
+    // Quarter-ellipse cubics match the endpoint tangents and midpoint.
+    let k = 4.0 * (std::f64::consts::SQRT_2 - 1.0) / 3.0;
+    let (dx, dy) = (k * (r - x), k * (b - y));
+    let anchors = if ellipse {
+        [
+            [x, t, -dx, 0., dx, 0.],
+            [r, y, 0., -dy, 0., dy],
+            [x, b, dx, 0., -dx, 0.],
+            [l, y, 0., dy, 0., -dy],
+        ]
+    } else {
+        [[l, t], [r, t], [r, b], [l, b]].map(|[x, y]| [x, y, 0., 0., 0., 0.])
+    };
+    for (dst, src) in data.chunks_exact_mut(6).zip(anchors.iter()) {
+        dst.copy_from_slice(src);
+    }
+    true
+}
+
+// Find the original segment parameter, not the parameter of a flattened
+// display polyline. Reject far control boxes before subdividing.
+#[no_mangle]
+pub extern "C" fn nearest_pen_cubic_v1(data: &mut [f64; 12]) -> bool {
+    type P = [f64; 2];
+    fn visit(curve: [P; 4], target: P, start: f64, span: f64, best: &mut [f64; 2]) {
+        let [a, _, _, d] = curve;
+        let mut bound = 0.;
+        for i in 0..2 {
+            let low = curve.iter().map(|p| p[i]).fold(f64::INFINITY, f64::min);
+            let high = curve.iter().map(|p| p[i]).fold(f64::NEG_INFINITY, f64::max);
+            bound += (target[i] - target[i].clamp(low, high)).powi(2);
+        }
+        if bound > best[0] { return; }
+        if span <= 1. / 4096. {
+            let (dx, dy) = (d[0] - a[0], d[1] - a[1]);
+            let length2 = dx * dx + dy * dy;
+            if length2 < 1e-24 { return; }
+            let t = (((target[0]-a[0])*dx + (target[1]-a[1])*dy)/length2).clamp(0., 1.);
+            let error = (a[0]+t*dx-target[0]).powi(2) + (a[1]+t*dy-target[1]).powi(2);
+            if error < best[0] { *best = [error, start + t*span]; }
+            return;
+        }
+        let [p,q,m,r,s] = crate::pen_split::split(curve,0.5);
+        let half = span * 0.5;
+        visit([a,p,q,m],target,start,half,best);
+        visit([m,r,s,d],target,start+half,half,best);
+    }
+    if !data[..11].iter().all(|x| x.is_finite() && x.abs() < 1e6) || data[10] <= 0. {
+        return false;
+    }
+    let mut best = [data[10].powi(2), -1.];
+    let curve = std::array::from_fn(|i| [data[2*i],data[2*i+1]]);
+    visit(curve,[data[8],data[9]],0.,1.,&mut best);
+    data[10] = best[0].sqrt();
+    data[11] = best[1];
+    best[1] > 1e-6 && best[1] < 1. - 1e-6
+}

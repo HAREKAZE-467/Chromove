@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: GPL-3.0-only
-import {Euler,Matrix4,Vector3} from 'three';
+import {workbenchAction} from './uv-selection-geometry.mjs';
 import {objectEffectiveFlags} from './scene-collections.mjs';
 import {validAction,isStarter,profiles} from './chromove-workbench-tools.mjs';
 import {modelTemplates} from './model-templates.mjs';
@@ -35,18 +35,16 @@ export function planWork(d,scene,{name,args:a}){
       const {key:binding,modelSha256}=scene.binding;
       if(!binding||!modelSha256||modelSha256!==d.source.files[d.source.reviewSource]||
         d.modeling&&d.modeling.modelSha256!==modelSha256)stop('stale','模型绑定已变化');
-      const matrix=new Matrix4().makeRotationFromEuler(new Euler(...a.rotation.map(v=>v*Math.PI/180),'XYZ'))
-        .scale(new Vector3(...a.scale)).multiply(new Matrix4().makeTranslation(...a.pivot.map(x=>-x)))
-        .premultiply(new Matrix4().makeTranslation(...a.pivot.map((x,i)=>x+offset[i]))).toArray();
-      const steps=[...(d.modeling?.steps??[]),{matrix,targets:[{id:node}]}];
+      const step=workbenchAction(name,a).body;
+      const steps=[...(d.modeling?.steps??[]),step];
       return {route:'model',body:{modeling:{version:d.modeling?.version??1,binding,modelSha256,steps}}};
     }
     return mesh(type==='duplicateObjects'?{type,node,nodes:[node],offset}:{type,node,primitive:0,axis,count,mm});
   }
   const at=(slot,edit)=>({op:'textureSet',name:slotAt(scene,slot),edit});
   let operations;
-  if(name==='chromove_paint')operations=a.fills.map(({slot,...values})=>
-    at(slot,{op:'add',kind:'fill',patch:{name:'AI 填充',values}}));
+  const bind=slot=>[slot,slotAt(scene,slot)];
+  if(name==='chromove_paint')return workbenchAction(name,a,a.fills.map(f=>bind(f.slot)));
   if(name==='chromove_layer'){
     const l=stack(d,slotAt(scene,a.slot))?.layers[a.layer];
     if(!l||l.locked)stop('invalid','图层不存在或已锁定');
@@ -55,8 +53,7 @@ export function planWork(d,scene,{name,args:a}){
   if(name==='chromove_decal'){
     const image=pictures(d)[a.asset];
     if(!image)stop('invalid','图像不存在');
-    operations=a.slots.map(slot=>at(slot,{op:'add',kind:'decal',patch:{
-      image,space:'uv',name:'AI 贴花',x:a.x,y:a.y,scale:a.scale}}));
+    return workbenchAction(name,a,a.slots.map(bind),[a.asset,image]);
   }
   if(!operations)stop('invalid','未支持的操作');
   return {route:'commands',body:{operations}};

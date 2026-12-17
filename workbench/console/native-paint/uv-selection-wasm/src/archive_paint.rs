@@ -188,6 +188,8 @@ pub(super) fn restore(bytes: &[u8]) -> std::result::Result<Vec<u8>, String> {
         ("surfaceBindings", true),
         ("uvTransfers", true),
         ("gameTemplate", true),
+        ("wtBinding", true),
+        ("designSystem", true),
         ("modelViews", true),
         ("textureSets", false),
         ("sourceMaterials", false),

@@ -62,6 +62,82 @@ try{
     await until(async()=>{const [r,g,b]=await sample(.2,.7);return r<90&&b>g&&g>r;},'底色');
     const old=await sample(.2,.7);
     await btn('钢笔').click();await panel.waitFor();await delay(600);
+    const file=panel.locator('input[type=file][accept*="svg"]');
+    const svg=async body=>file.setInputFiles({name:'curve.svg',mimeType:'image/svg+xml',
+      buffer:Buffer.from('<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 100 100">'+body+'</svg>')});
+    await svg('<path d="M10 10 L30 30"/><path d="M20 50 L70 65"/>');
+    await panel.locator('output').filter({hasText:'一次导入一条'}).first().waitFor();
+    assert.equal(await nodes.count(),0);
+    for(const [body,count] of [
+      ['<circle cx="50" cy="50" r="25"/>',8],
+      ['<ellipse transform="rotate(25 50 50)" cx="50" cy="50" rx="25" ry="15"/>',8],
+      ['<path d="M25 50 A25 25 0 0 1 75 50"/>',5]
+    ]){
+      await svg(body);
+      await until(async()=>await nodes.count()===count,'SVG arc anchors '+count);
+      assert.equal(await panel.getByLabel('填充').isEnabled(),count===8);
+      await uv.focus();await page.keyboard.press('Control+z');
+      await until(async()=>await nodes.count()===0,'undo arc');
+    }
+    console.log('PASS SVG circle, rotated ellipse and open arc');
+    await svg('<g transform="translate(10 0)"><path d="M15 30 Q30 10 50 30 C60 35 65 60 55 65 L20 65 Z"/></g>');
+    await until(async()=>await nodes.count()===4&&await markers.count()===4,'SVG anchors');
+    assert.equal(await panel.getByLabel('填充').isEnabled(),true);
+    await panel.getByText('加中点',{exact:true}).click();
+    await until(async()=>await nodes.count()===5,'SVG subdivision');
+    await uv.focus();await page.keyboard.press('Control+z');await delay(120);await page.keyboard.press('Control+z');
+    await until(async()=>await nodes.count()===0,'undo SVG draft');
+    console.log('PASS editable SVG import, reject compound, split and undo');
+    const shape=panel.locator('select[aria-label=起始形状]');
+    for(const kind of ['rectangle','ellipse']){
+      await shape.selectOption(kind,{force:true});
+      const box=await uv.boundingBox();
+      await page.mouse.move(box.x+box.width*.3,box.y+box.height*.35);await page.mouse.down();
+      await page.mouse.move(box.x+box.width*.65,box.y+box.height*.6,{steps:6});await page.mouse.up();
+      await until(async()=>await nodes.count()===4&&await markers.count()===4,'shape '+kind);
+      assert.ok(await panel.getByLabel('填充').isEnabled());
+      if(kind==='rectangle'){
+        await page.keyboard.down('Control');
+        await click(uv,.42,.35);await page.keyboard.up('Control');
+        await until(async()=>await nodes.count()===5,'insert at cursor');
+        await uv.focus();await page.keyboard.press('Control+z');
+        await until(async()=>await nodes.count()===4,'undo cursor insertion');
+        const a=await markers.nth(0).boundingBox(),b=await markers.nth(1).boundingBox();
+        await page.keyboard.down('Control');
+        await page.mouse.click((a.x+b.x+a.width)/2,(a.y+b.y+a.height)/2);
+        await page.keyboard.up('Control');
+        await until(async()=>await markers.count()===5&&await nodes.count()===5,'insert from model');
+        await uv.focus();await page.keyboard.press('Control+z');
+        await until(async()=>await nodes.count()===4,'undo model insertion');
+        console.log('PASS 4E direct insertion in UV and model');
+        await panel.getByText('线型与对称',{exact:true}).click();
+        await panel.getByLabel('轮廓偏移像素').fill('64');
+        await panel.getByText('偏移轮廓',{exact:true}).click();
+        await until(async()=>await nodes.count()>4,'rounded offset');
+        await uv.focus();await page.keyboard.press('Control+z');
+        await until(async()=>await nodes.count()===4,'undo offset');
+        await panel.getByText('线型与对称',{exact:true}).click();
+        console.log('PASS surface offset and undo');
+        const operation=panel.locator('select[aria-label=路径布尔运算]');
+        const combine=async(op,x,y,u,v)=>{
+          await operation.selectOption(op,{force:true});
+          await page.mouse.move(box.x+box.width*x,box.y+box.height*y);await page.mouse.down();
+          await page.mouse.move(box.x+box.width*u,box.y+box.height*v,{steps:5});await page.mouse.up();
+        };
+        await combine('add-rectangle',.5,.45,.74,.53);
+        await until(async()=>await nodes.count()===8,'union preview');
+        await uv.focus();await page.keyboard.press('Control+z');
+        await until(async()=>await nodes.count()===4,'undo union');
+        await combine('subtract-ellipse',.38,.4,.56,.55);
+        await panel.getByText('转为复合选区',{exact:true}).waitFor();
+        assert.equal(await nodes.count(),4);
+        console.log('PASS surface boolean union, undo, non-destructive compound result');
+      }
+      await uv.focus();await page.keyboard.press('Control+z');
+      await until(async()=>await nodes.count()===0,'undo '+kind);
+    }
+    assert.equal((await api(route)).revision,doc.revision);
+    console.log('PASS surface rectangle and ellipse in paired editors, cancel without revision');
     await panel.getByLabel('UV 路径颜色').fill('#ff1133');await panel.getByLabel('UV 路径线宽').fill('86');
     await click(model,.4,.52);await nodes.first().waitFor();await markers.first().waitFor();
     const m=await markers.first().boundingBox(),b=await model.boundingBox();
@@ -70,6 +146,13 @@ try{
     await until(async()=>await nodes.count()===3,'nodes 3');await until(async()=>await markers.count()===3,'markers 3');
     await drag(nodes.nth(1),.38,.28);
     await panel.getByText('平滑',{exact:true}).click();
+    const fraction=panel.getByLabel('曲线分段位置');
+    await fraction.fill('100');assert.ok(await panel.getByText('加点',{exact:true}).isDisabled());
+    await fraction.fill('35');await panel.getByText('加点',{exact:true}).click();
+    await until(async()=>await nodes.count()===4&&await markers.count()===4,'35% split in both views');
+    await uv.focus();await page.keyboard.press('Control+z');
+    await until(async()=>await nodes.count()===3,'undo 35% split');
+    await fraction.fill('50');
     await panel.getByText('加中点',{exact:true}).click();await delay(200);
     await until(async()=>await nodes.count()===4,'nodes 4');
     await uv.focus();await page.keyboard.press('Control+z');await delay(150);await until(async()=>await nodes.count()===3,'nodes 3');
@@ -99,6 +182,16 @@ try{
     await btn('改路径').click();await panel.waitFor();await delay(550);
     await until(async()=>await nodes.count()===4,'nodes 4');
     const lastMarker=page.locator('.editor-viewport .surface-pen-overlay circle[data-index="3"]');
+    const uvAnchors=()=>nodes.evaluateAll(items=>items.map(el=>[el.getAttribute('cx'),el.getAttribute('cy')]));
+    const flatBefore=await uvAnchors(),cameraBefore=await until(()=>lastMarker.boundingBox(),'转动前末节点');
+    const viewBounds=await model.boundingBox();
+    const orbitX=viewBounds.x+viewBounds.width*.54,orbitY=viewBounds.y+viewBounds.height*.44;
+    await page.mouse.move(orbitX,orbitY);await page.mouse.down({button:'middle'});
+    await page.mouse.move(orbitX+55,orbitY+8,{steps:9});await page.mouse.up({button:'middle'});
+    await until(async()=>{const m=await lastMarker.boundingBox();return m&&Math.hypot(m.x-cameraBefore.x,m.y-cameraBefore.y)>3;},'相机转动后投影变化');
+    assert.deepEqual(await uvAnchors(),flatBefore);
+    assert.equal((await api(route)).revision,doc.revision);
+    console.log('PASS 4E camera orbit updates model handles without changing UV anchors or revision');
     const last=await until(()=>lastMarker.boundingBox(),'实模末节点');
     await page.mouse.move(last.x+last.width/2,last.y+last.height/2);await page.mouse.down();
     await page.mouse.move(b.x+.65*b.width,b.y+.59*b.height,{steps:5});await page.mouse.up();
@@ -125,15 +218,42 @@ try{
     assert.equal(await editor.locator('.document-pen-anchor').count(),4);
     await bar.getByText('线型与对称',{exact:true}).click();
     await bar.getByLabel('路径描边渐变',{exact:true}).check();await bar.getByLabel('描边终色').fill('#596efd');
+    await bar.getByLabel('虚线',{exact:true}).check();
+    await bar.getByLabel('线段长度').fill('263');await bar.getByLabel('间隔长度').fill('157');
+    await bar.getByLabel('虚线相位').fill('-18');
+    await bar.getByLabel('外描边',{exact:true}).check();
+    await bar.locator('select[aria-label="描边层数"]').selectOption('3',{force:true});
+    await bar.locator('select[aria-label="重复纹样"]').selectOption('wave',{force:true});
+    await bar.getByLabel('纹样周期').fill('512');
+    await bar.getByLabel('纹样相位').fill('-72');
+    await bar.getByLabel('最窄比例 %').fill('30');
+    await bar.getByLabel('第二层宽度').fill('7');
+    await bar.getByLabel('第三层颜色').fill('#991223');
+    await bar.locator('select[aria-label="线端"]').selectOption('butt',{force:true});
+    await bar.locator('select[aria-label="转角"]').selectOption('bevel',{force:true});
+    await bar.getByLabel('外描边宽度').fill('11');await bar.getByLabel('外描边颜色').fill('#174355');
     await btn('更新路径层').click();await saved('精修描边');
+    assert.deepEqual(source().shape.dash,[263,157,-18]);
+    assert.equal(source().shape.outlineWidth,11);assert.equal(source().shape.outlineColor,'#174355');
     assert.equal(source().shape.strokeEnd,'#596efd');assert.equal(source().id,first.id);
     assert.deepEqual(doc.paint.layers.at(-1),layer);
     await page.locator('[data-area-mode=material]').click();await uv.waitFor();
     await btn('改路径').click();await panel.waitFor();
     await panel.getByText('线型与对称',{exact:true}).click();
     assert.equal(await panel.getByLabel('描边终色').inputValue(),'#596efd');
+    assert.deepEqual(source().shape.bands,[[7,'#ffffff'],[8,'#991223']]);
+    assert.equal(await panel.locator('select[aria-label="线端"]').inputValue(),'butt');
+    assert.equal(await panel.locator('select[aria-label="转角"]').inputValue(),'bevel');
+    assert.equal(await panel.locator('select[aria-label="重复纹样"]').inputValue(),'wave');
+    assert.equal(await panel.getByLabel('纹样相位').inputValue(),'-72');
+    assert.equal(await panel.getByLabel('第三层颜色').inputValue(),'#991223');
+    assert.equal(await panel.getByLabel('虚线相位').inputValue(),'-18');
+    assert.equal(await panel.getByLabel('外描边颜色').inputValue(),'#174355');
     await panel.getByLabel('变宽').check();await panel.getByLabel('半程宽度').fill('5');
     await panel.getByLabel('填色渐变').check();await panel.getByLabel('角度').fill('40');
+    await panel.getByLabel('径向填色').check();
+    assert.ok(await panel.getByLabel('角度').isDisabled());
+    await page.locator('.editor-image-stage .surface-pen-overlay radialGradient').first().waitFor({state:'attached'});
     await panel.getByLabel('左右镜像').check();
     await panel.getByText('平滑',{exact:true}).click();
     await drag(page.locator('.editor-image-stage .surface-pen-overlay rect').first(),.41,.37);
@@ -149,6 +269,11 @@ try{
     assert.ok((await panel.getByLabel('UV 路径线宽').boundingBox()).width>=40);
     await page.screenshot({path:'test-data/linked-path-check.png'});
     await btn('更新路径').click();await saved('方向柄和渐变');await panel.waitFor({state:'hidden'});
+    assert.deepEqual(source().shape.dash,[263,157,-18]);
+    assert.equal(source().shape.outlineWidth,11);assert.equal(source().shape.outlineColor,'#174355');
+    assert.deepEqual(source().shape.motif,['wave',512,-72,30]);
+    assert.equal(source().shape.radialFill,true);
+    console.log('PASS 4F dual stroke and signed dash phase survive document to surface and node edits');
     assert.equal(source().shape.endWidth,5);assert.equal(source().shape.fillAngle,40);
     assert.equal(source().shape.mirror,'x');assert.ok(source().shape.geometry.anchors[0].outgoing);
     await btn('改路径').click();await panel.waitFor();await panel.getByText('线型与对称',{exact:true}).click();

@@ -1,3 +1,4 @@
+import {readMesh,previewType} from '../public/mesh-wire.mjs';
 import {showProfessionalTools} from './chromove-interface-fixture.mjs';
 import assert from 'node:assert/strict';
 import {execFileSync,spawn} from 'node:child_process';
@@ -201,6 +202,22 @@ try{
   const sixPixels=await bakeMark(marked.revision),change={revision:marked.revision,index:0,operation:{...array,count:8}};
   const ghost=await (await post(endpoint+'mesh-edit',{...change,preview:true})).json();
   assert.deepEqual(ghost.parts.map(p=>p.node),[0]);assert.ok(ghost.parts[0].affected.length);
+  const fast=await post(endpoint+'mesh-edit',{...change,preview:true,previewEncoding:'binary32'});
+  assert.equal(fast.headers.get('content-type'),previewType);
+  const typed=readMesh(await fast.arrayBuffer());
+  assert.deepEqual(typed.paintLayers,ghost.paintLayers);
+  assert.equal(typed.parts.length,ghost.parts.length);
+  for(const [i,part] of typed.parts.entries()){
+    const ref=ghost.parts[i];
+    for(const field of ['positions','normals','uvs']){
+      const stride=field==='uvs'?2:3;
+      for(const [j,index] of part.indices.entries())for(let k=0;k<stride;k++){
+        assert.equal(part[field][index*stride+k],Math.fround(ref[field][j*stride+k]));
+      }
+    }
+    assert.deepEqual(Array.from(part.affected),ref.affected);
+  }
+  console.log('PASS mesh IPC and HTTP binary arrays match expanded preview');
   const eight=await (await post(endpoint+'mesh-edit',change)).json();
   const shell=Buffer.from(await (await post(endpoint+'model-glb',{revision:eight.revision})).arrayBuffer());
   assert.deepEqual(unpack(shell).doc.scenes[0].nodes,[0]);

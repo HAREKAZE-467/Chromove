@@ -230,7 +230,19 @@ fn check_record(
             "output",
             !matches!(status, Some(Status::Completed))
                 || kind
-                    .and_then(|kind| string(kind.output_key()))
+                    .and_then(|kind| {
+                        // A scoped preview may contain no main-material bake.
+                        // Never advertise a secondary map as the viewport color.
+                        if matches!(kind, JobKind::PaintPreview)
+                            && fields.contains_key("previewMaterials")
+                            && !fields.contains_key("paintReport")
+                            && fields.contains_key("textureSetBakes")
+                        {
+                            string("previewUrl")
+                        } else {
+                            string(kind.output_key())
+                        }
+                    })
                     .is_some_and(|url| {
                         url.starts_with(&format!("/api/projects/{project}/jobs/{id}/files/"))
                     }),

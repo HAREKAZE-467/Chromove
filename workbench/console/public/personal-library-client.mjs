@@ -2,18 +2,12 @@ import {enableResourceGridKeys,resourcePreview} from './paint-library-preview.mj
 import {filterSearch,matchesSearch,searchTerms} from './search-picker.mjs';
 import {workspaceIcons} from './workspace-icons.mjs';
 import {materialDragType,smartMaterialDragType} from './smart-material-placement.mjs';
-import {organizeImages,readMeta,writeMeta,extendSelection,orderImages,categoryPrefix} from './chromove-library-tools.mjs';
+import {organizeImages,readMeta,writeMeta,extendSelection,orderImages,categoryPrefix,designCategories} from './chromove-library-tools.mjs';
 import {syncSelectMenu,setSelectValue} from './paint-select.mjs';
 let state=null,pending=null;
-export const personalImageType='application/x-chromove-library-image';
-let imageDrag=null;
-export function readPersonalImage(transfer,doc){
-  const drag=imageDrag;
-  if(!drag||drag.project!==doc?.id||drag.revision!==doc?.revision||drag.library!==state?.revision||
-    transfer.getData(personalImageType)!==drag.id)return null;
-  const item=state.items[drag.id];
-  return item?.kind==='images'?{item,revision:drag.library}:null;
-}
+import {startPersonalImage,endPersonalImage,readTicket} from './chromove-library-drag.mjs';
+export {personalImageType} from './chromove-library-drag.mjs';
+export const readPersonalImage=(transfer,doc)=>readTicket(transfer,doc,state);
 const listeners=new Set(),channel=typeof BroadcastChannel==='function'?new BroadcastChannel('arachne-personal-library'):null;
 function publish(next){if(next&&(!state||next.revision>state.revision)){state=next;for(const listener of listeners)listener();}return state;}
 export async function libraryRequest(action,data){
@@ -91,9 +85,27 @@ export function createPersonalShelf({host,searchInput,read,canEdit,fillDestinati
     const item=current();if(!item)return;
     await libraryRequest('update',{revision:state.revision,id:item.id,patch:{favorite:!item.favorite}});
   }),'star','收藏资源');
+  async function references(target,revision){
+    if(target.kind!=='images')return '';
+    const response=await fetch('/api/personal-library/'+encodeURIComponent(target.id)+'/references');
+    const result=await response.json();
+    if(!response.ok)throw Error(result.error||'无法核对工程引用');
+    if(state.revision!==revision||current()?.id!==target.id)throw Error('选择或资源已变化，请重新检查');
+    const rows=result.matches.map(x=>x.name+' ('+x.id+') · '+(x.layers.length?
+      '直接贴图 '+x.layers.length+' 处 · '+x.layers.map(l=>[l.slot,l.name||l.id].filter(Boolean).join('/')).join('、'):'含同源素材'));
+    for(const x of result.unreadable)rows.push('无法核对 · '+x.name+' ('+x.id+')');
+    return '当前工作区同源工程 · '+result.matches.length+'\n'+rows.join('\n');
+  }
+  const refs=button('引用',async()=>{
+    const target=current();
+    if(target)window.alert(await references(target,state.revision));
+  });
   const remove=icon(button('',async()=>{
-    const target=current();if(!target||!window.confirm('从个人库移除「'+target.name+'」？已导入工程的副本会保留。'))return;
-    await libraryRequest('remove',{revision:state.revision,id:target.id});picked=null;
+    const target=current(),revision=state.revision;
+    if(!target)return;
+    const message=await references(target,revision);
+    if(!window.confirm('从个人库移除「'+target.name+'」？已导入工程的副本会保留。\n'+message))return;
+    await libraryRequest('remove',{revision,id:target.id});picked=null;
   }),'trash','删除个人资源');
   const only=icon(el('button'),'star','仅显示收藏');
   only.type='button';only.onclick=()=>{favoritesOnly=!favoritesOnly;sync();};
@@ -154,7 +166,7 @@ export function createPersonalShelf({host,searchInput,read,canEdit,fillDestinati
         endBatch();notice='已整理 '+items.length+' 张图片';sync();
       }});
   }
-  tools.append(multi,all,organize,add,inspectButton,edit,star,remove,source,categories,order,clear,count,help,viewTools);panel.append(tools,grid);host.append(panel,status);panel.hidden=true;
+  tools.append(multi,all,organize,add,inspectButton,refs,edit,star,remove,source,categories,order,clear,count,help,viewTools);panel.append(tools,grid);host.append(panel,status);panel.hidden=true;
 
   const dialog=el('dialog','library-name-dialog'),form=el('form'),name=el('input'),tagInput=el('input');
   const heading=el('strong','','编辑个人资源'),actions=el('div','bar'),editError=el('p','library-edit-error');
@@ -211,9 +223,9 @@ export function createPersonalShelf({host,searchInput,read,canEdit,fillDestinati
     for(const control of [multi,help,count])control.hidden=!images;
     clear.hidden=!images||!(query||favoritesOnly||imageTag||projectFilter||sort!=='default');
     all.hidden=!batch;organize.hidden=!images;
-    edit.hidden=images;remove.hidden=batch;inspectButton.hidden||=batch;
+    refs.hidden=!images||batch;edit.hidden=images;remove.hidden=batch;inspectButton.hidden||=batch;
     if(images&&active&&categories.dataset.revision!==String(state?.revision)){
-      const names=new Set(Object.values(state?.items||{}).filter(i=>i.kind==='images').flatMap(i=>i.tags||[]));
+      const names=new Set([...designCategories.map(x=>categoryPrefix+x),...imageItems().flatMap(i=>i.tags||[])]);
       if(imageTag!==':none'&&!names.has(imageTag.slice(1)))imageTag='';
       const options=[...names].sort((a,b)=>Number(b.startsWith(categoryPrefix))-Number(a.startsWith(categoryPrefix))||a.localeCompare(b,'zh'));
       categories.replaceChildren(new Option('分类与标签',''),new Option('未分类',':none'),...options.map(tag=>new Option(tag.startsWith(categoryPrefix)?tag.slice(categoryPrefix.length):'# '+tag,'#'+tag)));
@@ -237,7 +249,7 @@ export function createPersonalShelf({host,searchInput,read,canEdit,fillDestinati
     add.textContent=destination?(destination.locked?'图层组已锁定':'应用到工程'):
       (existing?'在项目中显示':'导入项目')+(batch&&items.length?' · '+items.length:'');
     add.title=destination?.description||(existing?'显示项目中的原图，不重复导入':'导入当前工程素材库，复用已有图片');
-    for(const control of [add,inspectButton,edit,star,remove,organize])control.disabled=working||!canEdit()||!items.length;
+    for(const control of [add,inspectButton,refs,edit,star,remove,organize])control.disabled=working||!canEdit()||!items.length;
     if(destination?.locked)add.disabled=true;
     multi.textContent=batch?'完成 · '+checked.size:'多选';multi.setAttribute('aria-pressed',String(batch));
     multi.disabled=working;all.disabled=working||!visible.length;
@@ -280,11 +292,9 @@ export function createPersonalShelf({host,searchInput,read,canEdit,fillDestinati
             const doc=read();
             if(!doc||batch||working||!canEdit()||!active||state.items[item.id]!==item){event.preventDefault();return;}
             picked=item.id;sync();
-            imageDrag={id:item.id,project:doc.id,revision:doc.revision,library:state.revision};
-            event.dataTransfer.setData(personalImageType,item.id);
-            event.dataTransfer.effectAllowed='copy';
+            startPersonalImage(event.dataTransfer,doc,state.revision,item);
           };
-          tile.ondragend=()=>{imageDrag=null;};
+          tile.ondragend=endPersonalImage;
         }
         if(item.kind==='smartMaterials'||item.kind==='materials'){
           tile.draggable=true;

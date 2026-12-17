@@ -40,6 +40,9 @@ pub(crate) struct Session {
 enum Command {
     StartDrag { index: usize, point: Point },
     EndDrag,
+    TogglePin,
+    ProtectArea,
+    ClearPins,
     Coordinate { axis: usize, value: f64 },
     Switch { mode: String },
     Resize { cells: usize },
@@ -58,6 +61,35 @@ pub(crate) struct View<'a> {
     invalid: bool,
     can_undo: bool,
     can_redo: bool,
+    stretch: f64,
+}
+
+// Sample the largest local length ratio in normalized image space.
+// Including diagonals catches shear that horizontal lengths alone miss.
+fn stretch(geometry: &SavedGeometry) -> f64 {
+    let warp=geometry.warp();
+    let mut peak=1.0_f64;
+    const N:usize=12;
+    let mut prev=[None;N+1];
+    for j in 0..=N {
+        let mut row=[None;N+1];
+        for i in 0..=N {
+            let p=[i as f64/N as f64,j as f64/N as f64];
+            let Some(q)=warp.map(p,false) else{continue};
+            row[i]=Some(q);
+            let mut edge=|r:Option<Point>,diagonal:bool|{
+                if let Some(r)=r {
+                    let factor=if diagonal{std::f64::consts::FRAC_1_SQRT_2}else{1.};
+                    peak=peak.max((q[0]-r[0]).hypot(q[1]-r[1])*N as f64*factor);
+                }
+            };
+            edge(prev[i],false);
+            if i>0 {edge(row[i-1],false);edge(prev[i-1],true);}
+            if i<N {edge(prev[i+1],true);}
+        }
+        prev=row;
+    }
+    peak
 }
 
 fn default_geometry(mode: String) -> Option<SavedGeometry> {
@@ -111,7 +143,7 @@ impl Session {
                 "smooth" => &[],
                 _ => &CORNERS[..],
             };
-            geometry.points != points
+            geometry.points != points || !geometry.pins.is_empty()
         };
         View {
             warp: geometry,
@@ -121,6 +153,7 @@ impl Session {
             invalid: self.invalid,
             can_undo: !self.undo.is_empty(),
             can_redo: !self.redo.is_empty(),
+            stretch: stretch(geometry),
         }
     }
 
@@ -157,12 +190,17 @@ impl Session {
         start: Option<Point>,
         shift: bool,
     ) {
+        if geometry.pins.contains(&index){self.invalid=false;return;}
         let mode = match geometry.mode.as_str() {
             "skew" => 1,
             "perspective" => 2,
             _ => 0,
         };
         drag_control(&mut geometry.points, mode, index, point, start, shift);
+        // Skew and perspective can move a second corner implicitly.
+        for &i in &geometry.pins {
+            geometry.points[i]=self.current.geometry.points[i];
+        }
         self.install(geometry, index);
     }
 
@@ -198,7 +236,34 @@ impl Session {
 
     pub(crate) fn command(&mut self, bytes: &[u8]) -> Result<View<'_>, &'static str> {
         let command: Command = serde_json::from_slice(bytes).map_err(|_| "变形编辑命令无效")?;
+        if self.drag.is_some() && !matches!(command,Command::EndDrag){return Ok(self.view());}
+        if !self.current.geometry.pins.is_empty() && matches!(command,
+            Command::Switch{..}|Command::Resize{..}|Command::Insert{..}|Command::Reset){
+            return Ok(self.view());
+        }
         match command {
+            Command::TogglePin | Command::ProtectArea | Command::ClearPins => {
+                let mut geometry=(*self.current.geometry).clone();
+                let index=self.current.index;
+                if matches!(command,Command::ClearPins){
+                    geometry.pins.clear();
+                }else if matches!(command,Command::ProtectArea) && geometry.is_mesh(){
+                    let width=if geometry.u.is_empty(){3}else{geometry.u.len()};
+                    for i in 0..geometry.points.len(){
+                        if (i%width).abs_diff(index%width)<=1 && (i/width).abs_diff(index/width)<=1{
+                            geometry.pins.push(i);
+                        }
+                    }
+                    geometry.pins.sort_unstable();
+                    geometry.pins.dedup();
+                }else{
+                    match geometry.pins.binary_search(&index){
+                        Ok(i)=>{geometry.pins.remove(i);}
+                        Err(i)=>geometry.pins.insert(i,index),
+                    }
+                }
+                self.install(geometry,index);
+            }
             Command::StartDrag { index, point } => {
                 if self.drag.is_none() && index < self.current.geometry.points.len() {
                     self.current.index = index;

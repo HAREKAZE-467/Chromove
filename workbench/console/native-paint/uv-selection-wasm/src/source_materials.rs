@@ -45,8 +45,13 @@ pub(super) fn check_decal(projector: &Value) -> Result<()> {
 
 fn validate_projector(projector: Option<&Value>, decal: bool) -> Result<()> {
     const INVALID: &str = "三维投影变换无效";
-    let keys = ["center", "normal", "up", "size", "depth", "rotation", "stretch", "crop", "bend", "guards"];
+    let keys = ["center", "normal", "up", "size", "depth", "rotation", "stretch", "crop", "bend", "guards", "mapping"];
     let fields = fields(projector, if decal { &keys[..] } else { &keys[..6] })?;
+    if let Some(mapping) = fields.get("mapping") {
+        if !matches!(mapping.as_str(), Some("surface" | "view")) {
+            return Err("贴花铺贴方式无效");
+        }
+    }
     if let Some(bend) = fields.get("bend") {
         if !bend.as_array().is_some_and(|pair| pair.len() == 2 && pair.iter().all(|v| ranged(v, -85.0, 85.0))) {
             return Err("贴花弧度超出范围");

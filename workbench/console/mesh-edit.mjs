@@ -16,7 +16,7 @@ function startMeshWorker(){
   if(worker)return worker;
   const child=spawn(process.execPath,[WORKER_SCRIPT,'--persistent'],{
     env:{...process.env,ELECTRON_RUN_AS_NODE:'1'},
-    stdio:['pipe','pipe','pipe'],
+    stdio:['pipe','pipe','pipe','ipc'],serialization:'advanced',
     windowsHide:true
   });
   let current=null,stderr='';
@@ -24,7 +24,7 @@ function startMeshWorker(){
   child.stderr.on('data',chunk=>{stderr=(stderr+chunk).slice(-1200);});
   const setActiveRef=active=>{
     const method=active?'ref':'unref';
-    child[method]?.();child.stdin?.[method]?.();child.stdout?.[method]?.();child.stderr?.[method]?.();
+    child.channel?.[method]?.();child[method]?.();child.stdin?.[method]?.();child.stdout?.[method]?.();child.stderr?.[method]?.();
   };
   setActiveRef(false);
   const failAll=message=>{
@@ -38,16 +38,19 @@ function startMeshWorker(){
   };
   const lines=readline.createInterface({input:child.stdout,crlfDelay:Infinity});
   lines.on('line',line=>{
-    if(!current)return;
     let reply;
     try{reply=JSON.parse(line);}catch{return;}
-    if(reply.id!==current.id)return;
+    receive(reply);
+  });
+  child.on('message',receive);
+  function receive(reply){
+    if(!current||reply.id!==current.id)return;
     const pending=current;current=null;
     clearTimeout(pending.timer);
     setActiveRef(false);
     if(reply.ok)pending.resolve(reply.result);
     else pending.reject(Error(reply.error||'网格求值失败'));
-  });
+  }
   child.on('error',error=>failAll(error.message));
   child.on('exit',()=>failAll());
   worker={

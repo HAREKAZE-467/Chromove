@@ -8,7 +8,8 @@ import {previewDecalCandidate} from './chromove-candidate.mjs';
 import {documentClip} from './image-document-size.mjs';
 import {draft,best} from './chromove-design-layout.mjs';
 import {layout} from './chromove-design-view.mjs';
-import {region,rectMask,colorMask,combine,repair,extract,extend,repaint,autoRegions,split,stack,audit,raster} from './chromove-design-pixels.mjs';
+import {designJob} from './chromove-design-job.mjs';
+import {region,rectMask,combine,extract,extend,repaint,autoRegions,split,stack,audit,raster} from './chromove-design-pixels.mjs';
 import {draw,read,canvas,fit,png,pack,picture,maskImage,thumbnail,archive,download,prepareInput,restoreEdit} from './chromove-design-io.mjs';
 import {defaults,settings,recipe,storeKey,names,examples} from './chromove-design-flow.mjs';
 import {usageErrors,usageLine} from './chromove-usage.mjs';
@@ -36,6 +37,12 @@ export function designStudio(hooks){
   const click=(id,fn)=>$(id).onclick=()=>void safe(fn);
   let origin,source,target,list=[],index=0,selection,protect,guide,undo=[],anchor,layers=[],parts,selected=-1;
   let tab='input',busy=false,version=0,flow=[],cursor=0,last,pending,timer,painting;
+  let pixelController;
+  async function processImage(job,image,...args){
+    pixelController=new AbortController();
+    try{return await designJob(job,image,args,pixelController.signal);}
+    finally{pixelController=null;}
+  }
   const a=()=>list[index]?.image;
   const base=()=>'/api/projects/'+origin.id+'/paint';
   const owner=crypto.randomUUID();
@@ -264,11 +271,17 @@ export function designStudio(hooks){
     render();
   }
   art.onpointerdown=e=>{
-    if(e.button!==0||!a())return;
+    if(busy||e.button!==0||!a())return;
     if(redrawing){msg('重绘期间选区和保护范围已锁定，请先结束重绘再调整。');return;}
     const [x,y]=point(e);mark();
     if(['pick','wand'].includes(tool())){
-      selection=colorMask(a(),y*art.width+x,+value('tolerance'),tool()==='wand');render();return;
+      void safe(async()=>{
+        const src=a(),key=version;
+        const next=await processImage('colorMask',src,y*art.width+x,+value('tolerance'),tool()==='wand');
+        if(key!==version||src!==a())return;
+        current();selection=next;render();
+      });
+      return;
     }
     art.setPointerCapture(e.pointerId);painting={x,y,id:e.pointerId};stroke(e);
   };
@@ -461,7 +474,10 @@ export function designStudio(hooks){
       if(op==='tone')result=repaint(src,m,rgb(p.color),p.tone/100);
       if(op==='repair'||op==='extract'){
         if(!selection)throw Error('请先选中要处理的范围');
-        result=op==='repair'?repair(src,m):extract(src,m);
+        const key=version;
+        result=op==='repair'?await processImage('repair',src,m):extract(src,m);
+        if(key!==version||src!==a())return;
+        current();
       }
       if(op==='reference'){
         const ref=await asset(value('ref'));current();
@@ -717,13 +733,13 @@ export function designStudio(hooks){
   click('forget',()=>{localStorage.removeItem(keyFor('prefs',value('scope')==='global'));set(preference(false)??preference(true)??defaults);msg('已移除偏好。');});
   function reset(){
     artPair=afterPoster=null;$('art-ballot').disabled=true;$('art-brief').value='';
-    version++;cancel();origin=source=target=last=null;list=[];index=cursor=0;flow=[];resetMasks();unfreeze();painting=null;
+    pixelController?.abort();version++;cancel();origin=source=target=last=null;list=[];index=cursor=0;flow=[];resetMasks();unfreeze();painting=null;
     $('strip').replaceChildren();$('art').width=1;$('art').height=1;
     for(const k of ['prompt','model','name','ref','sketch','source','against','redraw-names','redraw-notes'])$(k).value='';
     $('tool').value='rect';$('brush').hidden=true;$('zoom').value='0';
     $('context').checked=false;$('info').textContent='';drawFlow();dialog.close();
   }
-  function close(){if(busy)return;cancel();dialog.close();}
+  function close(){if(pixelController){pixelController.abort();return;}if(busy)return;cancel();dialog.close();}
   $('close').onclick=close;
   $('dds').onclick=()=>{if(!busy){close();hooks.exportGame();}};
   dialog.oncancel=e=>{e.preventDefault();if(pending)cancel();else close();};

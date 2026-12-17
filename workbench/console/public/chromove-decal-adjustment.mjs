@@ -2,7 +2,7 @@
 import {alignMove,moveGuide} from './chromove-align-move.mjs';
 import {Vector3} from 'three';
 import {guarded,insideFrame,createCoverage} from './chromove-decal-guards.mjs';
-import {basis,imageAspect,groupUpdates} from './chromove-decal-group.mjs';
+import {basis,imageAspect,groupUpdates,groupCommand} from './chromove-decal-group.mjs';
 import {footprint,sourceUV,adjustEdge,mirror,followSurface} from './chromove-decal-geometry.mjs';
 
 const radians = Math.PI / 180;
@@ -79,7 +79,7 @@ export function containsDecal(hit,projector,image,map){
   return map.alpha[y*map.w+x]>0;
 }
 
-export function createDecalAdjustment({view,viewport,signal,preview,refine,commit,exit,changed,error,getUV,centers=()=>[]}) {
+export function createDecalAdjustment({view,viewport,signal,pickMovement=viewport.pickTargetUV,preview,refine,commit,exit,changed,error,getUV,centers=()=>[]}) {
   function makeFrame(host,isUV=false){
     const overlay=document.createElement('div');
     overlay.className='decal-transform-frame';
@@ -123,7 +123,7 @@ export function createDecalAdjustment({view,viewport,signal,preview,refine,commi
     return frame;
   }
   const model=makeFrame(view);
-  let uv=null,edit=null,drag=null,saving=false,follow=false;
+  let uv=null,edit=null,drag=null,saving=false,follow=false,viewPlane=false;
   signal.addEventListener('abort',()=>{uv?.overlay.remove();model.overlay.remove();},{once:true});
 
   let radius=8,coverage=null,pending=null;
@@ -184,9 +184,35 @@ export function createDecalAdjustment({view,viewport,signal,preview,refine,commi
     }
     requestAnimationFrame(next);
   }
-  const operation=()=>edit.group?groupUpdates(edit.group,edit.value):({op:'update',id:edit.origin.layerId,patch:{projector:edit.value}});
+  const fitted=()=>edit?.fit&&edit.fit.frame===edit.value?edit.fit:null;
+  function fitMembers(){
+    if(!edit?.group||drag||saving)return;
+    if(fitted()){
+      edit.value=edit.fit.before;edit.fit=null;
+    }else{
+      const updates=groupUpdates(edit.group,edit.value),hits=[],contacts=[];
+      for(const op of updates){
+        const p=op.patch.projector,hit=viewport.projectorUV(p,true);
+        // Explicit group fitting follows each normal, matching the native group command.
+        const patch=hit&&followSurface({...p,mapping:'surface'},hit);
+        if(!patch){error(Error('有贴花在投射深度内找不到当前贴图的正向表面，已保留整组原位'));return;}
+        op.patch.projector={...p,...patch};
+        hits.push(hit);contacts.push({id:op.id,point:hit.point,normal:hit.normal});
+      }
+      const before=edit.value;
+      edit.value={...before};
+      edit.fit={before,frame:edit.value,updates,hits,contacts};
+    }
+    preview(edit.value===edit.original?null:operation());render();changed();refine();
+  }
+  const operation=()=>edit.group?(fitted()?.updates??groupUpdates(edit.group,edit.value)):({op:'update',id:edit.origin.layerId,patch:{projector:edit.value}});
   const place=(node,[x,y])=>{node.style.left=x+'px';node.style.top=y+'px';};
 
+  function nearestHit(hits,u,v,center){
+    const distance=h=>Math.hypot(...h.point.map((x,i)=>x-center[i]));
+    const hit=hits.reduce((best,h)=>!best||distance(h)<distance(best)?h:best,null);
+    return hit?{...hit,u,v}:null;
+  }
   function render(){
     const pane=edit&&getUV?.();
     if(uv&&pane?.stage!==uv.host){uv.overlay.remove();uv=null;}
@@ -210,7 +236,7 @@ export function createDecalAdjustment({view,viewport,signal,preview,refine,commi
       const u=(x-rect.left)/rect.width,v=(y-rect.top)/rect.height;
       if(u<0||u>1||v<0||v>1)return null;
       const hits=viewport.traceUV(u,v,true);
-      return hits.length===1?{...hits[0],u,v}:null;
+      return nearestHit(hits,u,v,edit.value.center);
     };
     uv.point=(x,y)=>map.point((x-rect.left)/rect.width,(y-rect.top)/rect.height);
     draw(uv,point=>{
@@ -313,13 +339,18 @@ export function createDecalAdjustment({view,viewport,signal,preview,refine,commi
     return true;
   }
 
+  function scaledDepth(size){
+    return clamp(edit.original.depth*size/edit.original.size,.005,15);
+  }
   async function apply(){
     if(!edit||drag||saving)return false;
-    if(edit.value===edit.original)return close();
+    if(!fitted()&&(edit.value===edit.original||JSON.stringify(edit.value)===JSON.stringify(edit.original)))return close();
     saving=true;render();changed();
     try{
-      const op=edit.copy?{op:'duplicate',id:edit.origin.layerId,copyProjector:edit.value}:operation();
-      await commit(op,edit.origin,edit.hit);
+      const op=edit.copy?{op:'duplicate',id:edit.origin.layerId,copyProjector:edit.value}:edit.group?groupCommand(edit.group,edit.value):operation();
+      const fit=fitted();
+      if(fit)op.contacts=fit.contacts;
+      await commit(op,edit.origin,fit?.hits??edit.hit);
       close();
       return true;
     }catch(cause){
@@ -342,7 +373,8 @@ export function createDecalAdjustment({view,viewport,signal,preview,refine,commi
       else if(event.shiftKey)tool='scale';
     }
     const start=relative(event,frame);
-    const project=frame.point||viewport.projectorPoint;
+    const project=frame===model&&viewPlane&&tool==='move'
+      ?(x,y,p)=>viewport.projectorPoint(x,y,p,true):frame.point||viewport.projectorPoint;
     const anchor=project(event.clientX,event.clientY,edit.value);
     drag={frame,project,move:frame.move,chart:frame.chart,hit:edit.hit,tool,pointer:event.pointerId,start,value:edit.value,geometry,anchor,
       edge:frame.edges.indexOf(event.target),corner:corners.indexOf(event.target),moved:false};
@@ -366,15 +398,16 @@ export function createDecalAdjustment({view,viewport,signal,preview,refine,commi
       if(drag.move){
         const [u,v]=drag.chart.uv(patch.center);
         const hits=viewport.traceUV(u,v,true);
-        return hits.length===1?{...hits[0],u,v}:null;
+        return nearestHit(hits,u,v,patch.center);
       }
       const pixel=viewport.screenPoint(patch.center,false);
       const rect=view.getBoundingClientRect();
       return pixel&&viewport.pickTargetUV(rect.left+pixel[0],rect.top+pixel[1]);
     })();
-    drag.invalid=!hit||new Vector3(...hit.normal).dot(new Vector3(...value.normal))<=.15;
+    const fit=hit&&followSurface(value,hit);
+    drag.invalid=!fit;
     if(drag.invalid)return false;
-    patch.center=hit.point;
+    Object.assign(patch,fit);
     edit.hit=hit;
     return true;
   }
@@ -399,12 +432,11 @@ export function createDecalAdjustment({view,viewport,signal,preview,refine,commi
     const spot=drag.project(bounds.left+point[0],bounds.top+point[1],value);
     const delta=spot&&anchor?new Vector3(...spot).sub(new Vector3(...anchor)):null;
     if(tool==='move'){
-      if(!edit.group&&(drag.move||follow)){
+      if(follow||(!edit.group&&drag.move)){
         const rect=drag.frame.host.getBoundingClientRect();
-        const locate=drag.move||viewport.pickTargetUV;
+        const locate=drag.move||((x,y)=>pickMovement(x,y,edit));
         const hit=locate(rect.left+center[0]+point[0]-start[0],rect.top+center[1]+point[1]-start[1]);
-        const patch=hit&&(follow?followSurface(edit.value,hit):
-          new Vector3(...hit.normal).dot(new Vector3(...value.normal))>.15?{center:hit.point}:null);
+        const patch=hit&&followSurface(edit.value,hit);
         drag.invalid=!patch;
         if(patch){
           edit.hit=hit;
@@ -436,7 +468,7 @@ export function createDecalAdjustment({view,viewport,signal,preview,refine,commi
       }
       const size=edit.group?edit.original.size*clamp(value.size*ratio/edit.original.size,edit.group.low,edit.group.high):
         clamp(value.size*ratio,.02,40);
-      const patch={size,depth:clamp(value.depth*size/value.size,.005,15)};
+      const patch={size,depth:scaledDepth(size)};
       if(diagonal){
         patch.center=new Vector3(...value.center).addScaledVector(diagonal,(size/value.size-1)/2).toArray();
         if(!alignCenter(patch,value))return;
@@ -464,7 +496,7 @@ export function createDecalAdjustment({view,viewport,signal,preview,refine,commi
     drag.guide?.remove();
     drag=null;
     if(event.type!=='pointerup'||invalid){
-      if(invalid&&event.type==='pointerup')error(Error('贴花中心需落在朝向相符、映射唯一的表面，已恢复原位'));
+      if(invalid&&event.type==='pointerup')error(Error('贴花中心需落在可编辑的模型表面，已恢复原位'));
       edit.hit=hit;
       edit.value=previous;
       preview(previous===edit.original?null:operation());render();changed();
@@ -503,27 +535,35 @@ export function createDecalAdjustment({view,viewport,signal,preview,refine,commi
       }
       render();changed();
     },
+    fitMembers,
     groupField(name,number){
       if(!edit||saving||drag||!Number.isFinite(number))return;
       const {original,group,value}=edit;
+      const axis=['x','y','z'].indexOf(name);
+      if(axis>=0){
+        const center=[...value.center];center[axis]=clamp(number,-1000,1000);
+        edit.hit=null;edit.value={...value,center};
+        if(center.every((v,i)=>v===original.center[i])&&Object.keys(value).every(k=>k==='center'||value[k]===original[k]))edit.value=original;
+        preview(edit.value===original?null:operation());render();changed();refine();return;
+      }
       if(!group){
         if(name==='reset'){edit.value=original;edit.hit=null;}
         else if(name==='scale'){
           if(number<=0)return;
           const size=clamp(original.size*number/100,.02,40);
           if(size===value.size)return;
-          edit.value={...value,size,depth:clamp(value.depth*size/value.size,.005,15)};
+          edit.value={...value,size,depth:scaledDepth(size)};
         }else if(name==='rotation')edit.value={...value,rotation:clamp(number,-36000,36000)};
         else return;
         if(Object.keys(edit.value).every(k=>edit.value[k]===original[k]))edit.value=original;
         preview(edit.value===original?null:operation());render();changed();refine();
         return;
       }
-      if(name==='reset')edit.value=original;
+      if(name==='reset'){edit.value=original;edit.hit=null;}
       else if(name==='scale')edit.value={...value,size:original.size*clamp(number/100,group.low,group.high)};
       else edit.value={...value,rotation:clamp(number,-36000,36000)};
       if(edit.value.size===original.size&&edit.value.rotation===original.rotation&&
-         edit.value.center.every((n,i)=>n===original.center[i]))edit.value=original;
+         ['center','normal','up'].every(key=>edit.value[key].every((n,i)=>n===original[key][i])))edit.value=original;
       preview(edit.value===original?null:operation());render();changed();refine();
     },
     guardRadius(value){
@@ -545,10 +585,11 @@ export function createDecalAdjustment({view,viewport,signal,preview,refine,commi
       preview(operation());render();changed();refine();
     },
     option(name){
-      if(!edit||edit.group||drag||saving)return;
+      if(!edit||drag||saving||edit.group&&!['follow','viewPlane'].includes(name))return;
       if(name==='protect'){edit.protect=!edit.protect;edit.tool='free';edit.cropMode=false;}
       else if(name==='clearGuards'){updateGuards([]);return;}
-      else if(name==='follow')follow=!follow;
+      else if(name==='follow'){follow=!follow;viewPlane=false;}
+      else if(name==='viewPlane'){viewPlane=!viewPlane;follow=false;}
       else if(name==='crop'){edit.protect=false;edit.cropMode=!edit.cropMode;edit.tool='free';}
       else{
         edit.tool='free';
@@ -558,7 +599,7 @@ export function createDecalAdjustment({view,viewport,signal,preview,refine,commi
       }
       render();changed();view.querySelector('canvas')?.focus({preventScroll:true});
     },
-    state:()=>({protect:!!edit?.protect,radius,zones:edit?.value.guards?.length||0,truncated:!!coverage?.truncated,count:edit?.group?.members.length,scale:edit?edit.value.size/edit.original.size*100:100,rotation:edit?.value.rotation??0,follow,crop:!!edit?.cropMode,bend:edit?.value.bend||[0,0],stretch:edit?.value.stretch||[1,1]}),
+    state:()=>({fitted:!!fitted(),protect:!!edit?.protect,radius,zones:edit?.value.guards?.length||0,truncated:!!coverage?.truncated,count:edit?.group?.members.length,scale:edit?edit.value.size/edit.original.size*100:100,rotation:edit?.value.rotation??0,follow,viewPlane,x:edit?.value.center[0]??0,y:edit?.value.center[1]??0,z:edit?.value.center[2]??0,crop:!!edit?.cropMode,bend:edit?.value.bend||[0,0],stretch:edit?.value.stretch||[1,1]}),
     begin,nudge,
     beginUV:event=>uv?.geometry&&begin(event,'move',uv),
     dirty:()=>!!edit&&(!!drag||saving||edit.value!==edit.original),

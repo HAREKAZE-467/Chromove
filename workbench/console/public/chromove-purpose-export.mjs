@@ -26,10 +26,11 @@ export function installPurpose(state){
   let worker,waiting;
   // Reuse the existing job monitor. Cancellation only disconnects this download.
   dialog.addEventListener('delivery-update',()=>waiting?.check());
-  function waitForPreview(id,revision){
+  function waitForPreview(id,revision,names){
     return new Promise((resolve,reject)=>{
       const ticket=waiting={cancel:()=>resolve(null),check(){
-        const {doc,ready,busy}=state();
+        const {doc,previewFor,busy}=state();
+        const ready=doc&&previewFor(names);
         if(doc?.id!==id||doc.revision!==revision)reject(Error('工程已改变，请重新打开导出窗口'));
         else if(ready)resolve(ready);
         else if(!busy)reject(Error('未生成所需的 4K 预览，请检查任务记录后重试'));
@@ -113,6 +114,15 @@ export function installPurpose(state){
         sources:sources.filter((_,i)=>boxes[i].checked),channels:channels.filter(c=>c.checked).map(c=>c.value),
         rgba:rgba.map(c=>c.value)};
     }
+    if(maps)list.addEventListener('input',()=>{
+      const names=request().sources;
+      const slot=by('delivery-preview-slot');
+      if(names.length&&!names.some(s=>s.name===slot.value)){
+        slot.value=names[0].name;
+        slot.dispatchEvent(new Event('change',{bubbles:true}));
+      }
+      dialog.dispatchEvent(new Event('delivery-task'));
+    });
     panel.oninput=()=>{
       report.textContent='';
       try{
@@ -126,18 +136,19 @@ export function installPurpose(state){
       if(worker||waiting){stop();report.textContent='已取消，本次没有下载文件';return;}
       try{
         const o=request(),{doc:current,busy,preview}=state();
-        let {ready}=state();
         if(current.id!==id||current.revision!==revision)throw Error('工程已改变，请重新打开导出窗口');
         if(maps){
+          const names=o.sources.map(s=>s.name);
+          let ready=state().previewFor(names);
           if(!ready){
             if(busy)throw Error('请等待当前任务完成后再导出');
             action.textContent='取消导出';panel.inert=true;by('export-types').inert=true;
             report.textContent='正在生成 4K 预览，完成后自动导出…';
             const posting=waiting={check(){},cancel(){}};
-            const ok=await preview();
+            const ok=await preview(names);
             if(waiting!==posting)return;
             if(!ok)throw Error('无法生成 4K 预览，请重试');
-            ready=await waitForPreview(id,revision);
+            ready=await waitForPreview(id,revision,names);
             if(!ready||!waiting)return;
             waiting=null;
           }

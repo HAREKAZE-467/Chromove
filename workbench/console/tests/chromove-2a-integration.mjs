@@ -161,7 +161,7 @@ try{
     await edit(change({visible:true}));const b=await bake();assert.deepEqual(a,b);
     console.log('PASS independent 4K files unchanged with visible reference',Object.keys(a[0]));
   }
-  browser=await chromium.launch({args:['--enable-gpu']});
+  browser=await chromium.launch({executablePath:process.env.ARACHNE_BROWSER,args:['--enable-gpu','--enable-unsafe-swiftshader']});
   const page=await browser.newPage({viewport:{width:1400,height:900}}),errors=[];
   page.setDefaultTimeout(12000);page.on('pageerror',e=>{errors.push(e.message);console.error(e.stack);});
   page.on('response',async r=>{
@@ -176,7 +176,7 @@ try{
   const act=label=>box.getByRole('button',{name:label,exact:true}).click();
   await open();
   for(const key of slots)await box.locator('input[value="'+key+'"]').check();
-  await act('表面投射');
+  await act('曲面铺贴');
   await open();assert.equal(await box.locator('input:checked').count(),3);
   const revision=doc.revision;
   await act('新建绘画层');
@@ -240,23 +240,39 @@ try{
   await updated('附加组 UV 放置',()=>drop(uv));
   const decal=layers('Latch').at(-1);assert.equal(decal.space,'uv');
   assert.deepEqual(layers('Shell'),untouched);
-  await uv.focus();await page.keyboard.press('Control+t');await box.waitFor();
-  const grip=await box.getByLabel('缩放手柄').boundingBox();
-  await page.mouse.move(grip.x+5,grip.y+5);await page.mouse.down();await page.mouse.move(grip.x+18,grip.y+18);await page.mouse.up();
-  assert.ok(Number(await box.locator('input[name=scale]').inputValue())>.25);
-  const rotate=await box.getByLabel('旋转手柄').boundingBox();
-  await page.mouse.move(rotate.x+6,rotate.y+6);await page.mouse.down();await page.mouse.move(rotate.x+26,rotate.y+7);await page.mouse.up();
-  assert.ok(Math.abs(Number(await box.locator('input[name=rotation]').inputValue()))>1);
-  await box.locator('input[name=scale]').fill('0.36');await page.keyboard.press('Escape');await box.waitFor({state:'hidden'});
+  const frame=page.locator('.editor-image-stage .surface-direct');
+  async function startTransform(){
+    await uv.focus();await page.keyboard.press('Control+t');await frame.waitFor();
+    assert.equal(await box.isVisible(),false);
+  }
+  async function dragHandle(el,dx,dy){
+    const b=await el.boundingBox(),x=b.x+b.width/2,y=b.y+b.height/2;
+    await page.mouse.move(x,y);await page.mouse.down();
+    await page.mouse.move(x+dx,y+dy,{steps:5});await page.mouse.up();
+  }
+  const outside=async()=>{
+    const b=await frame.boundingBox();await page.mouse.click(b.x+b.width-16,b.y+24);
+  };
+  const adjust=async()=>{
+    await startTransform();
+    const before=await frame.locator('polygon').getAttribute('points');
+    await dragHandle(frame.getByLabel('右下缩放手柄'),16,16);
+    const scaled=await frame.locator('polygon').getAttribute('points');assert.notEqual(scaled,before);
+    await dragHandle(frame.getByLabel('旋转手柄'),20,0);
+    assert.notEqual(await frame.locator('polygon').getAttribute('points'),scaled);
+  };
+  await adjust();
+  await page.keyboard.press('Escape');await frame.waitFor({state:'hidden'});
   assert.equal((await api(route)).revision,doc.revision);
-  await uv.focus();await page.keyboard.press('Control+t');await box.waitFor();
-  await box.locator('input[name=scale]').fill('0.36');await box.locator('input[name=rotation]').fill('12');
-  await updated('变换',()=>act('应用变换'));
-  assert.equal(layers('Latch').at(-1).scale,.36);
+  await adjust();await updated('变换',outside);
+  const saved=layers('Latch').at(-1);
+  assert.ok(saved.scale>.25&&Math.abs(saved.rotation)>1);
   const setU=async value=>{
-    await uv.focus();await page.keyboard.press('Control+t');await box.waitFor();
-    await box.locator('input[name=x]').fill(value);
-    await updated('定位测试',()=>act('应用变换'));
+    await startTransform();
+    const bounds=await uv.boundingBox();
+    await dragHandle(frame.locator('polygon'),(Number(value)-layers('Latch').at(-1).x)*bounds.width,0);
+    await updated('定位测试',outside);
+    assert.ok(Math.abs(layers('Latch').at(-1).x-Number(value))<.01);
   };
   await setU('0.08');
   await open();await act('检查当前组');
@@ -272,7 +288,7 @@ try{
   await open();await act('编辑内容');await page.getByRole('button',{name:'原位回贴',exact:true}).first().waitFor();
   await page.getByRole('button',{name:'原位回贴',exact:true}).first().click();
   await view.waitFor();await delay(1000);doc=await api(route);
-  assert.equal(layers('Latch').at(-1).id,decal.id);assert.equal(layers('Latch').at(-1).rotation,12);
+  assert.equal(layers('Latch').at(-1).id,decal.id);assert.equal(layers('Latch').at(-1).rotation,saved.rotation);
   await page.reload();await view.waitFor();doc=await api(route);assert.deepEqual(layers('Shell'),untouched);
   assert.deepEqual(errors,[]);
   console.log('PASS 3D linked placement, secondary UV drop, Ctrl+T, cancel, rotation, artwork return and reload');

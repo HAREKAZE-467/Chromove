@@ -1,4 +1,5 @@
 // SPDX-License-Identifier: GPL-3.0-only
+import {sourceMessage} from './chromove-wt-status.mjs';
 import {sourceWarnings} from './chromove-master.mjs';
 import {buildSkinPlan,parseBLK,templateConflicts} from './chromove-wt-plan.mjs';
 
@@ -8,6 +9,38 @@ export function installSkinExport(root,getState){
   const inspect=find('inspect'),save=find('save'),cancel=find('cancel'),reference=find('base');
   const dialog=root.closest('dialog'),all=find('all'),list=find('list'),template=find('template');
   const choices=new Map(),summary=find('summary'),manifest=find('manifest'),bundle=find('bundle');
+  const install=find('install'),direct=find('direct');
+  let installing=false;
+  async function installation(){
+    const local=window.arachneDesktop.wtLocal;
+    let hit=await local('check');
+    if(!hit)throw Error('请先将 Chromove 切换到前台，等待目录检测完成后重试');
+    if(hit.status!=='installed')hit=await local('choose');
+    if(!hit)throw Error('已取消安装');
+    if(hit.status!=='installed')throw Error(sourceMessage(hit.status));
+    return hit.searchId;
+  }
+  let saved;
+  function discard(){saved=null;if(install)install.hidden=true;}
+  if(install)install.onclick=async()=>{
+    const copy=saved;
+    if(!copy||install.disabled)return;
+    const same=()=>saved===copy&&dialog.open&&copy.settings===snapshot()&&copy.job===getState().previewFor(copy.names)?.id&&copy.id===getState().id;
+    install.disabled=true;
+    try{
+      if(!same())throw Error('工程或设置已变化，请重新导出');
+      output.textContent='正在核对本机游戏目录…';
+      const source=await installation();
+      const bytes=new Uint8Array(await copy.archive.arrayBuffer());
+      if(!same())throw Error('工程或设置已变化，请重新导出');
+      const reply=await window.arachneDesktop.wtPlugin('install',{source,name:copy.name,bytes});
+      if(reply.status==='ok'){
+        discard();output.textContent='已安装 '+reply.count+' 张 DDS 和 BLK · '+reply.dest;
+      }else output.textContent=({cancelled:'已取消安装',exists:'同名涂装已存在，请更换包名再导出',
+        rejected:'安装失败，请核对 DDS、BLK、目录权限和磁盘空间'})[reply.status]||sourceMessage(reply.status);
+    }catch(e){output.textContent=e.message;}
+    finally{install.disabled=false;}
+  };
   const flags=['material','flip','normal','metal','smooth','fixed','damage'];
   const texts=['name','height','colorFrom','normalFrom'];
   const inputs=root.querySelectorAll('input,textarea');
@@ -65,6 +98,11 @@ export function installSkinExport(root,getState){
     const waiting=!!pending;
     save.disabled=!!work||waiting||!project||!key&&getState().active;
     inspect.disabled=save.disabled;
+    if(direct){
+      direct.hidden=!window.arachneDesktop?.wtPlugin;
+      direct.disabled=save.disabled||installing;
+    }
+    cancel.disabled=installing;
     inspect.textContent=key?'预览 DDS 通道':'生成 4K 并预览';
     cancel.hidden=!work&&!waiting;
     root.toggleAttribute('inert',waiting);
@@ -72,7 +110,11 @@ export function installSkinExport(root,getState){
     for(const b of dialog.querySelectorAll('#export-types button'))b.disabled=!!work||waiting;
     find('scope').hidden=slots.length<2;
     list.hidden=!all.checked||slots.length<2;
-    if(waiting)output.textContent=pending.exporting?'正在生成当前修订的 4K 预览，完成后自动导出…':'正在生成当前修订的 4K 通道预览，不会导出文件…';
+    if(waiting){
+      if(pending.locating)output.textContent='正在核对本机游戏目录和涂装名称…';
+      else if(pending.destination)output.textContent='正在生成 4K 贴图，完成后写入 UserSkins / '+pending.destination.name;
+      else output.textContent=pending.exporting?'正在生成当前修订的 4K 预览，完成后自动导出…':'正在生成当前修订的 4K 通道预览，不会导出文件…';
+    }
     save.textContent=!key?'生成 4K 并导出':all.checked&&slots.length>1?'分组导出 DDS + BLK':material.checked?'导出 DDS + BLK':'只导出颜色 DDS + BLK';
   }
   function stop(message=''){
@@ -95,9 +137,22 @@ export function installSkinExport(root,getState){
     manifest.textContent='';
     try{
       const plan=planFor(selected().map(config));
-      summary.textContent=plan.groups.length+' 个贴图组 · '+plan.files.length+' 张 DDS · '+plan.name+'.blk';
+      summary.textContent='导出设置 · '+plan.groups.length+' 个贴图组 · '+plan.files.length+' 张 DDS · '+plan.name+'.blk';
       const text=plan.maps.map(m=>m.from+' → '+m.to+' · '+m.type);
-      const small=sourceWarnings(getState().doc,selected());
+      const state=getState(),paint=state.doc?.paint;
+      if(paint?.wtBinding?.sources?.length){
+        const ids=new Set(selected());
+        const keys=new Set(paint.wtBinding.slots.filter(([id])=>ids.has(id)).flatMap(([id,n,c])=>[c??id,n]));
+        for(const src of paint.wtBinding.sources)if(keys.has(src.key)){
+          text.push('建工程时选用 '+src.key+' · '+(src.file??'游戏包')+' · '+src.width+'×'+src.height);
+        }
+      }
+      if(paint?.wtBinding)for(const id of selected()){
+        const stack=id===state.main?paint:paint.textureSets?.[id];
+        if(stack?.layers.some(l=>l.visible!==false&&l.name==='WT 底图参考（导出前隐藏）'&&l.maps?.color))
+          plan.warnings.push(id+' · 导出包含可见的底图参考');
+      }
+      const small=sourceWarnings(state.doc,selected());
       if(small.length)text.push('检查小尺寸投影原件（可继续导出）',...small);
       manifest.textContent=[...text,...plan.warnings].join('\n');
       if(small.length)summary.textContent+=' · '+small.length+' 张原件不超过 1024 px';
@@ -149,11 +204,13 @@ export function installSkinExport(root,getState){
   }
   function sync(){
     const state=getState();
-    const next=state.ready?JSON.stringify([state.id,state.ready.id,state.slot]):'';
+    const available=state.previewFor(pending?.names??[state.slot]);
+    const next=available?JSON.stringify([state.id,available.id,state.slot]):'';
     const ids=[state.main,...state.slots].filter(Boolean);
     const changed=state.id!==project||state.slot!==slot||JSON.stringify(ids)!==JSON.stringify(slots);
     if(changed||key!==next){
       storeFields();
+      discard();
       const opening=state.id!==project;
       if(opening){
         last=pending=null;
@@ -162,8 +219,13 @@ export function installSkinExport(root,getState){
       }
       if(!opening&&slots.length<2&&ids.length>1)all.checked=true;
       project=state.id;slot=state.slot;slots=ids;key=next;
-      for(const id of ids)if(!config(id))configs.set(id,{slot:id,name:'',normalFrom:'',colorFrom:'',
-        material:true,normal:true,smooth:true,metal:true,flip:false,height:'0',included:true});
+      const binding=state.doc?.paint?.wtBinding;
+      if(opening&&binding)bundle.value=binding.id;
+      for(const id of ids)if(!config(id)){
+        const pair=binding?.slots?.find(([name])=>name===id);
+        configs.set(id,{slot:id,name:pair?id:'',normalFrom:pair?.[1]||'',colorFrom:pair?(pair[2]??id):'',
+          material:!binding,normal:true,smooth:true,metal:true,flip:!!binding,height:'0',included:!binding||!!pair});
+      }
       if(opening)restoreLast();
       restore();renderList();tiles.replaceChildren();stop();if(config(slot))describe();
     }else controls();
@@ -172,7 +234,7 @@ export function installSkinExport(root,getState){
       if(request.id!==state.id||request.revision!==state.revision||request.config!==snapshot()){
         pending=null;stop('工程、贴图组或设置已变化，请重新核对');
       }else if(key){
-        pending=null;controls();launch(request.exporting);
+        pending=null;controls();launch(request.exporting,request.destination);
       }else if(!state.active){
         pending=null;stop('4K 预览未完成，请检查任务状态');
       }
@@ -180,6 +242,10 @@ export function installSkinExport(root,getState){
   }
   function prepare(state,id){
     const item=config(id),job=state.ready;
+    const paint=state.doc?.paint;
+    if(paint?.wtBinding){
+      if(item.material&&!item.normalFrom)throw Error(id+' · 未找到唯一的材质源名，请填写 _n 源名');
+    }
     const other=id===state.main?null:job.textureSetBakes?.[id];
     const report=id===state.main?job.paintReport:other?.report;
     if(!report||report.draft||report.revision!==job.revision||report.protectedTexelsWritten||report.uv_unchanged===false)
@@ -195,22 +261,27 @@ export function installSkinExport(root,getState){
       throw Error(id+' · '+item.base.name+' 是空文件，请换用完整 DDS');
     if(item.material&&!(item.smooth&&item.metal&&item.normal)&&!item.base)
       throw Error(id+' · 请先选择同尺寸的原 _n.dds');
-    return {...item,width,height,urls,hashes:report.files,strength,flipY:item.flip,
+    return {...item,wtLayout:!!paint?.wtBinding,width,height,urls,hashes:report.files,strength,flipY:item.flip,
       write:{smooth:item.smooth,metal:item.metal,normal:item.normal}};
   }
-  function launch(exporting){
-    sync();if(work||!key)return;
+  function launch(exporting,destination){
+    sync();if(work)return;
+    discard();
     try{
       storeFields();
-      const state=getState(),job=state.ready;
-      const sets=(exporting?selected():[slot]).map(id=>prepare(state,id));
+      const names=exporting?selected():[slot],state=getState(),job=state.previewFor(names);
+      const sets=names.map(id=>prepare({...state,ready:job},id));
       const plan=exporting?planFor(sets):null;
+      if(destination){
+        if(sets.some(set=>set.width!==4096||set.height!==4096))throw Error('直装需要当前修订的 4K 贴图');
+        plan.name=destination.name;
+      }
       const {width,height}=sets[0];
       tiles.replaceChildren();
       const active=work=new Worker(new URL('./chromove-wt-worker.mjs',import.meta.url),{type:'module'});
       controls();output.textContent='正在准备 '+slot+'…';
       active.onerror=()=>stop('无法启动 DDS 导出，请检查本地渲染组件');
-      active.onmessage=({data})=>{
+      active.onmessage=async({data})=>{
         if(work!==active)return;
         if(data.error){stop(data.error);return;}
         if(data.status){output.textContent=data.status;return;}
@@ -222,19 +293,43 @@ export function installSkinExport(root,getState){
         }
         if(!data.done)return;
         const latest=getState();
-        if(latest.id!==state.id||latest.ready?.id!==job.id||latest.slot!==state.slot){
+        if(latest.id!==state.id||latest.previewFor(names)?.id!==job.id||latest.slot!==state.slot){
           tiles.replaceChildren();stop('当前修订或贴图组已变，请重新生成');return;
         }
         if(!data.archive){stop(slot+' · '+width+' × '+height+' · 通道预览完成');return;}
+        if(destination){
+          installing=true;controls();
+          output.textContent='正在写入 UserSkins · '+plan.name+'…';
+          try{
+            const bytes=new Uint8Array(await data.archive.arrayBuffer());
+            if(work!==active||!dialog.open)return;
+            const now=getState();
+            if(now.id!==state.id||now.revision!==state.revision||now.previewFor(names)?.id!==job.id||
+              destination.config!==snapshot())throw Error('工程或设置已变化，请重新直装');
+            const reply=await window.arachneDesktop.wtPlugin('install-direct',{source:destination.source,name:plan.name,bytes});
+            if(work!==active)return;
+            if(reply.status!=='ok')throw Error(({exists:'目标目录已变化，请重新直装',cancelled:'已取消安装',
+              rejected:'安装失败，请核对 DDS、BLK、目录权限和磁盘空间',busy:'正在安装，请稍后再试'})[reply.status]||sourceMessage(reply.status));
+            remember();
+            stop('已直装 '+reply.count+' 张 4K DDS 和 '+plan.name+'.blk · '+reply.dest);
+          }catch(error){if(work===active)stop(error.message);}
+          finally{installing=false;controls();}
+          return;
+        }
         const a=document.createElement('a');a.href=URL.createObjectURL(data.archive);a.download=data.file;
         document.body.append(a);a.click();a.remove();setTimeout(()=>URL.revokeObjectURL(a.href),60000);
         remember();
+        if(install&&window.arachneDesktop?.wtPlugin){
+          saved={archive:data.archive,id:state.id,job:job.id,names,settings:snapshot(),name:plan.name};
+          install.hidden=false;
+        }
         stop('DDS 与 ZIP 回读通过 · '+data.file+' · '+(data.archive.size/1048576).toFixed(1)+' MiB');
       };
       active.postMessage({sets,plan,selected:slot});
     }catch(error){stop(error.message);}
   }
   root.addEventListener('input',e=>{
+    discard();
     if(!config(slot)||work)return;
     if(e.target===reference){config(slot).base=reference.files[0];find('original').textContent='';}
     if(e.target===template){loading++;hints();}
@@ -257,6 +352,26 @@ export function installSkinExport(root,getState){
       output.textContent='已回贴到 '+origin.slot+' · 新建颜色与透明度填充层，可撤销';
     }catch(error){output.textContent=error.message;}
   };
+  const localTemplate=find('localTemplate');
+  if(localTemplate&&window.arachneDesktop?.wtLocal){
+    localTemplate.hidden=false;
+    localTemplate.onclick=async()=>{
+      if(work||pending)return;
+      const ticket=++loading,before=project;
+      localTemplate.disabled=true;
+      try{
+        const result=await window.arachneDesktop.wtLocal('template');
+        if(!result||ticket!==loading||work||pending||before!==project||!dialog.open)return;
+        if(result.status!=='template')throw Error(sourceMessage(result.status));
+        parseBLK(result.text);
+        template.value=result.text;
+        if(!bundle.value)bundle.value=result.name.replace(/\.blk$/i,'');
+        find('advanced').open=true;hints();describe();
+        output.textContent='已读入 '+result.name+'，请核对源名和输出清单';
+      }catch(error){if(ticket===loading)output.textContent=error.message;}
+      finally{localTemplate.disabled=false;}
+    };
+  }
   find('import').onchange=async e=>{
     const file=e.target.files[0],ticket=++loading;
     if(!file)return;
@@ -274,20 +389,48 @@ export function installSkinExport(root,getState){
   async function exportGame(exporting=true){
     sync();if(work||pending)return;
     storeFields();
-    if(key)return launch(exporting);
-    const state=getState();
+    const state=getState(),names=exporting?selected():[slot];
+    if(state.previewFor(names))return launch(exporting);
     try{
       if(exporting)planFor(selected().map(config));
       if(state.active)throw Error('请等待当前任务完成');
-      const request=pending={id:state.id,revision:state.revision,config:snapshot(),posting:true,exporting};
+      const request=pending={id:state.id,revision:state.revision,config:snapshot(),posting:true,exporting,names};
       controls();
-      const ok=await state.preview();
+      const ok=await state.preview(names);
       if(request!==pending)return;
       request.posting=false;
       if(!ok){pending=null;stop('无法生成 4K 预览');return;}
       sync();
     }catch(e){pending=null;stop(e.message);}
   }
+  async function directInstall(){
+    sync();if(work||pending||installing||!dialog.open)return;
+    discard();storeFields();
+    const state=getState(),names=selected(),configText=snapshot();
+    const request={id:state.id,revision:state.revision,config:configText,names,posting:true,locating:true,exporting:true};
+    try{
+      if(state.active)throw Error('请等待当前任务完成');
+      const plan=planFor(names.map(config));
+      pending=request;controls();
+      const source=await installation();
+      if(pending!==request)return;
+      const prepared=await window.arachneDesktop.wtPlugin('install-plan',{source,name:plan.name});
+      if(pending!==request)return;
+      if(prepared.status!=='ok')throw Error(sourceMessage(prepared.status));
+      const now=getState();
+      if(now.id!==request.id||now.revision!==request.revision||snapshot()!==configText)
+        throw Error('工程或设置已变化，请重新直装');
+      request.destination={source,name:prepared.name,config:configText};
+      request.locating=false;controls();
+      if(!now.previewFor(names)&&!await now.preview(names))throw Error('无法生成 4K 预览');
+      if(pending!==request)return;
+      request.posting=false;sync();
+    }catch(error){
+      if(pending&&pending!==request)return;
+      pending=null;stop(error.message);
+    }
+  }
+  if(direct)direct.onclick=directInstall;
   sync.quick=()=>{
     sync();storeFields();
     if(!last){output.textContent='请先确认本工程的 DDS 设置。外部文件需重新核对。';return;}
@@ -300,6 +443,6 @@ export function installSkinExport(root,getState){
   };
   inspect.onclick=()=>exportGame(false);save.onclick=()=>exportGame(true);
   cancel.onclick=()=>{const preview=pending&&!pending.exporting;pending=null;stop(preview?'已取消通道预览':'已取消导出');};
-  dialog.addEventListener('close',()=>{loading++;pending=null;stop();tiles.replaceChildren();});
+  dialog.addEventListener('close',()=>{discard();loading++;pending=null;stop();tiles.replaceChildren();});
   return sync;
 }

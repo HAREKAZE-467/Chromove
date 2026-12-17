@@ -109,6 +109,38 @@ try{
     await page.reload();const model=page.locator('.editor-viewport[data-state=ready]').first();await model.waitFor({timeout:35000});
     await menu('编辑','design-catalog');await field('类型').selectOption('decal');
     await btn('关联源稿').first().click();
+    await dialog.getByText(/原稿校验通过/).waitFor({timeout:10000});
+    await dialog.getByText('查看素材引用与版本').click();
+    await dialog.getByText('内容摘要 '+imported.asset.id).waitFor();
+    await dialog.getByText('查看素材引用与版本').click();
+    console.log('PASS embedded original integrity and reference details');
+    await api('/api/personal-library/saveImages',{revision:(await api('/api/personal-library')).revision,
+      projectId:doc.id,projectRevision:badges.revision,patches:{[imported.asset.id]:{name:'badge'}}});
+    await dialog.getByText('本机来源',{exact:true}).click();
+    await btn('关联个人库原图').click();
+    await dialog.getByText(/个人库 · badge · 与工程一致/).waitFor();
+    await btn('解除来源').click();
+    await dialog.getByText(/工程已嵌入图片/).waitFor();
+    const states=await page.evaluate(async({asset,project})=>{
+      const {readSource,sourceLink}=await import('/chromove-source-links.mjs');
+      const folder=await navigator.storage.getDirectory();
+      const handle=await folder.getFileHandle('original.png',{create:true});
+      const save=async bytes=>{const w=await handle.createWritable();await w.write(bytes);await w.close();};
+      await save(await (await fetch('/api/projects/'+project+'/paint/assets/'+asset)).blob());
+      await sourceLink(project,asset,{kind:'file',handle,name:handle.name});
+      const inspect=async()=> (await readSource(await sourceLink(project,asset),asset)).status;
+      const same=await inspect();
+      await save(new Uint8Array([1,2,3]));
+      const changed=await inspect();
+      await folder.removeEntry(handle.name);
+      const missing=await inspect();
+      await sourceLink(project,asset,null);
+      return [same,changed,missing];
+    },{asset:imported.asset.id,project:doc.id});
+    assert.deepEqual(states,['same','changed','missing']);
+    assert.equal((await api(root)).revision,badges.revision);
+    await dialog.getByText('本机来源',{exact:true}).click();
+    console.log('PASS isolated library match, external handle changed/missing and detach');
     const targets=dialog.locator('.instance-row input[type=checkbox]');
     await targets.nth(2).check();await targets.nth(4).check();
     assert.equal(await dialog.locator('.instance-row input:checked').count(),3);

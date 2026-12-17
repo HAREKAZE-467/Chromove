@@ -56,8 +56,10 @@ export function adjustEdge(p,aspect,axis,side,distance,vector,cropping){
 }
 
 export function followSurface(p,hit){
+  // Dragging a view-projected decal translates its origin only.
+  if(p.mapping==='view')return {center:hit.point,normal:p.normal,up:p.up};
   const from=new Vector3(...p.normal).normalize(),normal=new Vector3(...hit.normal).normalize();
-  if(from.dot(normal)<=.05)return null;
+  if(from.dot(normal)<-.5)return null;
   // Transport the previous up vector by the shortest rotation. Camera changes
   // should not spin the image when moving across adjacent triangles.
   const up=new Vector3(...p.up).projectOnPlane(from).normalize()

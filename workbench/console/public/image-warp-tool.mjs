@@ -36,7 +36,11 @@ export function createImageWarpTool({stage,canvas,parameters,signal,context,prev
     input.onkeydown=event=>{if(event.key==='Enter'){event.stopPropagation();input.blur();}};
     return input;
   });
-  toolbar.append(startButton,mode,density,insertColumn,insertRow,...coords,applyButton,resetButton,cancelButton,notice);
+  const pin=button('锁定点',()=>edit({action:'togglePin'}));
+  const protect=button('保护邻域',()=>edit({action:'protectArea'}));
+  protect.title='锁定选中点和相邻一圈控制点';
+  const unlock=button('全部解锁',()=>edit({action:'clearPins'}));
+  toolbar.append(startButton,mode,density,insertColumn,insertRow,...coords,pin,protect,unlock,applyButton,resetButton,cancelButton,notice);
   parameters.append(toolbar);enhanceSelectMenu(mode);enhanceSelectMenu(density);
   const overlay=svg('svg','document-layout-overlay document-warp-overlay');
   const grid=svg('path','document-warp-grid'),influence=svg('path','document-warp-influence');
@@ -75,15 +79,25 @@ export function createImageWarpTool({stage,canvas,parameters,signal,context,prev
     if(!active)return;
     const working=!!draft;
     startButton.hidden=working;startButton.disabled=!state.enabled;
-    mode.disabled=resetButton.disabled=!working;
+    const pins=draft?.view.warp.pins??[],locked=pins.includes(draft?.view.index);
+    pin.hidden=!working;protect.hidden=!working||!['mesh','smooth'].includes(draft.view.warp.mode);
+    unlock.hidden=!pins.length;
+    pin.textContent=locked?'解锁点':'锁定点';pin.setAttribute('aria-pressed',String(locked));
+    mode.disabled=resetButton.disabled=!working||!!pins.length;
+    syncSelectMenu(mode);
+    insertColumn.disabled=insertRow.disabled=!!pins.length;
     cancelButton.disabled=!working;
     applyButton.disabled=!draft?.view.changed;
     notice.textContent=working?(draft.view.invalid?'控制点不能交叉或使网格折叠':'拖动控制点 · Enter 应用 · Esc 取消'):state.reason;
     const smooth=working&&draft.view.warp.mode==='smooth';
-    density.disabled=!smooth;syncSelectMenu(density);
+    density.disabled=!smooth||!!pins.length;syncSelectMenu(density);
+    if(working&&!draft.view.invalid){
+      const warning=draft.view.stretch>=1.5?' · 局部拉伸约 '+draft.view.stretch.toFixed(2)+' 倍':'';
+      notice.textContent=(pins.length?'已锁 '+pins.length+' 点 · 更改网格前请先解锁':notice.textContent)+warning;
+    }
     density.parentElement.hidden=!smooth;
     insertColumn.hidden=insertRow.hidden=!smooth;
-    for(const input of coords)input.hidden=!working;
+    for(const input of coords){input.hidden=!working;input.disabled=locked;}
     if(!working)return;
     const {warp,index}=draft.view,placement=draft.placement,project=canvasCoordinates(canvas).toLocal(stage.getBoundingClientRect());
     const {points,lines,influence:ring,density:uniformDensity}=projectWarpOverlay(warp,index,placement.parameters,canvasMatrix(project));
@@ -101,6 +115,9 @@ export function createImageWarpTool({stage,canvas,parameters,signal,context,prev
     for(const [i,handle] of handles.entries()){
       handle.setAttribute('r',i===index?'6':'4');
       handle.classList.toggle('is-active',i===index);
+      handle.toggleAttribute('data-pinned',pins.includes(i));
+      handle.style.fill=pins.includes(i)?'#e6972d':'';
+      handle.style.cursor=pins.includes(i)?'pointer':'';
       handle.setAttribute('cx',points[i][0]);handle.setAttribute('cy',points[i][1]);
     }
     for(const [i,input] of coords.entries()){
@@ -180,7 +197,7 @@ export function createImageWarpTool({stage,canvas,parameters,signal,context,prev
   stage.addEventListener('pointerup',event=>{
     if(pointer!==event.pointerId)return;
     event.preventDefault();event.stopImmediatePropagation();
-    draft.view=draft.session.command({action:'endDrag'});release();
+    draft.view=draft.session.command({action:'endDrag'});release();layout();
   },{capture:true,signal});
   for(const type of ['pointercancel','lostpointercapture'])stage.addEventListener(type,event=>{
     if(pointer===event.pointerId)cancel();

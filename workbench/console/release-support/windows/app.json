@@ -1,7 +1,7 @@
 {
   "name": "chromove-desktop",
   "productName": "Chromove 随形布色",
-  "version": "0.1.5",
+  "version": "0.1.6",
   "private": true,
   "type": "module",
   "main": "main.mjs",

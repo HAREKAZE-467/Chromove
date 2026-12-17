@@ -1,4 +1,5 @@
 // SPDX-License-Identifier: GPL-3.0-only
+import {computeAgentPlan} from './native-compute.mjs';
 import path from 'node:path';
 import {execFile} from 'node:child_process';
 import {paintToolsExecutable} from './paint-tools.mjs';
@@ -65,11 +66,31 @@ export async function agentPlan(doc,{revision,name,args}){
       }
     }
   }
+  if(name==='chromove_component'){
+    const layer=requireTarget(doc.paint.layers[args.layer]);
+    requireTarget(!layer.locked);q.layer=layer.id;
+  }
+  if(name==='chromove_plan'||name==='chromove_copy_layer'){
+    const book=doc.paint.designSystem?.versions;
+    const entry=requireTarget(book?.items[args.plan]);
+    requireTarget(entry.id!==book.active&&entry.state);
+    q.source=entry.id;
+    if(name==='chromove_copy_layer')q.layer=requireTarget(entry.state.layers[args.layer]).id;
+    else if(args.operation==='open')requireTarget(entry.kind==='plan');
+  }
   if(name==='chromove_poster'){
     const ids=Object.keys(doc.paint.imageDocuments??{});
     q.source=requireTarget(ids[args.source]);q.second=requireTarget(ids[args.second]);
   }
-  const cli=process.env.CHROMOVE_CLI||path.join(path.dirname(paintToolsExecutable()),process.platform==='win32'?'arachne.exe':'arachne');
+  const bundled=path.join(path.dirname(paintToolsExecutable()),process.platform==='win32'?'arachne.exe':'arachne');
+  if(!process.env.CHROMOVE_CLI||path.resolve(process.env.CHROMOVE_CLI)===bundled){
+    const plan=await computeAgentPlan(q);
+    if(plan){
+      if(plan.revision!==revision||!plan.body||typeof plan.route!=='string')throw Error('操作版本不符');
+      return plan;
+    }
+  }
+  const cli=process.env.CHROMOVE_CLI||bundled;
   return new Promise((resolve,reject)=>{
     const child=execFile(cli,['--json','agent-plan'],{timeout:15000,windowsHide:true,maxBuffer:16*1024*1024},(e,out)=>{
       if(e)return reject(Error('Rust CLI 未生成操作，请核对版本、参数和笔触长度'));

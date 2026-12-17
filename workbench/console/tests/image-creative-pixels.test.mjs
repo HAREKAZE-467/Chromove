@@ -5784,3 +5784,43 @@ print('native')
   if(outcome.trim()==='unbuilt')t.skip('build the native paint kernel to run translated rectangle parity checks');
   else assert.equal(outcome.trim(),'native');
 });
+
+test('4G locks survive reopen, constrain coupled corners and participate in history',()=>{
+  let saved;
+  const draft=createImageWarpDraft({mode:'perspective'});
+  try{
+    const pinned=draft.command({action:'togglePin'});
+    assert.deepEqual(pinned.warp.pins,[0]);assert.equal(pinned.changed,true);
+    assert.deepEqual(draft.command({action:'coordinate',axis:0,value:800}).warp.points[0],[0,0]);
+    draft.command({action:'startDrag',point:[1,0],index:1});
+    const moved=draft.move([.85,.01],false);
+    draft.command({action:'endDrag'});
+    assert.deepEqual(moved.warp.points[0],[0,0]);assert.notEqual(moved.warp.points[1][0],1);
+    saved=moved.warp;
+    assert.equal(draft.command({action:'switch',mode:'smooth'}).warp.mode,'perspective');
+  }finally{draft.close();}
+  const next=createImageWarpDraft({mode:'mesh',original:saved});
+  try{
+    assert.equal(next.view().changed,false);
+    assert.deepEqual(next.view().warp.pins,[0]);
+    assert.equal(next.command({action:'clearPins'}).warp.pins,undefined);
+    assert.deepEqual(next.command({action:'travel',redo:false}).warp,saved);
+    assert.equal(next.command({action:'travel',redo:true}).warp.pins,undefined);
+  }finally{next.close();}
+  for(const pins of [[8],[1,1],[-1],[1.5],[2,0]])assert.equal(validImageWarp({...saved,pins}),false);
+});
+test('4G protected mesh keeps an exact patch while perimeter stretches',()=>{
+  const original=createSmoothMesh(4),draft=createImageWarpDraft({mode:'smooth',original});
+  try{
+    const click=i=>{draft.command({action:'startDrag',index:i,point:original.points[i]});draft.command({action:'endDrag'});};
+    click(12);
+    const fixed=draft.command({action:'protectArea'}).warp;
+    assert.deepEqual(fixed.pins,[6,7,8,11,12,13,16,17,18]);
+    assert.deepEqual(draft.command({action:'resize',cells:2}).warp,fixed);
+    click(0);
+    const stretched=draft.command({action:'coordinate',axis:0,value:-1024});
+    assert.equal(stretched.invalid,false);assert.ok(stretched.stretch>=1.5);
+    for(const index of fixed.pins)assert.deepEqual(stretched.warp.points[index],original.points[index]);
+    assert.deepEqual(warpPoint(stretched.warp,[.5,.5]),[.5,.5]);
+  }finally{draft.close();}
+});

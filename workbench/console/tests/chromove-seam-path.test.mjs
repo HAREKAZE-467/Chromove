@@ -74,6 +74,11 @@ test('seam-aware split and smoothing use the unfolded controls',()=>{
   const after=route(mid.geometry,12);
   assert.equal(mid.geometry.anchors.length,3);
   near(before.paths[0].anchors.at(-1).point,after.paths[0].anchors.at(-1).point);
+  for(const fraction of [.25,.75]){
+    const inserted=editSeamAnchor(path,0,'split',before.segments,fraction);
+    const divided=route(inserted.geometry,12);
+    near(before.paths[0].anchors.at(-1).point,divided.paths[0].anchors.at(-1).point);
+  }
   const smooth=editSeamAnchor(path,0,'smooth',before.segments);
   near(smooth.geometry.anchors[0].outgoing,[.31/3,.27/3]);
 });

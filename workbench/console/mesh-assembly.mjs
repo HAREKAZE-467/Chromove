@@ -1,8 +1,7 @@
 // The native planner handles frames, selection partitions and node identity.
 // This adapter reuses the workbench's polygon writer and undoable GLB recipe.
-import {spawnSync} from 'node:child_process';
+import {compute} from './native-compute.mjs';
 import {Box3,Matrix4,Vector3} from 'three';
-import {paintToolsExecutable} from './paint-tools.mjs';
 import {deletionStep} from './mesh-delete.mjs';
 import {meshCapacity} from './mesh-capacity.mjs';
 import {editTopology,topologyTypes,topologyParts} from './mesh-topology-edit.mjs';
@@ -44,10 +43,7 @@ function planScene(doc,op,centers,parts){
     ({name,mesh,children,matrix,translation,rotation,scale}));
   const {type,node,nodes:ids,mode,offset}=op;
   const input=JSON.stringify({nodes,roots:doc.scenes[doc.scene??0].nodes,centers,parts,edit:{type,node,nodes:ids,mode,offset}});
-  const result=spawnSync(paintToolsExecutable(),['mesh-assembly'],{input,encoding:'utf8',maxBuffer:64*1024*1024,windowsHide:true});
-  if(result.error)throw result.error;
-  if(result.status!==0)throw Error(result.stderr.trim()||'无法处理选中的网格');
-  return JSON.parse(result.stdout);
+  return compute('mesh-assembly',Buffer.from(input));
 }
 
 function cloneFace(face,remap=id=>id){

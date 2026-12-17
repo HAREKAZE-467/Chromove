@@ -1,5 +1,4 @@
-import {spawnSync} from 'node:child_process';
-import {paintToolsExecutable} from './paint-tools.mjs';
+import {compute} from './native-compute.mjs';
 
 const index=i=>Number.isSafeInteger(i)&&i>=0;
 export function deletionStep({operation:op,index:step,preview,beforeModifiers},count){
@@ -44,11 +43,7 @@ export function deleteMeshParts(op,{doc,changed,hidden,part,primitiveCount,index
     return {mode,selected,rows:mode==='face'?mesh.triFaces:mesh.renderIds,
       polygons:mode==='face'?[]:Array.from(mesh.faces.values(),face=>face.map(c=>c.id))};
   });
-  const result=spawnSync(paintToolsExecutable(),['mesh-delete'],{input:JSON.stringify(inputs),
-    encoding:'utf8',maxBuffer:64*1024*1024,windowsHide:true});
-  if(result.error)throw result.error;
-  if(result.status!==0)throw Error(result.stderr.trim()||'删除网格元素失败');
-  const removed=JSON.parse(result.stdout),empty=new Set();
+  const removed=compute('mesh-delete',inputs),empty=new Set();
   for(const [i,{primitive}] of op.parts.entries()){
     const mesh=part(node,primitive),keys=mode==='face'?null:Array.from(mesh.faces.keys());
     for(const id of removed[i])mesh.faces.delete(keys?keys[id]:id);
