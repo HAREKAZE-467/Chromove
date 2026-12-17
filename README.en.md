@@ -10,7 +10,7 @@
 
 Where should Nagato’s face sit so a change in the surface angle won’t distort it? Can you still read the lettering along the wing from an oblique view? With the model as your canvas, you can check both as you work.
 
-**0.1.6 public test**　Search a local War Thunder installation, import vehicles, wrap decals around surfaces, erase in the UV view and install 4K skins. New desktop plugin interfaces require the full ZIP for this upgrade. Extract it to a new folder. In-app updates remain available for future compatible releases. [Changelog in Chinese](CHANGELOG.md)
+**0.1.6 public test**　Search a local War Thunder installation, import vehicles, wrap decals around surfaces, erase in the UV view and install 4K skins. On 0.1.5, use Check for updates, download and restart. Choose a parent folder and launch the updated app from the new directory. Earlier versions require the portable ZIP. [Changelog in Chinese](CHANGELOG.md)
 
 ## From Arachne to Chromove
 

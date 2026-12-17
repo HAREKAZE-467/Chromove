@@ -11,7 +11,8 @@ import metadata from '../release-support/windows/app.json' with {type:'json'};
 import {windowsSigning} from './windows-signing.mjs';
 import {windowsMenuIcons} from './windows-menu-icons.mjs';
 import {APP_VERSION,PACKAGE_VERSION} from '../public/app-version.mjs';
-import {generateUpdate,signingKey} from './update-release.mjs';
+import {signingKey} from './update-release.mjs';
+import {generateDesktopUpdate} from './windows-desktop-update.mjs';
 import {stagePlugins} from './stage-wt-plugins.mjs';
 import {stageWorkbench} from './stage-workbench.mjs';
 import {Data,NtExecutable,NtExecutableResource,Resource} from 'resedit';
@@ -134,7 +135,7 @@ try{
     'resources/workspace/workbench/console/arachne_paint.dll'])signer.sign(path.join(bundle,file));
   if(signing){
     await copy(path.join(bundle,'bin','arachne.exe'),path.join(consoleOut,'arachne.exe'));
-    await generateUpdate({workspace,output,host:info,key:signing.key,
+    await generateDesktopUpdate({bundle,output,host:info,key:signing.key,
       channel:process.env.CHROMOVE_UPDATE_CHANNEL||'preview',
       notes:process.env.CHROMOVE_UPDATE_NOTES||''});
   }
