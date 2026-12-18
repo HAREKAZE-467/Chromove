@@ -78,7 +78,28 @@ try{
     await wt('fixed').check();
     assert.match(await wt('manifest').textContent(),/panelB_c_dmg.*dds/);
     assert.match(await wt('save').innerText(),/生成 4K/);
-    await wt('save').click();await wt('cancel').click();assert.match(await wt('status').innerText(),/取消/);
+    // Lose the HTTP response after the server has created the preview. A retry
+    // must keep its request id so that the server can return the same job.
+    await page.evaluate(()=>{
+      const original=window.fetch;
+      window.previewAttempts=[];
+      window.fetch=async(url,options)=>{
+        const response=await original(url,options);
+        if(new URL(url,location.href).pathname.endsWith('/paint/preview')&&options?.method==='POST'){
+          window.previewAttempts.push(JSON.parse(options.body).requestId);
+          if(window.previewAttempts.length===1&&response.ok){
+            await response.arrayBuffer();
+            throw new TypeError('Failed to fetch');
+          }
+        }
+        return response;
+      };
+    });
+    await wt('save').click();
+    await page.waitForFunction(()=>window.previewAttempts.length===2);
+    const attempts=await page.evaluate(()=>window.previewAttempts);
+    assert.ok(attempts[0]);assert.equal(attempts[0],attempts[1]);
+    await wt('cancel').click();assert.match(await wt('status').innerText(),/取消/);
     await until(async()=>!(await wt('inspect').isDisabled()),'4K 合成');
     const template='name:t="user"\nset_tex { from:t="panelA_c*" to:t="design.tga" param:t="camo_skin_tex" }\n'+
       'replace_tex{from:t="panelA_n*" to:t="surface.dds"}\n'+
@@ -122,6 +143,30 @@ try{
     assert.deepEqual(pixel('detail.dds'),[56,115,206,255]);
     assert.ok(pixel('surface.dds').every((v,i)=>Math.abs(v-[51,128,102,128][i])<=1));
     assert.equal((await api(route)).revision,doc.revision);assert.deepEqual(errors,[]);
+    let droppedFile=false;
+    await page.route('**/jobs/*/files/paint/**',async route=>{
+      if(!droppedFile){droppedFile=true;await route.abort('failed');}
+      else await route.continue();
+    });
+    const templateDownload=page.waitForEvent('download',{timeout:90000});
+    await wt('templateZip').click();
+    const wtItem=await templateDownload;
+    assert.equal(wtItem.suggestedFilename(),'two_sets-UserSkins.zip');
+    assert(droppedFile);
+    const nested=await readFile(await wtItem.path());
+    const folderFiles=[];
+    for(let o=0;nested.readUInt32LE(o)===0x04034b50;){
+      const size=nested.readUInt32LE(o+18),n=nested.readUInt16LE(o+26);
+      const start=o+30+n,file=nested.toString('utf8',o+30,start);
+      folderFiles.push(file);
+      const bytes=inflateRawSync(nested.subarray(start,start+size));
+      assert.equal(crc32(bytes),nested.readUInt32LE(o+14));
+      assert(bytes.equals(files.get(file.slice('two_sets/'.length))));
+      o=start+size;
+    }
+    assert.deepEqual(folderFiles,[...files.keys()].map(f=>'two_sets/'+f));
+    await page.unroute('**/jobs/*/files/paint/**');
+    console.log('PASS WT template folder, lost job response and interrupted file transfer');
     // Use files on disk: the browser driver only accepts buffers up to 50 MiB.
     const {writeFile}=await import('node:fs/promises');
     const {join}=await import('node:path');

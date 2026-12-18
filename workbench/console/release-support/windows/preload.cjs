@@ -30,6 +30,7 @@ async function wtPlugin(action,request){
 contextBridge.exposeInMainWorld('arachneDesktop',Object.freeze({
   ...(process.platform==='win32'?{openTitleMenu:(group,items,x,y,sequence)=>ipcRenderer.invoke('arachne:title-menu',group,items,x,y,sequence)}:{}),
   ...(process.platform==='win32'?{
+    fileCommand:label=>ipcRenderer.invoke('chromove:file-command',label),
     wtLocal:action=>ipcRenderer.invoke('chromove:wt-local',action),
     wtPlugin,
     wtSearch:(source,query,offset)=>ipcRenderer.invoke('chromove:wt-search',source,query,offset)

@@ -85,7 +85,7 @@ function buildMenus(){
       command('打开工程文件…','importArchive'),separator,command('保存工程','save','CmdOrCtrl+S'),
       command('另存为工程…','saveProjectCopy','CmdOrCtrl+Shift+S'),command('导出工程文件 (.arcd)','createBackup'),command('下载工程文件…','downloadBackup'),
       command('工程详情…','projectDetails'),command('导出…','export','CmdOrCtrl+Alt+E'),separator,
-      {label:'显示工程目录',click:()=>void shell.openPath(service.data)},{label:'退出',role:'quit'}
+      {label:'显示工程目录',click:()=>void showProjectDirectory(main)},{label:'退出',role:'quit'}
     ]},
     {label:'编辑',submenu:[
       command('撤销','undo','CmdOrCtrl+Z'),command('重做','redo','CmdOrCtrl+Shift+Z'),separator,
@@ -98,6 +98,27 @@ function buildMenus(){
     {label:'窗口',submenu:[command('工作区布局…','workspaceLayouts'),separator,{label:'最小化',role:'minimize'},{label:'切换全屏',role:'togglefullscreen'},{label:'关闭窗口',role:'close'}]}
   ];
   Menu.setApplicationMenu(Menu.buildFromTemplate(menu));
+}
+
+// Resolve the current project in the service's own data root. The renderer
+// can request a command, never an arbitrary path or shell argument.
+async function showProjectDirectory(win){
+  try{
+    const url=new URL(win.webContents.getURL());
+    const id=url.searchParams.get('project');
+    const projects=await fs.promises.realpath(path.join(service.data,'projects'));
+    let folder=projects;
+    if(id&&/^[\w-]{1,100}$/.test(id)){
+      const target=await fs.promises.realpath(path.join(projects,id));
+      if(path.dirname(target)!==projects||!(await fs.promises.stat(path.join(target,'project.json'))).isFile())
+        throw Error('工程目录无效');
+      folder=target;
+    }
+    const error=await shell.openPath(folder);
+    if(error)throw Error(error);
+  }catch(e){
+    if(!win.isDestroyed())await dialog.showMessageBox(win,{type:'error',message:'无法打开工程目录',detail:e.message});
+  }
 }
 
 function bindTitleMenus(win){
@@ -114,6 +135,12 @@ function bindTitleMenus(win){
     }
     return {icon:icons.get(key)};
   }
+  ipcMain.handle('chromove:file-command',async(event,label)=>{
+    if(win.isDestroyed()||event.sender!==win.webContents||event.senderFrame!==win.webContents.mainFrame||
+        !sameOrigin(event.senderFrame?.url))return;
+    if(label==='显示工程目录')await showProjectDirectory(win);
+    else if(label==='退出')win.close();
+  });
   ipcMain.handle('arachne:title-menu',async(event,group,items,x,y,sequence)=>{
     const trusted=()=>!win.isDestroyed()&&event.sender===win.webContents&&
       event.senderFrame===win.webContents.mainFrame&&sameOrigin(win.webContents.getURL());

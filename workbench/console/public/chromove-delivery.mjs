@@ -6,7 +6,7 @@ const tasks={
   maps:['贴图 PNG · ZIP','默认导出颜色贴图。需要 DDS 和 BLK 时，请选「游戏涂装 DDS」。'],
   pbr:['PBR 材质 · ZIP','默认导出全部贴图组和八张独立贴图，可另选 RGBA 通道组合。'],
   game:['游戏涂装 · DDS',window.arachneDesktop?.wtPlugin?
-    '4K 直装会把 DDS 和 BLK 写入 UserSkins，同名自动另存。普通导出可下载 ZIP。':
+    '一键导出战争雷霆模板可下载独立涂装文件夹。4K 直装写入 UserSkins，同名自动另存。':
     '颜色贴图 _c 与可选材质贴图 _n，连同 BLK 一起下载为 ZIP。'],
   texture:['工程贴图 · ZIP','按材质槽整理贴图及工程文件。游戏用 DDS 请选游戏涂装。'],
   model:['三维模型 · GLB','嵌入当前模型和全部已绘制材质的 4K 贴图。'],
@@ -45,7 +45,7 @@ export function installDelivery({syncTransfer,exportProject,state}){
       try{
         task=localStorage.getItem(key()+'.'+workArea);
         if(!task&&workArea==='material')task=localStorage.getItem(key());
-        game=!!localStorage.getItem('chromove-game-export-v1:'+doc.id);
+        game=!!doc.paint?.wtBinding||!!localStorage.getItem('chromove-game-export-v1:'+doc.id);
       }catch{}
       if(!Object.hasOwn(tasks,task)){
         task=workArea==='drawing'?'image':workArea==='modeling'?'render':game?'game':'maps';

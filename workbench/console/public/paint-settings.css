@@ -79,3 +79,19 @@
 #chromove-update .update-mode [aria-pressed=true]{color:#f0ae82;opacity:1}
 #settings-dialog #settings-title+small+button,.workbench-status .update-ready{color:#e7a47d;cursor:pointer;font-size:12px}
 #welcome-version[role=button],.workbench-status [data-stat=version][role=button]{cursor:pointer;pointer-events:auto}
+
+/* The editor status bar and caption have fixed dimensions. The update dialog
+   has independent rows, including when a long retry action wraps. */
+#chromove-update{box-sizing:border-box;width:min(440px,calc(100vw - 24px));max-height:calc(100dvh - 24px);overflow:auto;margin:auto}
+#chromove-update>header,#chromove-update>footer{
+  position:static;inset:auto;display:flex;width:auto;height:auto;min-height:0;max-height:none;
+  padding:0;border:0;background:transparent;overflow:visible;white-space:normal;flex-wrap:wrap;
+  -webkit-app-region:no-drag;
+}
+#chromove-update>header{margin:0 0 14px;justify-content:space-between}
+#chromove-update>footer{margin:16px 0 0;justify-content:flex-start}
+#chromove-update button{flex:none;min-height:32px;max-width:100%;height:auto;white-space:normal;line-height:1.4;margin:0}
+#chromove-update .update-mode button{flex:1 0 auto}
+#settings-dialog>header>div:has(#settings-title){align-items:center;flex-wrap:wrap;gap:4px 10px;min-width:0}
+#settings-dialog>header:has(#settings-title){height:auto}
+#settings-dialog #settings-title+small+button{white-space:nowrap;flex:none}

@@ -1,0 +1,35 @@
+// SPDX-License-Identifier: GPL-3.0-only
+// Produce a cumulative patch against a clean portable installation, never
+// against a previous patch. The base remains available across slot changes.
+import fs from 'node:fs/promises';
+import path from 'node:path';
+import {randomUUID} from 'node:crypto';
+import {pathToFileURL} from 'node:url';
+import {generateUpdate,signingKey} from './update-release.mjs';
+import {compare,ensure,readJson} from '../update-format.mjs';
+
+export async function publishPatch({resources,workspace,output,key,updateKey,channel='preview',notes=''}){
+  const base=await readJson(path.join(resources,'build-info.json'));
+  ensure(base.platform==='windows-x64'&&base.updateProtocol===2,'旧桌面端请先发布兼容的完整桌面更新');
+  ensure(base.updateKey===updateKey,'基线签名公钥不匹配');
+  const metadata=await fs.readFile(path.join(workspace,'workbench/console/public/app-version.mjs'),'utf8');
+  const version=metadata.match(/^export const APP_VERSION='([^']+)';\r?$/m)?.[1];
+  ensure(compare(version,base.version)>0,'补丁版本必须高于桌面基线');
+  const target=await fs.realpath(workspace),baseline=await fs.realpath(path.join(resources,'workspace'));
+  ensure(target!==baseline,'请使用独立发布工作区');
+  const dest=path.resolve(output);
+  for(const dir of [baseline,target]){
+    const rel=path.relative(dir,dest);
+    ensure(rel==='..'||rel.startsWith('..'+path.sep)||path.isAbsolute(rel),'补丁输出必须在工作区外');
+  }
+  await fs.mkdir(dest,{recursive:true});
+  const host={...base,buildId:randomUUID(),version};
+  return generateUpdate({workspace:target,output:dest,host,key,channel,notes,base:{...base,root:baseline}});
+}
+if(process.argv[1]&&import.meta.url===pathToFileURL(process.argv[1]).href){
+  const [resources,workspace,output]=process.argv.slice(2);
+  ensure(resources&&workspace&&output,'用法：node scripts/windows-workspace-patch.mjs <原版 resources> <目标 workspace> <输出目录>');
+  const signed=await signingKey(process.env.CHROMOVE_UPDATE_KEY);
+  const m=await publishPatch({resources,workspace,output,...signed,channel:process.env.CHROMOVE_UPDATE_CHANNEL,notes:process.env.CHROMOVE_UPDATE_NOTES});
+  console.log('Signed cumulative patch',m.baseVersion,'->',m.version,'changed',m.files.filter(f=>f.packed).length,'bytes',m.length);
+}

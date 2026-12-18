@@ -1,4 +1,5 @@
 // SPDX-License-Identifier: GPL-3.0-only
+import {previewBytes} from './local-preview-request.mjs';
 import {gameArchive} from './chromove-wt-archive.mjs';
 
 function tile(bytes,width,height,channel){
@@ -28,16 +29,9 @@ async function bake(set,group,zip,show){
     const n=pixels(w,h);
     const canvas=new OffscreenCanvas(w,h),ctx=canvas.getContext('2d',{willReadFrequently:true});
     async function read(key,gray=false){
-      const url=new URL(urls[key],self.location.href);
-      if(!urls[key]||url.origin!==location.origin)throw Error('缺少贴图 '+key);
-      const response=await fetch(url);
-      if(!response.ok)throw Error('无法读取当前 4K 预览，请重新生成');
-      const blob=await response.blob(),hash=hashes?.[url.pathname.split('/').at(-1)];
-      if(hash){
-        const digest=await crypto.subtle.digest('SHA-256',await blob.arrayBuffer());
-        if(Array.from(new Uint8Array(digest),v=>v.toString(16).padStart(2,'0')).join('')!==hash)
-          throw Error('预览文件校验失败，请重新生成');
-      }
+      const url=urls[key],hash=url&&hashes?.[new URL(url,location.href).pathname.split('/').at(-1)];
+      const bytesPNG=await previewBytes(url,hash,set.slot+' · '+key);
+      const blob=new Blob([bytesPNG],{type:'image/png'});
       const bitmap=await createImageBitmap(blob,{colorSpaceConversion:'none',premultiplyAlpha:'none'});
       try{
         if(bitmap.width!==w||bitmap.height!==h)throw Error('预览贴图尺寸不一致');
@@ -101,6 +95,6 @@ self.onmessage=async({data})=>{
       report('正在解压回读 ZIP，校验文件名和 CRC…');
     }
     const archive=zip?await zip.finish():null;
-    postMessage({done:true,archive,file:plan?plan.name+'.zip':null});
+    postMessage({done:true,archive,file:plan?plan.name+(plan.templateFolder?'-UserSkins':'')+'.zip':null});
   }catch(error){postMessage({error:error.message});}
 };

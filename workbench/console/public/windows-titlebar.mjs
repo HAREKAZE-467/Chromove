@@ -20,7 +20,12 @@ if(openMenu){
     const button=document.createElement('button');
     button.type='button';button.textContent=label;
     button.insertAdjacentHTML('afterbegin',workspaceIcons[nativeExtraIcons[label]]);
-    button.onclick=()=>window.arachneDesktop.fileCommand(label);
+    if(!window.arachneDesktop.fileCommand)continue;
+    button.onclick=async()=>{
+      file.open=false;
+      try{await window.arachneDesktop.fileCommand(label);}
+      catch{document.getElementById('status').textContent='桌面命令未完成，请重试';}
+    };
     fileContent.append(button);
   }
   let sequence=0,actions=[];

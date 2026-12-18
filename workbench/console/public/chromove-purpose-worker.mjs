@@ -1,4 +1,5 @@
 // SPDX-License-Identifier: GPL-3.0-only
+import {previewBytes} from './local-preview-request.mjs';
 import {checkedArchive,crc} from './chromove-wt-archive.mjs';
 import {planFiles,safeStem} from './chromove-export-plan.mjs';
 const status=message=>postMessage({message});
@@ -17,17 +18,7 @@ async function encode(size,raw,kind){
   const packed=await bytes(new Response(new Blob([raw]).stream().pipeThrough(new CompressionStream('deflate'))));
   return bytes(new Blob([new Uint8Array([137,80,78,71,13,10,26,10]),chunk('IHDR',header),chunk('IDAT',packed),chunk('IEND',new Uint8Array())]));
 }
-async function retrieve(url,hash){
-  if(!url||new URL(url,location.href).origin!==location.origin)throw Error('缺少预览贴图，请重新生成');
-  const r=await fetch(url);
-  if(!r.ok)throw Error('无法读取贴图，请重新生成预览');
-  const data=await bytes(r);
-  if(hash){
-    const digest=new Uint8Array(await crypto.subtle.digest('SHA-256',data));
-    if(Array.from(digest,v=>v.toString(16).padStart(2,'0')).join('')!==hash)throw Error('贴图校验失败，请重新生成');
-  }
-  return data;
-}
+const retrieve=(url,hash)=>previewBytes(url,hash,'导出贴图 · '+(url?.split('/').at(-1)||'未知通道'));
 async function texture(file,size,rgba){
   const {urls,hashes}=file.source;
   const get=async key=>{

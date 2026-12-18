@@ -7,7 +7,7 @@ import {stage,offlineIndex,discover,plan,mirror} from './update-transfer.mjs';
 const defaults={channel:'preview',mode:'check',locked:false,mirror:'',backup:''};
 const empty={version:APP_VERSION,enabled:false,settings:defaults,phase:'idle',history:[]};
 const option=s=>Object.fromEntries(Object.keys(defaults).map(k=>[k,s[k]??defaults[k]]));
-export function updateCenter({host,dir,root,version=APP_VERSION,locate=discover,transfer=stage}){
+export function updateCenter({host,dir,root,baseRoot=root,version=APP_VERSION,locate=discover,transfer=stage}){
   let job=null,offer=null,progress={phase:'idle'},mutating=false,revision=0;
   const save=async s=>{await atomic(stateFile(dir),s);revision++;};
   const slots=path.join(dir,'slots');
@@ -24,7 +24,7 @@ export function updateCenter({host,dir,root,version=APP_VERSION,locate=discover,
     // A concurrent commit can finish while enumerating history. Never pair
     // an old pending slot with the new idle state.
     if(snapshot!==revision)return status();
-    return {version,enabled:true,settings:option(s),problem:s.problem,history,previous,pending,current,
+    return {version,enabled:true,canImport:true,settings:option(s),problem:s.problem,history,previous,pending,current,
       checked:s.checked,busy:!!job,...progress,offer:offer?.summary};
   }
   function start(work){
@@ -37,6 +37,7 @@ export function updateCenter({host,dir,root,version=APP_VERSION,locate=discover,
   function allowed(s,m){
     ensure(!s.locked&&!s.pending&&!s.trial,'请先解锁或取消待切换版本');
     ensure(compare(m.version,version)>0,'只允许升级，降级请切换到保留的版本');
+    ensure(m.protocol!==2||m.baseBuildId===host.buildId&&m.baseVersion===host.version,'补丁基线不匹配，请先安装对应的桌面版');
     ensure(m.buildId!==host.buildId&&m.buildId!==s.active,'不可覆盖当前版本');
   }
   async function prepare(s,source,signal,full=false){
@@ -44,7 +45,7 @@ export function updateCenter({host,dir,root,version=APP_VERSION,locate=discover,
     allowed(s,m);
     const report=(received,total,phase='download')=>{progress={phase,received,total};};
     report(0,full||source.offline?m.length:source.summary.bytes);
-    try{await transfer({...source,dir,root,signal,progress:report,full});}
+    try{await transfer({...source,dir,root,baseRoot,signal,progress:report,full});}
     catch(e){
       // Re-plan on retry if the installed files changed or became unreadable.
       if(!signal.aborted)delete source.delta;
@@ -59,13 +60,13 @@ export function updateCenter({host,dir,root,version=APP_VERSION,locate=discover,
   }
   async function check(s,signal,automatic){
     offer=null;
-    const found=await locate(host,option(s),signal),{m}=found;
+    const found=await locate(host,{...option(s),currentVersion:version},signal),{m}=found;
     const newer=compare(m.version,version)>0;
     if(newer)progress={phase:'plan'};
-    const delta=newer?await plan(root,m,signal):null;
+    const delta=newer?await plan(root,m,signal,baseRoot):null;
     const bytes=delta?.bytes??0;
     signal.throwIfAborted();
-    offer={...found,delta,summary:{version:m.version,notes:m.notes,bytes,total:m.length,newer}};
+    offer={...found,delta,summary:{version:m.version,notes:m.notes,bytes,total:m.length,newer,patch:m.protocol===2}};
     s.checked=Date.now();
     if(automatic&&newer&&s.mode==='auto'&&!s.locked){
       // Commit the scheduled check together with the pending slot. An interrupted
@@ -137,7 +138,7 @@ export function updateCenter({host,dir,root,version=APP_VERSION,locate=discover,
   async function auto(){
     if(job||mutating)return;
     const snapshot=revision,s=await state(dir);
-    if(snapshot===revision&&!job&&!mutating&&!s.pending&&!s.trial&&!s.locked&&['check','auto'].includes(option(s).mode)&&(!s.checked||Date.now()-s.checked>=6*3600000))
+    if(snapshot===revision&&!job&&!mutating&&!s.pending&&!s.trial&&!s.locked&&['check','auto'].includes(option(s).mode)&&(!offer||!s.checked||s.checked>Date.now()||Date.now()-s.checked>=6*3600000))
       return start(signal=>check(s,signal,true));
   }
   return {status,action,auto,stop:()=>job?.abort()};
@@ -149,7 +150,7 @@ export async function installedUpdates(data){
     const host=await readJson(path.join(resources,'build-info.json'));
     if(host.updateKey&&uuid.test(host.buildId)){
       const dir=path.join(path.dirname(data),'updates',host.buildId);
-      return updateCenter({host,dir,root:path.resolve(import.meta.dirname,'../..')});
+      return updateCenter({host,dir,baseRoot:path.join(resources,'workspace'),root:path.resolve(import.meta.dirname,'../..')});
     }
   }
   return {status:()=>({...empty,message:resources?'此安装包未配置发布公钥':'源码工作台由 Git 管理，请在桌面版更新'}),

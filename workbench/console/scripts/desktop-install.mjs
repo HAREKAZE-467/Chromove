@@ -6,6 +6,7 @@ import {constants} from 'node:fs';
 import path from 'node:path';
 import {decode,checkTree,ensure,readJson,renameUpdate,verified,compare} from './update-format.mjs';
 
+const label=m=>m.version==='0.1.7-alpha.1'?'0.1.6 v2':m.version;
 const storage='workbench/console/work-storage.mjs';
 const installer='workbench/console/desktop-install.mjs';
 export function portableFiles(m){
@@ -31,7 +32,7 @@ export async function installPortable({workspace,host,parent,progress=()=>{}}){
   const folder=await fs.realpath(parent);
   ensure(path.isAbsolute(folder)&&!/^[/\\]{2}/.test(folder)&&
     (await fs.lstat(folder)).isDirectory(),'请选择本机文件夹');
-  const output=path.join(folder,'Chromove-'+m.version+'-Windows-x64');
+  const output=path.join(folder,'Chromove-'+label(m).replaceAll(' ','-')+'-Windows-x64');
   ensure(!await fs.lstat(output).catch(e=>{if(e.code!=='ENOENT')throw e;}),'该目录已有同名版本，请选择其他位置');
   const vol=await fs.statfs(folder);
   ensure(vol.bavail*vol.bsize>m.total,'可用空间不足，请更换安装位置');
@@ -69,7 +70,7 @@ export async function offerDesktopUpdate(){
   if(!win.isVisible())await new Promise(resolve=>{win.once('show',resolve);win.once('closed',resolve);});
   if(win.isDestroyed())return;
   const answer=await dialog.showMessageBox(win,{type:'info',title:'Chromove 桌面更新',
-    message:'完成 Chromove '+m.version+' 桌面更新',
+    message:'完成 Chromove '+label(m)+' 桌面更新',
     detail:'新版桌面和插件已下载。请选择安装位置，在新文件夹中安装并校验。旧版和工程会保留。暂不安装时，当前窗口仍使用旧桌面，部分功能不可用。重开应用可继续。',
     buttons:['选择安装位置','稍后'],defaultId:0,cancelId:1,noLink:true});
   if(answer.response!==0)return;

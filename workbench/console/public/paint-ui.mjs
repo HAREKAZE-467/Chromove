@@ -1,3 +1,4 @@
+import {localRequest} from './local-preview-request.mjs';
 import {confirmReplacements} from './chromove-master.mjs';
 import {checkCandidate} from './chromove-candidate.mjs';
 import {openMaterialTool} from './material-viewport-tools.mjs';
@@ -439,6 +440,10 @@ async function api(url,data,signal,assistant=false){
   if(id){projectWrites.set(id,(projectWrites.get(id)||0)+1);syncSlowWriteIndicator();}
   try{
     let response;
+    if(url.endsWith('/preview')&&data?.requestId){
+      const options={method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(data),signal};
+      return await localRequest(url,options,'提交 4K 预览',responseJson);
+    }
     if(url.endsWith('/paint/assets')&&data?.data instanceof Blob){
       const {data:png,...options}=data;
       if(png.size>24*1024*1024)throw Error('PNG 不能超过 24 MiB');
@@ -3559,10 +3564,11 @@ async function refresh({signal}={}){
   if(!doc)return;
   const {revision}=doc,generation=projectGeneration,sequence=++refreshSequence;
   const headers=snapshotTag?.revision===revision?{'If-None-Match':snapshotTag.value}:{};
-  const response=await fetch(route()+'?knownRevision='+revision+'&jobProgress=1',{headers,cache:'no-store',signal});
+  const {response,payload}=await localRequest(route()+'?knownRevision='+revision+'&jobProgress=1',
+    {headers,signal},'读取工程任务',async response=>({response,payload:response.status===304?null:await responseJson(response)}));
   if(generation!==projectGeneration||sequence<appliedRefresh)return;
   if(response.status===304){appliedRefresh=sequence;await refreshGeometry();return;}
-  const {document,jobs:next,jobProgress}=await responseJson(response);
+  const {document,jobs:next,jobProgress}=payload;
   const returnedRevision=document?.revision??revision;
   if(generation!==projectGeneration||sequence<appliedRefresh||returnedRevision<doc.revision)return;
   let updatedJob;

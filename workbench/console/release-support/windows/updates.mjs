@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-only
 import path from 'node:path';
 import {pathToFileURL} from 'node:url';
-import {readFile} from 'node:fs/promises';
+import {readFile,copyFile,lstat,constants} from 'node:fs/promises';
 
 // Keep the trust root and the slot selector in the original portable host.
 // The renderer never supplies a path, a key, an address or an executable.
@@ -21,7 +21,7 @@ export async function startDesktop({resources,baseRoot,launch,signal}){
       const expected=slot??host;
       ensure(service.version===expected.version,'工作台版本与更新包不符');
       // The Rust supervisor has already verified both version and build UUID.
-      const center=updateCenter({host,dir,root,version:expected.version});
+      const center=updateCenter({host,dir,root,baseRoot:base,version:expected.version});
       return {service,center,root,confirm:async()=>{
         if(slot&&(await state(dir)).trial===slot.buildId)await boot(dir,host,'confirm');
       }};
@@ -45,7 +45,18 @@ export function bindUpdates({win,ipcMain,trust,center,restart}){
     if(stopped||!trust(event)||!center)return {enabled:false};
     if(action==='status')return center.status();
     if(!win.isFocused())throw Error('请返回工作台操作');
-    if(action==='restart'){
+    if(action==='offline'){
+      const {dialog}=await import('electron');
+      const pick=await dialog.showOpenDialog(win,{title:'选择签名更新包',properties:['openFile'],
+        filters:[{name:'Chromove 更新包',extensions:['arcupdate','arcpatch']}]});
+      if(pick.canceled||!pick.filePaths.length||stopped||!trust(event))return center.status();
+      const file=pick.filePaths[0];
+      await center.action({action:'offline'},async(dest,limit)=>{
+        const info=await lstat(file);
+        if(!info.isFile()||info.size>limit)throw Error('更新包文件无效');
+        await copyFile(file,dest,constants.COPYFILE_EXCL);
+      });
+    }else if(action==='restart'){
       const s=await center.status();
       if(!s.pending||s.busy)throw Error('请先完成更新下载');
       restart();

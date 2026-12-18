@@ -131,7 +131,7 @@ impl Workbench {
     }
 }
 
-pub(crate) fn app_version() -> &'static str {
+fn embedded_version() -> &'static str {
     include_str!("../public/app-version.mjs")
         .lines()
         .find_map(|line| {
@@ -139,6 +139,34 @@ pub(crate) fn app_version() -> &'static str {
                 .strip_suffix("';")
         })
         .expect("APP_VERSION missing")
+}
+
+// A verified workspace patch can reuse the baseline native binaries. Only
+// adopt its version inside an activated slot, never in a portable install.
+fn patch_version(exe: &Path) -> Option<String> {
+    let slot = exe.ancestors().nth(4)?;
+    let build: Build = serde_json::from_value(read_json(&slot.join("build-info.json")).ok()?).ok()?;
+    if build.patch_base_version.as_deref()? != embedded_version()
+        || slot.file_name()?.to_str()? != build.build_id
+        || Uuid::parse_str(&build.build_id).is_err()
+        || !slot.join("index.json").is_file()
+    {
+        return None;
+    }
+    let app = fs::read_to_string(exe.parent()?.join("public/app-version.mjs")).ok()?;
+    let version = app.lines().find_map(|line| {
+        line.strip_prefix("export const APP_VERSION='")?
+            .strip_suffix("';")
+    })?;
+    (version == build.version).then_some(build.version)
+}
+
+pub(crate) fn app_version() -> &'static str {
+    static VERSION: std::sync::OnceLock<Option<String>> = std::sync::OnceLock::new();
+    VERSION
+        .get_or_init(|| env::current_exe().ok().and_then(|exe| patch_version(&exe)))
+        .as_deref()
+        .unwrap_or_else(embedded_version)
 }
 
 pub(crate) fn read_json(file: &Path) -> Result<Value> {
@@ -165,6 +193,7 @@ pub(crate) fn user_root() -> Result<PathBuf> {
 #[serde(rename_all = "camelCase")]
 struct Build {
     version: String,
+    patch_base_version: Option<String>,
     build_id: String,
 }
 

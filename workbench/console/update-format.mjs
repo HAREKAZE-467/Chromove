@@ -53,20 +53,24 @@ export function decode(bytes,host,channel){
   const key=createPublicKey(host.updateKey);
   ensure(key.asymmetricKeyType==='ed25519'&&verify(null,Buffer.from(payload),key,Buffer.from(signature,'base64')),'更新签名无效');
   const m=JSON.parse(payload);
-  ensure(m.protocol===1&&m.host===1&&m.storage===1&&Array.isArray(m.read)&&m.read.includes(1)&&m.read?.includes(2),'需完整安装新版桌面端，保留原环境');
+  ensure([1,2].includes(m.protocol)&&m.host===1&&m.storage===1&&Array.isArray(m.read)&&m.read.includes(1)&&m.read?.includes(2),'需完整安装新版桌面端，保留原环境');
   ensure(m.platform===host.platform&&channels.includes(m.channel)&&(!channel||channel===m.channel),'更新平台或渠道不符');
   ensure(typeof m.buildId==='string'&&uuid.test(m.buildId)&&typeof m.notes==='string'&&m.notes.length<=16000);
   compare(m.version,m.version);
   ensure(m.channel!=='stable'||!m.version.includes('-'));
   ensure(Array.isArray(m.files)&&m.files.length>0&&m.files.length<=40000);
+  if(m.protocol===2){
+    ensure(uuid.test(m.baseBuildId)&&m.baseBuildId!==m.buildId&&compare(m.version,m.baseVersion)>0,'补丁基线无效');
+  }
   let offset=bytes.length+4,total=0;
   const names=new Set();
   const files=m.files.map(([name,size,hash,packed,exec])=>{
     checkPath(name);
+    ensure(m.protocol!==2||!/^desktop\//i.test(name),'桌面组件请使用完整更新');
     const key=name.normalize('NFC').toLowerCase();
     ensure(!names.has(key),'更新路径冲突');names.add(key);
     ensure(Number.isSafeInteger(size)&&size>=0&&size<=256*1024**2&&/^[a-f0-9]{64}$/.test(hash)
-      &&Number.isSafeInteger(packed)&&packed>0&&typeof exec==='boolean');
+      &&Number.isSafeInteger(packed)&&(packed>0||m.protocol===2&&packed===0)&&typeof exec==='boolean');
     const file={name,size,hash,packed,exec,offset};
     offset+=packed;total+=size;return file;
   });
@@ -133,10 +137,11 @@ export async function slotInfo(dir,host,id,check=false){
   const root=path.join(dir,'slots',id);
   ensure((await fs.lstat(root)).isDirectory());
   const m=decode(await fs.readFile(path.join(root,'index.json')),host);
-  ensure(m.buildId===id);
+  ensure(m.buildId===id&&(m.protocol!==2||m.baseBuildId===host.buildId&&m.baseVersion===host.version),'补丁基线不匹配');
   if(check){
     const info=await readJson(path.join(root,'build-info.json'));
-    ensure(info.buildId===id&&info.version===m.version&&info.platform===m.platform,'本地构建信息损坏');
+    ensure(info.buildId===id&&info.version===m.version&&info.platform===m.platform&&
+      info.patchBaseVersion===(m.protocol===2?m.baseVersion:undefined),'本地构建信息损坏');
     await checkTree(path.join(root,'workspace'),m);
   }
   return {version:m.version,buildId:id,notes:m.notes,channel:m.channel};

@@ -1,11 +1,11 @@
 # Windows 便携版快速使用
 
-**已安装 0.1.5**　保存工程后，在「设置 → 检查更新」中点击「检查更新」，然后选择「下载更新 → 重启并切换」。看到「完成 Chromove 0.1.6 桌面更新」时，选择一个可写的上级目录，等待校验，点击「启动新版」。此次包含新的桌面接口，完成这一步才能使用载具插件。请从新目录的 Chromove.exe 启动，原来的快捷方式仍指向旧目录。旧目录和个人工程保留。
+**已安装 0.1.5 或 0.1.6**　保存工程，在“设置 → 检查更新”下载并重启。旧版可能显示兼容版本号 `0.1.7-alpha.1`，对应本页的 **0.1.6 v2**。重启后按提示选择一个可写的上级目录，完成安装并启动新版。请更新旧快捷方式，今后从新目录启动，才能使用升级后的更新器。
 
 在发布页选择名称包含 Windows-x64 的 ZIP。将压缩包与 SHA256SUMS.txt 下载到同一目录。在该目录打开 PowerShell 核对校验值。
 
 ```powershell
-Get-FileHash -Algorithm SHA256 -LiteralPath .\Chromove-0.1.6-Windows-x64.zip
+Get-FileHash -Algorithm SHA256 -LiteralPath .\Chromove-0.1.6-v2-Windows-x64.zip
 Get-Content .\SHA256SUMS.txt
 ```
 

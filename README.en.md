@@ -2,7 +2,7 @@
 
 **Design liveries directly on 3D models.** Rotate the model to judge the composition, paint masks along its contours, and refine edges in the 2D texture view. Chromove started with War Thunder liveries and also supports surface design for vehicles, props, and other 3D assets.
 
-[Download the Windows x64 Alpha](https://github.com/HAREKAZE-467/Chromove/releases/tag/v0.1.6) · [Report an issue](https://github.com/HAREKAZE-467/Chromove/issues/new) · [Build instructions (Chinese)](docs/build.md) · [中文说明](README.md)
+[Download the Windows x64 Alpha](https://github.com/HAREKAZE-467/Chromove/releases/tag/v0.1.7-alpha.1) · [Report an issue](https://github.com/HAREKAZE-467/Chromove/issues/new) · [Build instructions (Chinese)](docs/build.md) · [中文说明](README.md)
 
 ![Chromove with the J-35 Nagato Shiromuku livery in a metallic finish](docs/images/Chromove-J35.png)
 
@@ -10,7 +10,7 @@
 
 Where should Nagato’s face sit so a change in the surface angle won’t distort it? Can you still read the lettering along the wing from an oblique view? With the model as your canvas, you can check both as you work.
 
-**0.1.6 public test**　Search a local War Thunder installation, import vehicles, wrap decals around surfaces, erase in the UV view and install 4K skins. On 0.1.5, use Check for updates, download and restart. Choose a parent folder and launch the updated app from the new directory. Earlier versions require the portable ZIP. [Changelog in Chinese](CHANGELOG.md)
+**0.1.6 v2** adds War Thunder template ZIP export, offline updates and small patches. It fixes the project folder command, update layout and preview transfer retries. In 0.1.5 or 0.1.6, check for updates and choose the build marked 0.1.7-alpha.1. Finish installation after restart and launch from the new directory.
 
 ## From Arachne to Chromove
 
@@ -39,7 +39,7 @@ Manual editing requires no AI account. You can connect your own provider or use 
 
 ## Try your first decal
 
-1. Under **Assets** on the [release page](https://github.com/HAREKAZE-467/Chromove/releases/tag/v0.1.6), download `Chromove-0.1.6-Windows-x64.zip` and `SHA256SUMS.txt`. Verify the SHA-256, extract the entire ZIP to a new directory, and open `Chromove.exe`.
+1. Under **Assets** on the [release page](https://github.com/HAREKAZE-467/Chromove/releases/tag/v0.1.7-alpha.1), download `Chromove-0.1.6-v2-Windows-x64.zip` and `SHA256SUMS.txt`. Verify the SHA-256, extract the entire ZIP to a new directory, and open `Chromove.exe`.
 2. Open the sample project, switch to the dual view, and drag a transparent PNG onto the model.
 3. Drag inside the frame to move the decal, drag a corner to resize, or drag the round handle to rotate. Press `Ctrl + T` for Free Transform, `Enter` to confirm, or `Esc` to cancel.
 4. Rotate the model and check the edges in 2D. Save a project copy before exporting textures.

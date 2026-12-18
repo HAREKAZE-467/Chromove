@@ -7,7 +7,7 @@ import {promisify} from 'node:util';
 import {gzip} from 'node:zlib';
 import {pipeline} from 'node:stream/promises';
 import {createReadStream,createWriteStream} from 'node:fs';
-import {asset,decode,ensure,sha,walk} from '../update-format.mjs';
+import {asset,compare,decode,ensure,sha,verified,walk} from '../update-format.mjs';
 
 const compress=promisify(gzip);
 const publicPem=key=>createPublicKey(key).export({type:'spki',format:'pem'});
@@ -23,22 +23,27 @@ export async function signingKey(file){
 
 // Offsets are relative to a single range-capable release asset. The adjacent
 // signed index lets clients plan without first downloading the archive.
-export async function generateUpdate({workspace,output,host,key,notes='',channel='preview'}){
+export async function generateUpdate({workspace,output,host,key,notes='',channel='preview',base:baseline}){
   const {buildId,version,platform}=host;
   const base=asset(channel,platform);
+  if(baseline)ensure(baseline.updateProtocol===2&&baseline.platform===platform&&baseline.updateKey===host.updateKey&&
+    compare(version,baseline.version)>0&&baseline.buildId!==buildId,'补丁基线不匹配');
   const files=[],tmp=await fs.mkdtemp(path.join(output,'.update-'));
-  const body=path.join(tmp,'content'),archive=base+'.arcupdate';
+  const body=path.join(tmp,'content'),archive=base+(baseline?'.arcpatch':'.arcupdate');
   try{
     const handle=await fs.open(body,'wx');
     try{
       for(const name of (await walk(workspace)).sort()){
         const file=path.join(workspace,name),data=await fs.readFile(file);
-        const packed=await compress(data);
-        files.push([name,data.length,sha(data),packed.length,!!((await fs.stat(file)).mode&0o111)]);
-        await handle.writeFile(packed);
+        const hash=sha(data),exec=!!((await fs.stat(file)).mode&0o111);
+        const reuse=baseline&&await verified(baseline.root,{name,size:data.length,hash,exec});
+        const packed=reuse?null:await compress(data);
+        files.push([name,data.length,hash,packed?.length??0,exec]);
+        if(packed)await handle.writeFile(packed);
       }
     }finally{await handle.close();}
-    const payload=JSON.stringify({protocol:1,host:1,storage:1,read:[1,2],buildId,version,platform,channel,notes,files});
+    const mode=baseline?{protocol:2,baseVersion:baseline.version,baseBuildId:baseline.buildId}:{protocol:1};
+    const payload=JSON.stringify({...mode,host:1,storage:1,read:[1,2],buildId,version,platform,channel,notes,files});
     const signature=sign(null,Buffer.from(payload),key).toString('base64');
     const bytes=Buffer.from(JSON.stringify({payload,signature}));
     const manifest=decode(bytes,host,channel);
@@ -48,7 +53,7 @@ export async function generateUpdate({workspace,output,host,key,notes='',channel
     await pipeline(createReadStream(body),createWriteStream(dest,{flags:'a'}));
     ensure((await fs.stat(dest)).size===manifest.length,'更新包长度不匹配');
     await fs.copyFile(dest,path.join(output,archive),fs.constants.COPYFILE_EXCL);
-    await fs.writeFile(path.join(output,base+'.json'),bytes,{flag:'wx'});
+    await fs.writeFile(path.join(output,base+(baseline?'.patch.json':'.json')),bytes,{flag:'wx'});
     return manifest;
   }finally{await fs.rm(tmp,{recursive:true,force:true});}
 }

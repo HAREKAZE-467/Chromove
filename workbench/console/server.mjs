@@ -268,7 +268,16 @@ function receiveMaterialFiles(req,id,{revision,maxBytes,sizeError,formatError,fi
     return importPaintMaps(id,revision,files,scratch,pattern,stroke,ddsSlot,replacement);
   },projectDir(id));
 }
-function file(res,p){if(!fs.existsSync(p)||!fs.statSync(p).isFile()){send(res,404,{error:'文件不存在'});return;}res.writeHead(200,{'Content-Type':mime(p),'Cache-Control':'no-cache','X-Content-Type-Options':'nosniff'});fs.createReadStream(p).pipe(res);}
+function file(res,p){
+  const info=fs.statSync(p,{throwIfNoEntry:false});
+  if(!info?.isFile()){send(res,404,{error:'文件不存在'});return;}
+  res.writeHead(200,{'Content-Type':mime(p),'Content-Length':info.size,'Cache-Control':'no-cache','X-Content-Type-Options':'nosniff'});
+  // A disappearing preview or a cancelled reader must not take down the service.
+  void pipeline(fs.createReadStream(p),res).catch(error=>{
+    if(error.code!=='ERR_STREAM_PREMATURE_CLOSE'&&error.code!=='ECONNRESET')
+      console.warn('工作台文件读取中断',path.basename(p),error.code);
+  });
+}
 async function verifyExportPreview(res,doc,previewId){
   if(!previewId)throw Error('缺少已确认的 4K 预览');
   if(res.destroyed)return false;

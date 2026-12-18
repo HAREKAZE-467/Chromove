@@ -1,4 +1,4 @@
-import {APP_VERSION} from './app-version.mjs';
+import {DISPLAY_VERSION} from './app-version.mjs';
 import {projectTemplates} from './project-templates.mjs';
 import {bindRecentActions,projectDate,recentProjects} from './paint-project-picker.mjs';
 import {workspaceIcons} from './workspace-icons.mjs';
@@ -10,7 +10,7 @@ export function setupProjectWelcome({list,open,current,canOpen,newProject}){
   const resume=byId('welcome-resume'),none=byId('welcome-none');
   let request=0,startupView=false;
 
-  byId('welcome-version').textContent='v'+APP_VERSION;
+  byId('welcome-version').textContent='v'+DISPLAY_VERSION;
   for(const [key,{label,icon,hint}] of Object.entries(projectTemplates)){
     const button=document.createElement('button');
     button.type='button';button.textContent=label;

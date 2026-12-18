@@ -1,5 +1,5 @@
 import {monitorTextures} from './texture-resources.mjs';
-import {APP_VERSION} from './app-version.mjs';
+import {DISPLAY_VERSION} from './app-version.mjs';
 import {createContextActions,panelSummary} from './area-chrome.mjs';
 import {sameDeliveryCamera} from './paint-delivery-options.mjs';
 
@@ -91,7 +91,7 @@ export function setupWorkbenchStatus(workspace,project){
     })));
   });
   const set=(key,text)=>{if(nodes[key].textContent!==text)nodes[key].textContent=text;};
-  set('version','v'+APP_VERSION);
+  set('version','v'+DISPLAY_VERSION);
   monitorTextures(nodes.resources);
   let extras=0,triangles;
   function stats({kind}){

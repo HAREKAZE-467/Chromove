@@ -11,13 +11,15 @@ export function crc(bytes){
   return (v^-1)>>>0;
 }
 export function gameArchive(plan){
-  const zip=checkedArchive([...plan.files,plan.name+'.blk']);
-  return {add:zip.add,async finish(){
+  const prefix=plan.templateFolder?plan.name+'/':'';
+  if(prefix&&(!/^[a-z0-9_][a-z0-9_.-]*$/i.test(plan.name)||prefix.includes('..')))throw Error('模板目录无效');
+  const zip=checkedArchive([...plan.files,plan.name+'.blk'].map(name=>prefix+name));
+  return {add:(name,bytes)=>zip.add(prefix+name,bytes),async finish(){
     const refs=[...new Set(parseBLK(plan.blk).map(e=>e.to))];
     const files=new Set(plan.files);
     if(refs.length!==plan.files.length||refs.some(v=>!files.has(v)||!v.endsWith('.dds')))
       throw Error('贴图文件与 BLK 引用不一致');
-    await zip.add(plan.name+'.blk',new TextEncoder().encode(plan.blk));
+    await zip.add(prefix+plan.name+'.blk',new TextEncoder().encode(plan.blk));
     return zip.finish();
   }};
 }

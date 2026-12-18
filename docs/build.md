@@ -76,3 +76,12 @@ npm run package:win
 打包时由 scripts/windows-desktop-update.mjs 自动加入桌面文件。过渡版本使用 0.1.5 已有的签名工作区和原生窗口初始化入口。原生安装提示只在更新后的桌面窗口出现，网页不能指定目标路径或启动程序。用户选择上级目录后，先在其中的临时目录还原所有文件，检查完整文件清单、散列、版本、公钥和构建编号，再将新目录命名为 Chromove-版本号-Windows-x64。同名目录会拒绝覆盖。当前桌面程序和工程目录保持原样。重启后用户需从新目录启动，旧快捷方式不会自动修改。
 
 若更新试启动失败，原选择器可恢复工作台。如果新目录启动失败，请从旧目录启动，在安装提示选择稍后，再通过检查更新面板回退。两个目录共用用户工程，版本回退不恢复工程内容。测试命令为 node --test workbench/console/tests/chromove-updates.test.mjs workbench/console/tests/chromove-desktop-upgrade.test.mjs。正式发布还需用上一版验证签名、下载、重启及插件可用性。
+
+
+## 0.1.6 v2 工作区补丁
+
+旧版按严格版本顺序选择升级，0.1.6 v2 使用内部标识 0.1.7-alpha.1。安装新宿主后，以其原始 resources 和独立准备的新版本 workspace 生成累计补丁。使用同一仓库外的发布密钥，在 workbench/console 下运行以下命令。
+
+    node scripts/windows-workspace-patch.mjs "<原始 resources>" "<新版 workspace>" "<空输出目录>"
+
+将生成的 .patch.json 和 .arcpatch 同时发布到与新版内部版本对应的标签。签名清单绑定基线构建编号。修改桌面主进程、预加载或宿主更新器时，仍需发布完整的桌面过渡包。

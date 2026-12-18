@@ -10,6 +10,7 @@ export function installSkinExport(root,getState){
   const dialog=root.closest('dialog'),all=find('all'),list=find('list'),template=find('template');
   const choices=new Map(),summary=find('summary'),manifest=find('manifest'),bundle=find('bundle');
   const install=find('install'),direct=find('direct');
+  const templateZip=find('templateZip');
   let installing=false;
   async function installation(){
     const local=window.arachneDesktop.wtLocal;
@@ -98,6 +99,7 @@ export function installSkinExport(root,getState){
     const waiting=!!pending;
     save.disabled=!!work||waiting||!project||!key&&getState().active;
     inspect.disabled=save.disabled;
+    templateZip.disabled=save.disabled||installing;
     if(direct){
       direct.hidden=!window.arachneDesktop?.wtPlugin;
       direct.disabled=save.disabled||installing;
@@ -123,7 +125,16 @@ export function installSkinExport(root,getState){
   function selected(){
     return all.checked&&slots.length>1?slots.filter(id=>config(id).included):[slot];
   }
-  function planFor(items){
+  function planFor(items,templateFolder=false){
+    if(templateFolder){
+      // Supply names for this archive only. Keep custom mappings and editor settings.
+      items=items.map(item=>{
+        if(item.name.trim())return item;
+        const name=(item.colorFrom||item.slot).replace(/\*$/,'');
+        if(!/_c(?:_dmg)?$/i.test(name))throw Error(item.slot+' · 无法推断游戏源名，请先填写贴图名称');
+        return {...item,name};
+      });
+    }
     return buildSkinPlan(items,{choices,bundle:bundle.value,template:template.value,omit:find('omit').checked,
       extras:Array.from(find('extras').files)});
   }
@@ -234,7 +245,7 @@ export function installSkinExport(root,getState){
       if(request.id!==state.id||request.revision!==state.revision||request.config!==snapshot()){
         pending=null;stop('工程、贴图组或设置已变化，请重新核对');
       }else if(key){
-        pending=null;controls();launch(request.exporting,request.destination);
+        pending=null;controls();launch(request.exporting,request.destination,request.templateFolder);
       }else if(!state.active){
         pending=null;stop('4K 预览未完成，请检查任务状态');
       }
@@ -264,14 +275,15 @@ export function installSkinExport(root,getState){
     return {...item,wtLayout:!!paint?.wtBinding,width,height,urls,hashes:report.files,strength,flipY:item.flip,
       write:{smooth:item.smooth,metal:item.metal,normal:item.normal}};
   }
-  function launch(exporting,destination){
+  function launch(exporting,destination,templateFolder=false){
     sync();if(work)return;
     discard();
     try{
       storeFields();
       const names=exporting?selected():[slot],state=getState(),job=state.previewFor(names);
       const sets=names.map(id=>prepare({...state,ready:job},id));
-      const plan=exporting?planFor(sets):null;
+      const plan=exporting?planFor(sets,templateFolder):null;
+      if(templateFolder)plan.templateFolder=true;
       if(destination){
         if(sets.some(set=>set.width!==4096||set.height!==4096))throw Error('直装需要当前修订的 4K 贴图');
         plan.name=destination.name;
@@ -318,12 +330,12 @@ export function installSkinExport(root,getState){
         }
         const a=document.createElement('a');a.href=URL.createObjectURL(data.archive);a.download=data.file;
         document.body.append(a);a.click();a.remove();setTimeout(()=>URL.revokeObjectURL(a.href),60000);
-        remember();
-        if(install&&window.arachneDesktop?.wtPlugin){
+        if(!templateFolder)remember();
+        if(!templateFolder&&install&&window.arachneDesktop?.wtPlugin){
           saved={archive:data.archive,id:state.id,job:job.id,names,settings:snapshot(),name:plan.name};
           install.hidden=false;
         }
-        stop('DDS 与 ZIP 回读通过 · '+data.file+' · '+(data.archive.size/1048576).toFixed(1)+' MiB');
+        stop((templateFolder?'模板已生成，解压到 UserSkins · ':'DDS 与 ZIP 回读通过 · ')+data.file+' · '+(data.archive.size/1048576).toFixed(1)+' MiB');
       };
       active.postMessage({sets,plan,selected:slot});
     }catch(error){stop(error.message);}
@@ -386,15 +398,16 @@ export function installSkinExport(root,getState){
       output.textContent='已读入 '+file.name+'，请核对源名和输出清单';
     }catch(error){output.textContent=error.message;}
   };
-  async function exportGame(exporting=true){
+  templateZip.onclick=()=>exportGame(true,true);
+  async function exportGame(exporting=true,templateFolder=false){
     sync();if(work||pending)return;
     storeFields();
     const state=getState(),names=exporting?selected():[slot];
-    if(state.previewFor(names))return launch(exporting);
+    if(state.previewFor(names))return launch(exporting,null,templateFolder);
     try{
-      if(exporting)planFor(selected().map(config));
+      if(exporting)planFor(selected().map(config),templateFolder);
       if(state.active)throw Error('请等待当前任务完成');
-      const request=pending={id:state.id,revision:state.revision,config:snapshot(),posting:true,exporting,names};
+      const request=pending={id:state.id,revision:state.revision,config:snapshot(),posting:true,exporting,names,templateFolder};
       controls();
       const ok=await state.preview(names);
       if(request!==pending)return;

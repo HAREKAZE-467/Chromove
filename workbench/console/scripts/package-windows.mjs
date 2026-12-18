@@ -10,7 +10,7 @@ import {paintKernelName,paintToolsName} from '../paint-tools.mjs';
 import metadata from '../release-support/windows/app.json' with {type:'json'};
 import {windowsSigning} from './windows-signing.mjs';
 import {windowsMenuIcons} from './windows-menu-icons.mjs';
-import {APP_VERSION,PACKAGE_VERSION} from '../public/app-version.mjs';
+import {APP_VERSION,PACKAGE_VERSION,DISPLAY_VERSION} from '../public/app-version.mjs';
 import {signingKey} from './update-release.mjs';
 import {generateDesktopUpdate} from './windows-desktop-update.mjs';
 import {stagePlugins} from './stage-wt-plugins.mjs';
@@ -22,7 +22,7 @@ const signing=process.env.CHROMOVE_UPDATE_KEY?await signingKey(process.env.CHROM
 if(!signing)console.warn('未配置 CHROMOVE_UPDATE_KEY，本次构建禁用在线更新');
 const output=path.resolve(process.env.ARACHNE_PACKAGE_OUTPUT_DIR||path.join(root,'release'));
 const cache=path.resolve(process.env.ARACHNE_WIN_RUNTIME_CACHE||path.join(os.tmpdir(),'arachne-windows-runtime'));
-const baseName=metadata.productName+'-'+APP_VERSION+'-windows-x64';
+const baseName=metadata.productName+'-'+PACKAGE_VERSION+'-windows-x64';
 const electron='45.3.0';
 const electronArchive=['electron-v'+electron+'-win32-x64.zip','https://github.com/electron/electron/releases/download/v'+electron+'/',
   'b43b532e712a4323f4224627b73808a039c9769fdf7ba1dbc3cb49c1dbfa350b'];
@@ -114,7 +114,7 @@ try{
       version.setProductVersion(PACKAGE_VERSION.split('-')[0],language.lang);
       version.setStringValues(language,{ProductName:metadata.productName,FileDescription:metadata.productName,
         InternalName:'Chromove',OriginalFilename:'Chromove.exe',CompanyName:'Arachne contributors',
-        ProductVersion:APP_VERSION,FileVersion:PACKAGE_VERSION});
+        ProductVersion:DISPLAY_VERSION,FileVersion:PACKAGE_VERSION});
     }
     version.outputToResourceEntries(resourcesPE.entries);
   }
@@ -127,7 +127,7 @@ try{
   const signer=windowsSigning();
   const extensions=await stagePlugins({app,folder:consoleOut,licenses:path.join(resources,'licenses'),
     source:process.env.CHROMOVE_WINDOWS_WT_DIR,key:signing?.key,signer});
-  const info={...extensions,version:APP_VERSION,packageVersion:PACKAGE_VERSION,buildId:randomUUID(),sourceCommit,sourceDirty,platform:'windows-x64',
+  const info={...extensions,updateProtocol:2,displayVersion:DISPLAY_VERSION,version:APP_VERSION,packageVersion:PACKAGE_VERSION,buildId:randomUUID(),sourceCommit,sourceDirty,platform:'windows-x64',
     electron,inputs,updateKey:signing?.updateKey,created:new Date().toISOString()};
   await write(path.join(resources,'build-info.json'),info);
 
