@@ -1,3 +1,4 @@
+import {createContextActions} from './area-chrome.mjs';
 import {workspaceIcons} from './workspace-icons.mjs';
 
 const el=(tag,cls,text)=>{const node=document.createElement(tag);node.className=cls;if(text)node.textContent=text;return node;};
@@ -15,6 +16,19 @@ export function propertyHeading(form,{name,type,icon='fillLayer',scope}){
 }
 
 // Collapse state belongs to each editor instance, never to the paint document.
+let sectionMenu;
+function openSectionMenu(event,form,section,summary){
+  if(event.defaultPrevented||event.target.closest('button,input,textarea,select,[contenteditable]'))return;
+  event.preventDefault();event.stopPropagation();
+  const rows=[...form.querySelectorAll(':scope > details.property-section')].filter(r=>!r.hidden&&r.getClientRects().length);
+  const set=which=>()=>{if(section.isConnected)for(const row of rows)row.open=which==='only'?row===section:which;};
+  sectionMenu??=createContextActions('属性',console.error);
+  sectionMenu.open(event,summary.firstElementChild.textContent,[
+    {label:'仅展开此项',icon:'focus',enabled:rows.some(row=>row.open!==(row===section)),run:set('only')},
+    {label:'全部展开',icon:'plus',enabled:rows.some(row=>!row.open),run:set(true)},
+    {label:'全部收起',icon:'minimize',enabled:rows.some(row=>row.open),run:set(false)}
+  ]);
+}
 export function propertySection(form,id,title,{open=true,hint}={}){
   const states=form.propertySections??={};
   const section=el('details','property-section'),summary=el('summary','property-section-title');
@@ -24,6 +38,7 @@ export function propertySection(form,id,title,{open=true,hint}={}){
   if(hint)summary.append(el('small','property-section-hint',hint));
   const body=el('div','property-section-body');
   section.append(summary,body);
+  summary.addEventListener('contextmenu',e=>openSectionMenu(e,form,section,summary));
   section.addEventListener('toggle',()=>{
     if(!section.isConnected)return;
     states[id]=section.open;

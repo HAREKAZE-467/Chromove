@@ -121,10 +121,27 @@ export function followMenuPointer(menu){
 export function contextPopover(menu){
   let pending;
   function cancel(){pending?.abort();pending=null;}
-  function close(){cancel();if(menu.matches(':popover-open'))menu.hidePopover();}
-  function show(event,position){
+  function close(){cancel();unwatch();if(menu.matches(':popover-open'))menu.hidePopover();}
+  // Localization can change both dimensions after the popover is mounted.
+  // Keep tracking only while open. Never move a dock or the application window.
+  let observer,relayout;
+  function unwatch(){
+    observer?.disconnect();observer=null;
+    if(relayout)window.removeEventListener('resize',relayout);
+    relayout=null;
+  }
+  menu.addEventListener('beforetoggle',e=>{if(e.target===menu&&e.newState==='closed')unwatch();});
+  function show(event,position,reposition){
     cancel();
-    const open=()=>{cancel();if(menu.isConnected){menu.showPopover();position();}};
+    const open=()=>{
+      cancel();if(!menu.isConnected)return;
+      unwatch();menu.showPopover();position();
+      if(reposition&&menu.matches(':popover-open')){
+        relayout=()=>{if(menu.isConnected&&menu.matches(':popover-open'))reposition();else unwatch();};
+        observer=new ResizeObserver(relayout);observer.observe(menu);
+        window.addEventListener('resize',relayout);
+      }
+    };
     if(event.type!=='contextmenu'||!(event.buttons&2)){open();return;}
     pending=new AbortController();
     const options={capture:true,signal:pending.signal};
@@ -134,15 +151,25 @@ export function contextPopover(menu){
   }
   return {show,close};
 }
+// Mirror the actual control and check again at activation time.
+export function controlAction(control,label,icon,shortcut=''){
+  const available=()=>control?.isConnected&&!control.matches(':disabled,[aria-disabled=true]')&&!control.closest('[inert]');
+  return {label,icon,shortcut,enabled:!!available(),run:()=>{if(available())control.click();}};
+}
 export function createContextActions(label,onError,menuClass,parent){
   const menu=document.createElement('div');menu.className='scene-context-menu';if(menuClass)menu.classList.add(menuClass);menu.popover='auto';menu.setAttribute('role','menu');menu.setAttribute('aria-label',label);(parent?.menu||document.body).append(menu);
   menu.tabIndex=-1;followMenuPointer(menu);
   const isOpen=()=>menu.matches(':popover-open');
   const {show,close}=contextPopover(menu);
   const closeTree=parent?.closeTree||close;
-  let child=null,branch=null,filter=null;
+  let child=null,branch=null,filter=null,hoverTimer;
+  const cancelHover=()=>{clearTimeout(hoverTimer);hoverTimer=undefined;};
+  function hoverBranch(button,fn){
+    cancelHover();
+    hoverTimer=setTimeout(()=>{if(isOpen()&&button.matches(':hover'))fn();},child?150:95);
+  }
   function closeChild(){
-    child?.dispose();child=null;branch?.setAttribute('aria-expanded','false');branch=null;
+    cancelHover();child?.dispose();child=null;branch?.setAttribute('aria-expanded','false');branch=null;
   }
   menu.addEventListener('beforetoggle',e=>{
     if(e.target!==menu||e.newState!=='closed')return;
@@ -150,6 +177,7 @@ export function createContextActions(label,onError,menuClass,parent){
   });
   menu.onkeydown=event=>{
     if(event.target.closest('[role=menu]')!==menu||event.isComposing)return;
+    cancelHover();
     const buttons=[...menu.querySelectorAll(':scope > button:enabled')],index=buttons.indexOf(document.activeElement);
     if(event.key==='ArrowRight'&&buttons[index]?.hasAttribute('aria-haspopup')){event.preventDefault();event.stopPropagation();buttons[index].click();return;}
     if(event.key==='Enter'&&event.target===filter){event.preventDefault();buttons[0]?.click();return;}
@@ -186,12 +214,17 @@ export function createContextActions(label,onError,menuClass,parent){
         position();
       };
     }
-    function rows(items){for(const item of items){
-      if(!item){menu.append(document.createElement('hr'));continue;}
+    function rows(items){
+      let pendingRule=false,hasRows=false;
+      for(const item of items){
+        if(!item){pendingRule=hasRows;continue;}
+        if(pendingRule)menu.append(document.createElement('hr'));
+        pendingRule=false;hasRows=true;
+      
       const button=document.createElement('button'),icon=document.createElement('span'),text=document.createElement('span'),shortcut=document.createElement('kbd');
       button.type='button';button.setAttribute('role','menuitem');button.setAttribute('aria-label',item.label);button.disabled=item.enabled===false;
       if(item.title)button.title=item.title;
-      icon.className='scene-menu-icon';icon.innerHTML=workspaceIcons[item.icon]||areaIcons[item.icon]||'';text.className='scene-menu-label';text.textContent=item.label;shortcut.textContent=item.shortcut||'';shortcut.setAttribute('aria-hidden','true');button.append(icon,text,shortcut);
+      icon.className='scene-menu-icon';if(item.iconNode instanceof Node)icon.append(item.iconNode);else icon.innerHTML=workspaceIcons[item.icon]||areaIcons[item.icon]||'';text.className='scene-menu-label';text.textContent=item.label;shortcut.textContent=item.shortcut||'';shortcut.setAttribute('aria-hidden','true');button.append(icon,text,shortcut);
       if(item.children){
         button.setAttribute('aria-haspopup','menu');button.setAttribute('aria-expanded','false');shortcut.insertAdjacentHTML('beforeend',workspaceIcons.chevron);
         const expand=(trigger,focus)=>{
@@ -202,24 +235,24 @@ export function createContextActions(label,onError,menuClass,parent){
           }
           if(focus)child.focusFirst();
         };
-        button.onpointerenter=e=>{if(e.pointerType==='mouse')expand(e,false);};
-        button.onclick=e=>expand(e,true);
+        button.onpointerenter=e=>{if(e.pointerType==='mouse')hoverBranch(button,()=>expand(e,false));};
+        button.onclick=e=>{cancelHover();expand(e,true);};
       }else{
-        button.onpointerenter=closeChild;
+        button.onpointerenter=()=>{if(child)hoverBranch(button,closeChild);else cancelHover();};
         button.onclick=()=>{closeTree();Promise.resolve().then(item.run).catch(onError);};
       }
       menu.append(button);
     }}
     function position(){
       const {width,height}=menu.getBoundingClientRect(),rect=anchor?.getBoundingClientRect();
-      const x=rect?(rect.right+width<=innerWidth?rect.right:rect.left-width):event.clientX;
+      const x=rect?(rect.right+width<=innerWidth-7?rect.right:rect.left-width):event.clientX;
       menu.style.left=fitMenuAxis(x,innerWidth,width)+'px';menu.style.top=fitMenuAxis(rect?rect.top-4:event.clientY,innerHeight,height)+'px';
     }
     rows(actions);
     show(event,()=>{
       position();
-      if(!parent)(focusSearch?filter:menu.querySelector('button:enabled')||filter)?.focus();
-    });
+      if(!parent)(focusSearch?filter:menu.querySelector('button:enabled')||filter||menu)?.focus({preventScroll:true});
+    },position);
   },isOpen,focusFirst(){(menu.querySelector(':scope > button:enabled')||filter||menu).focus();},close,dispose(){closeChild();close();menu.remove();}};
 }
 export function libraryBrowseControls(ctx,...controls){
@@ -236,6 +269,7 @@ export function leaseLibraryHeader(ctx,panel){
   const content=document.createElement('div');content.className='area-toolbar-menu-content';
   const actionIcons={'保存当前':'save','复制':'copy','重命名':'pen','删除':'trash','工程输出':'exportFile'};
   for(const b of original){
+    if(b.matches('.library-ai-sort,.cm-save-personal')){content.append(b);continue;}
     const icon=actionIcons[b.textContent.trim()];
     if(icon){
       if(!b.querySelector('.chrome-icon'))b.insertAdjacentHTML('afterbegin',workspaceIcons[icon]);
@@ -248,6 +282,8 @@ export function leaseLibraryHeader(ctx,panel){
   const shelf=panel.querySelector('#image-library > .shelf-header'),shelfParent=shelf?.parentNode,shelfNext=shelf?.nextSibling;
   if(shelf&&shelfParent){
     shelfParent._leasedShelf=shelf;
+    const more=shelfParent.querySelector('#shelf-more');
+    if(more)shelf.append(more);
     shelf.hidden=!!shelfParent.hidden;
   }
   const browse=libraryBrowseControls(ctx,search,fill,shelf);
@@ -259,6 +295,8 @@ export function leaseLibraryHeader(ctx,panel){
     if(shelf&&shelfParent){
       if(shelfParent._leasedShelf===shelf)delete shelfParent._leasedShelf;
       shelf.hidden=false;
+      const more=shelf.querySelector('#shelf-more');
+      if(more)shelfParent.querySelector('#shelf-tools')?.prepend(more);
       shelfParent.insertBefore(shelf,shelfNext?.parentNode===shelfParent?shelfNext:null);
     }
     browse.remove();

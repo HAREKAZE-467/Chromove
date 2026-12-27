@@ -1,4 +1,5 @@
 import {bindMaterialTile,syncFillAction} from './smart-material-placement.mjs';
+import {elementShelf,elementTitle} from './element-shelf.mjs';
 import {createMaterialMapDialog} from './material-map-dialog.mjs';
 import {chromeButton} from './area-chrome.mjs';
 import {optionIcons} from './workspace-icons.mjs';
@@ -9,7 +10,7 @@ import {enableResourceGridKeys,enableResourceSearchKeys,revealSelectedResource,r
 import {filterSearch,matchesSearch,searchTerms} from './search-picker.mjs';
 
 const el=(tag,cls,text)=>{const e=document.createElement(tag);if(cls)e.className=cls;if(text)e.textContent=text;return e;};
-export function createPaintLibrary({host,read,write,saveMap,uploadMaps,canEdit,selectedLayer,brushSettings,applyBrush,changed,applyMaterial,openNodes=null,fillDestination,selectedImage=()=>null,imageShelf,showPersonalImage,importResource,onImportedImage,prepareSmartApply}){
+export function createPaintLibrary({host,currentCanvas,placeElement,saveElementImage,canArm,read,write,saveMap,uploadMaps,canEdit,selectedLayer,brushSettings,applyBrush,changed,applyMaterial,openNodes=null,fillDestination,selectedImage=()=>null,imageShelf,showPersonalImage,importResource,onImportedImage,prepareSmartApply}){
   let kind='materials',picked=null,project=null,brushKey='',gridKey='',nodesOpen=true,selectionGeneration=0,mountedView=null;
   let initialScope='project';try{initialScope=localStorage.getItem('arachne-library-scope')==='personal'?'personal':'project';}catch{}
   let scope=initialScope;
@@ -19,7 +20,7 @@ export function createPaintLibrary({host,read,write,saveMap,uploadMaps,canEdit,s
   const search=el('input','editor-search-field');search.type='search';search.placeholder='搜索素材';search.setAttribute('aria-label','搜索素材');
   enableResourceSearchKeys(search);
   function button(text,action,label){const b=el('button','',text);b.type='button';b.onclick=action;if(label)b.setAttribute('aria-label',label);return b;}
-  for(const [id,name] of [['materials','材质'],['brushes','笔刷'],['images','图片'],['smartMaterials','智能材质'],['smartMasks','智能蒙版']]){
+  for(const [id,name] of [['materials','材质'],['brushes','笔刷'],['images','图片'],['elements',elementTitle()],['smartMaterials','智能材质'],['smartMasks','智能蒙版']]){
     const b=button(name,()=>{if(!canEdit())return;selectionGeneration++;kind=id;picked=null;gridKey='';remember();sync();changed();rememberView();});b.dataset.library=id;b.setAttribute('role','tab');tabs.append(b);
   }
   const create=button('＋ 新建',()=>mutate('create'));
@@ -43,7 +44,7 @@ export function createPaintLibrary({host,read,write,saveMap,uploadMaps,canEdit,s
   apply.dataset.libraryFill='';
   const nodes=button('节点',()=>{if(!canEdit())return;if(openNodes){openNodes();return;}nodesOpen=!nodesOpen;remember();sync();changed();});nodes.setAttribute('aria-label','显示资源节点');
   const output=button('工程输出',()=>{if(!canEdit())return;picked=null;nodesOpen=false;remember();sync();changed();});output.title='查看合成后的工程输出节点';
-  const scopeSelect=el('select');scopeSelect.setAttribute('aria-label','素材库范围');scopeSelect.append(new Option('当前工程','project'),new Option('个人','personal'));scopeSelect.value=scope;
+  const scopeSelect=el('select');scopeSelect.setAttribute('aria-label','素材库范围');scopeSelect.append(new Option('项目库','project'),new Option('个人库','personal'));scopeSelect.value=scope;
   let savingImages=false;
   const savePersonal=button('保存到个人库',async()=>{
     if(kind!=='images')return personal.save(kind,picked);
@@ -100,19 +101,26 @@ export function createPaintLibrary({host,read,write,saveMap,uploadMaps,canEdit,s
     setSelectValue(category,[...category.options].some(o=>o.value===value)?value:'');
   }
   const resourceActions=[favorite,classify,create,fromMaps,capture,duplicate,rename,remove,apply,nodes,output,savePersonal];
-  tools.append(...resourceActions);bar.append(tabs,scopeSelect,category,search,tools);host.append(bar,grid);
+  tools.append(...resourceActions);bar.append(tabs,scopeSelect,category,search,tools);
+  const makeElements=()=>elementShelf({read,place:placeElement,documentId:currentCanvas,saveElementImage,canArm});
+  let elements=makeElements();
+  elements.root.hidden=true;host.append(bar,grid,elements.root);
+  let locale=document.documentElement.lang;
+  const localeWatch=new MutationObserver(()=>{
+    if(locale===document.documentElement.lang)return;
+    locale=document.documentElement.lang;
+    const old=elements;
+    elements=makeElements();elements.root.hidden=old.root.hidden;
+    old.root.replaceWith(elements.root);old.dispose();
+    tabs.querySelector('[data-library="elements"]').textContent=elementTitle();
+    if(!elements.root.hidden)elements.sync(search.value);
+  });
+  localeWatch.observe(document.documentElement,{attributes:true,attributeFilter:['lang']});
   enhanceSelectMenu(category);
   const categoryBox=category.closest('.custom-select');categoryBox.classList.add('library-category');
   category.onchange=()=>{sync();changed();};
   enhanceSelectMenu(scopeSelect,{menuIcon:optionIcons({project:'folder',personal:'star'})});scopeSelect.closest('.custom-select').classList.add('library-scope');
-  const switcher=el('div','image-library-switch');
-  for(const [value,label] of [['project','项目库'],['personal','个人库']]){
-    const control=button(label,()=>{
-      if(scope===value||!canEdit())return;
-      setSelectValue(scopeSelect,value);scopeSelect.onchange();
-    });
-    control.dataset.shelf=value;switcher.append(control);
-  }
+  savePersonal.classList.add('cm-save-personal');
   const aiSort=button('AI 整理',async()=>{
     if(!read()||!canEdit())return;
     const origin=read().id,personalMode=scope==='personal';
@@ -123,8 +131,7 @@ export function createPaintLibrary({host,read,write,saveMap,uploadMaps,canEdit,s
     }catch(e){document.getElementById('status').textContent=e.message;}
   });
   aiSort.className='library-ai-sort';
-  bar.insertBefore(aiSort,scopeSelect.closest('.custom-select'));
-  bar.insertBefore(switcher,scopeSelect.closest('.custom-select'));
+  tools.append(aiSort);
   scopeSelect.onchange=()=>{if(!canEdit()){setSelectValue(scopeSelect,scope);return;}selectionGeneration++;scope=scopeSelect.value;
     if(scope==='project'&&['smartMaterials','smartMasks'].includes(kind)){kind='materials';picked=null;remember();}
     try{localStorage.setItem('arachne-library-scope',scope);}catch{}sync();changed();rememberView();};
@@ -173,7 +180,7 @@ export function createPaintLibrary({host,read,write,saveMap,uploadMaps,canEdit,s
     if(scope!==nextScope||kind!==next)picked=null;
     scope=nextScope;
     personal.restoreSelection(state.personalId);
-    if(['materials','brushes','images','smartMaterials','smartMasks'].includes(next))kind=next;
+    if(['materials','brushes','images','elements','smartMaterials','smartMasks'].includes(next))kind=next;
     if(scope==='project'&&['smartMaterials','smartMasks'].includes(kind)){kind='materials';picked=null;}
     setSelectValue(scopeSelect,scope);
     search.value=typeof state.query==='string'?state.query.slice(0,120):'';
@@ -208,7 +215,7 @@ export function createPaintLibrary({host,read,write,saveMap,uploadMaps,canEdit,s
       selectionGeneration++;project=doc.id;picked=null;brushKey='';gridKey='';setSelectValue(category,'');
       try{
         const saved=JSON.parse(localStorage.getItem('arachne-library:'+project));
-        if(saved&&['materials','brushes','images',...(scope==='personal'?['smartMaterials','smartMasks']:[])].includes(saved.kind)){
+        if(saved&&['materials','brushes','images','elements',...(scope==='personal'?['smartMaterials','smartMasks']:[])].includes(saved.kind)){
           if(!mountedView)kind=saved.kind;
           if(kind===saved.kind){picked=saved.picked;nodesOpen=saved.nodesOpen!==false;}
         }
@@ -217,17 +224,16 @@ export function createPaintLibrary({host,read,write,saveMap,uploadMaps,canEdit,s
     if(picked&&!current()){picked=null;brushKey='';}
     const item=current();
     if(scope==='project'&&kind==='brushes'&&item&&canEdit()){const key=JSON.stringify([project,picked,item.graph]);if(key!==brushKey){applyBrush(evaluateBrushGraph(item.graph));brushKey=key;}}
-    const images=kind==='images',isPersonal=scope==='personal';
-    aiSort.hidden=switcher.hidden=!images;aiSort.disabled=!canEdit()||personal.working;
-    scopeSelect.closest('.custom-select').hidden=images;
-    for(const b of switcher.children)b.setAttribute('aria-pressed',String(b.dataset.shelf===scope));
+    const images=kind==='images',isElement=kind==='elements',isPersonal=!isElement&&scope==='personal';
+    elements.root.hidden=!isElement;scopeSelect.closest('.custom-select').hidden=isElement;
+    aiSort.hidden=!images;aiSort.disabled=!canEdit()||personal.working;
     search.placeholder=isPersonal&&images?'名称、分类或标签':'搜索素材';
     const imageLibrary=document.getElementById('image-library');
     imageLibrary.hidden=!images||isPersonal;
     if(imageLibrary._leasedShelf)imageLibrary._leasedShelf.hidden=!images||isPersonal;
-    grid.hidden=images||isPersonal;
+    grid.hidden=images||isPersonal||isElement;
     document.getElementById('shader-editor').toggleAttribute('data-library-open',!isPersonal&&!!item&&nodesOpen);
-    personal.set({kind,query:search.value,active:isPersonal});
+    personal.set({kind:isElement?'images':kind,query:search.value,active:isPersonal});
     for(const b of tabs.children){
       b.setAttribute('aria-selected',String(b.dataset.library===kind));
       b.hidden=['smartMaterials','smartMasks'].includes(b.dataset.library)&&!isPersonal;
@@ -253,6 +259,7 @@ export function createPaintLibrary({host,read,write,saveMap,uploadMaps,canEdit,s
     savePersonal.textContent=images&&imageShelf.list.length>1?'保存到个人库 · '+imageShelf.list.length:'保存到个人库';
     savePersonal.disabled=savingImages||!canEdit()||personal.working||!(images?imageShelf.list.length:visibleItem);
     search.hidden=images&&!isPersonal;
+    if(isElement){for(const b of resourceActions)b.hidden=true;savePersonal.hidden=true;elements.sync(search.value);return;}
     if(isPersonal)return;
     const terms=searchTerms(search.value);
     const entries=filterSearch(Object.entries(doc.paint[kind]||{}).filter(([,item])=>eligible(item)),terms,([,item])=>searchText(item));

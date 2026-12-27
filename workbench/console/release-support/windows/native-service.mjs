@@ -1,14 +1,27 @@
 import path from 'node:path';
+import {randomUUID} from 'node:crypto';
+import {setTimeout as delay} from 'node:timers/promises';
 import {spawn,execFile} from 'node:child_process';
 import {promisify} from 'node:util';
 import {open,readFile,writeFile,lstat,rm,mkdtemp} from 'node:fs/promises';
 const execNative=promisify(execFile);
 import {createInterface} from 'node:readline';
 
-export async function startNativeService({signal,workspace=path.resolve(import.meta.dirname,'../workspace')}={}){
+// Concurrent supervisors can probe the same free port before either server
+// binds it. A product version match alone cannot identify a newly owned host.
+export async function startNativeService(options={}){
+  try{return await launchService(options);}
+  catch(error){
+    if(options.signal?.aborted||(!error.launchRace&&error.message!=='本机服务启动失败，请查看日志'))throw error;
+    await delay(160,undefined,{signal:options.signal});
+    return launchService(options);
+  }
+}
+async function launchService({signal,workspace=path.resolve(import.meta.dirname,'../workspace')}={}){
   signal?.throwIfAborted();
   const executable=path.join(workspace,'workbench/console/arachne-paint-tools.exe');
-  const child=spawn(executable,['release-workbench'],{windowsHide:true,env:{...process.env,CHROMOVE_HOST_RESOURCES:path.resolve(import.meta.dirname,'..')},stdio:['pipe','pipe','pipe']});
+  const instance=randomUUID();
+  const child=spawn(executable,['release-workbench'],{windowsHide:true,env:{...process.env,CHROMOVE_STARTUP_ID:instance,CHROMOVE_HOST_RESOURCES:path.resolve(import.meta.dirname,'..')},stdio:['pipe','pipe','pipe']});
   const exit=new Promise(resolve=>child.once('close',resolve));
   const stop=()=>{
     if(!child.stdin.writableEnded)child.stdin.end();
@@ -29,6 +42,16 @@ export async function startNativeService({signal,workspace=path.resolve(import.m
         try{resolve(JSON.parse(line.slice(14)));}catch(error){reject(error);}
       });
     });
+    signal?.throwIfAborted();
+    if(ready.owned){
+      const timeout=AbortSignal.timeout(5000);
+      const check=await fetch(new URL('/api/health',ready.url),{
+        signal:signal?AbortSignal.any([signal,timeout]):timeout,redirect:'error'
+      }).catch(cause=>{throw Object.assign(Error('本机服务启动连接中断',{cause}),{launchRace:true});});
+      await check.body?.cancel();
+      if(!check.ok||check.headers.get('X-Chromove-Instance')!==instance)
+        throw Object.assign(Error('启动端口已由另一工作台占用'),{launchRace:true});
+    }
     signal?.throwIfAborted();
     return {...ready,stop,exit};
   }catch(error){

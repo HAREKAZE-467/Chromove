@@ -6,6 +6,7 @@ export function setupWorkspaceMotion({switcher,workspace,initialArea,initialMoti
   const cancel=()=>{for(const animation of animations)animation.cancel();animations=[];};
   reduced.addEventListener('change',()=>{if(isReduced())cancel();});
   function sync(area,{animate=true}={}){
+    if(area==='modeling')area='material';
     const index=areas.indexOf(area);
     if(index<0)return;
     switcher.style.setProperty('--area-index',index);

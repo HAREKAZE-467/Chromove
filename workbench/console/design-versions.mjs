@@ -7,10 +7,11 @@ import {applyMaterialLayers} from './public/uv-selection-geometry.mjs';
 // Original image blobs, fonts, model data and view state are shared by all plans.
 // A checkpoint holds just the authoring state and never another checkpoint.
 const keys=['layers','base','baseChannels','imageDocuments','materials','brushes','materialGraph',
-  'surfaceBindings','uvTransfers','textureSets','sourceMaterials','textureLayout'];
+  'surfaceBindings','uvTransfers','textureSets','sourceMaterials','textureLayout',
+  'surfaceSelections','surfaceDesigns'];
 function snapshot({paint,source}){
-  const {groups,styles}=paint.designSystem??{};
-  return structuredClone({groups,styles,uv:source.uvSha256,material:source.material,
+  const {groups,styles,tileLinks}=paint.designSystem??{};
+  return structuredClone({groups,styles,tileLinks,uv:source.uvSha256,material:source.material,
     ...Object.fromEntries(keys.filter(k=>Object.hasOwn(paint,k)).map(k=>[k,paint[k]]))});
 }
 const validName=value=>{
@@ -43,7 +44,7 @@ export function changeVersion(doc,op,created){
     for(const k of keys){
       if(Object.hasOwn(state,k))p[k]=state[k];else delete p[k];
     }
-    for(const k of ['groups','styles']){
+    for(const k of ['groups','styles','tileLinks']){
       if(state[k])system[k]=state[k];else delete system[k];
     }
     delete item.state;

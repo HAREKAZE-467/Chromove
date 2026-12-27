@@ -56,6 +56,7 @@ function saveState(){
     const pending=stateFile+'.tmp';
     fs.writeFileSync(pending,JSON.stringify(state));
     fs.renameSync(pending,stateFile);
+    return true;
   }catch(error){console.error('无法保存桌面设置',error);}
 }
 
@@ -84,7 +85,7 @@ function buildMenus(){
       command('新建工程…','newProject','CmdOrCtrl+N'),command('打开工程…','openProject','CmdOrCtrl+O'),command('打开图像…','openImageFile'),
       command('打开工程文件…','importArchive'),separator,command('保存工程','save','CmdOrCtrl+S'),
       command('另存为工程…','saveProjectCopy','CmdOrCtrl+Shift+S'),command('导出工程文件 (.arcd)','createBackup'),command('下载工程文件…','downloadBackup'),
-      command('工程详情…','projectDetails'),command('导出…','export','CmdOrCtrl+Alt+E'),separator,
+      command('工程详情…','projectDetails'),command('导出…','export','CmdOrCtrl+Shift+E'),separator,
       {label:'显示工程目录',click:()=>void showProjectDirectory(main)},{label:'退出',role:'quit'}
     ]},
     {label:'编辑',submenu:[
@@ -144,7 +145,7 @@ function bindTitleMenus(win){
   ipcMain.handle('arachne:title-menu',async(event,group,items,x,y,sequence)=>{
     const trusted=()=>!win.isDestroyed()&&event.sender===win.webContents&&
       event.senderFrame===win.webContents.mainFrame&&sameOrigin(win.webContents.getURL());
-    if(!trusted()||!['文件','编辑','渲染','窗口'].includes(group)||!Array.isArray(items)||
+    if(!trusted()||!['文件','编辑','图层','表面','模型','视图','渲染','窗口'].includes(group)||!Array.isArray(items)||
       ![x,y].every(Number.isFinite)||!Number.isSafeInteger(sequence))return;
     const template=(rows,depth)=>rows.slice(0,80).flatMap(item=>{
       if(item.separator)return [{type:'separator'}];
@@ -162,9 +163,10 @@ function bindTitleMenus(win){
     });
     const entries=template(items,0);
     while(entries.at(-1)?.type==='separator')entries.pop();
-    const extra={文件:['显示工程目录','退出'],编辑:['剪切','复制','粘贴','全选'],窗口:['最小化','切换全屏','关闭窗口']}[group];
+    const nativeGroup=group==='视图'?'窗口':group;
+    const extra={文件:['显示工程目录','退出'],编辑:['剪切','复制','粘贴','全选'],窗口:['最小化','切换全屏','关闭窗口']}[nativeGroup];
     if(extra){
-      const native=Menu.getApplicationMenu().items.find(item=>item.label===group).submenu;
+      const native=Menu.getApplicationMenu().items.find(item=>item.label===nativeGroup).submenu;
       entries.push({type:'separator'});
       for(const label of extra){
         const item=native.items.find(entry=>entry.label===label);
@@ -310,6 +312,18 @@ async function start(){
     ...(process.platform==='win32'?{titleBarStyle:'hidden',titleBarOverlay:{color:'#1b1b1b',symbolColor:'#dddddd',height:34}}:{}),
     backgroundColor:'#212121',show:false,webPreferences:{preload:path.join(import.meta.dirname,'preload.cjs'),
       contextIsolation:true,sandbox:true,nodeIntegration:false,webviewTag:false,navigateOnDragDrop:false}});
+  ipcMain.handle('chromove:interface-language',(event,lang)=>{
+    if(win.isDestroyed()||event.sender!==win.webContents||event.senderFrame!==win.webContents.mainFrame||
+       !sameOrigin(event.senderFrame?.url))return null;
+    const languages=['zh-CN','en','ja'];
+    if(lang===undefined)return languages.includes(state.language)?state.language:null;
+    if(!languages.includes(lang))return null;
+    const previous=state.language;
+    state.language=lang;
+    if(saveState())return lang;
+    state.language=previous;
+    return null;
+  });
   assistantOptions=setupAssistantWindow(win,{screen,ipcMain,state,sameOrigin,saveState,icon});
   win.on('page-title-updated',event=>event.preventDefault());
   let recoveringRenderer=false;
@@ -481,7 +495,7 @@ async function start(){
   });
 }
 
-app.setAppUserModelId('com.chromove.workbench.windows');
+app.setAppUserModelId('com.chromove.surface-design.d40.experimental');
 const profile=cacheDirectory(baseRoot,userRoot);
 fs.mkdirSync(profile,{recursive:true});
 app.setPath('userData',profile);

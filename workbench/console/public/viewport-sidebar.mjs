@@ -248,6 +248,7 @@ export function createViewportSidebar({stage,project,viewport,state={},onChange,
     btn.setAttribute('aria-selected','false');
     btn.title=label;
     btn.onclick=()=>{
+      if(btn.getAttribute('aria-selected')==='true')return setOpen(false,{focusCanvas:true});
       if(activeTab!==key){activeTab=key;sync();onChange?.();}
       if(!open)setOpen(true);
     };
@@ -260,7 +261,16 @@ export function createViewportSidebar({stage,project,viewport,state={},onChange,
     panel.append(pane);
   }
 
-  root.append(resizeHandle,panel,tabsBar);
+  const rail=el('div','vp-npanel-rail');
+  const fold=el('button','vp-npanel-fold');
+  fold.type='button';
+  fold.innerHTML=PULL_CHEVRON_SVG;
+  fold.title='收起侧边栏 · N';
+  fold.setAttribute('aria-label','收起侧边栏');
+  fold.setAttribute('aria-keyshortcuts','N');
+  fold.onclick=()=>setOpen(false,{focusCanvas:true});
+  rail.append(fold,tabsBar);
+  root.append(resizeHandle,panel,rail);
   stage.append(pullBtn,root);
 
   function applyWidth(px){
@@ -626,6 +636,7 @@ export function createViewportSidebar({stage,project,viewport,state={},onChange,
     for(const [key,btn] of tabButtons){
       const selected=open&&effectiveTab===key&&!btn.hidden;
       btn.setAttribute('aria-selected',String(selected));
+      btn.title=selected?'收起侧边栏 · N':btn.textContent;
       tabPanels.get(key).hidden=!selected;
     }
   }

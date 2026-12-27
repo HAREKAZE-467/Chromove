@@ -27,13 +27,18 @@ export function createModelOutliner({select,frame,toggleVisibility,showAll,apply
 
   function filter() {
     const matches=outlineLabelMatches(items,search.value);
-    let shown=0;
+    let shown=0,meshes=0;
     for(const [index,{id}] of items.entries()) {
       const row=rows.get(id).button.parentElement;
       row.hidden=!matches[index];
-      if(!row.hidden)shown++;
+      if(!row.hidden){shown++;if(items[index].hasMesh)meshes++}
     }
-    count.textContent=shown===items.length?String(shown):shown+' / '+items.length;
+    count.replaceChildren();
+    for(const [label,n] of [['网格',meshes],['空节点',shown-meshes]]){
+      const span=document.createElement('span');span.textContent=label;
+      count.append(span,' '+n+' ');
+    }
+    count.title=shown+' / '+items.length;
     empty.hidden=shown>0;
     empty.textContent=items.length?'没有匹配的物体':'正在载入场景…';
   }

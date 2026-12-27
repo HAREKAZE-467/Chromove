@@ -1,8 +1,19 @@
 // SPDX-License-Identifier: GPL-3.0-only
 export const formats={wide:['横版',1920,1080],tall:['竖版',1080,1350],square:['方形',1080,1080]};
+export const largeFormats={wide:['横版',4096,2304],tall:['竖版',3072,4096],square:['方形',4096,4096]};
+export function boardSize(options,key){
+  const preset=options.resolution??'standard';
+  if(!['standard','4k','custom'].includes(preset)||!Object.hasOwn(formats,key))throw Error('无效画板尺寸');
+  if(preset==='custom'){
+    const size=options.dimensions;
+    if(!Array.isArray(size)||size.length!==2||!size.every(x=>Number.isInteger(x)&&x>=64&&x<=4096))throw Error('宽高须为 64 至 4096 的整数');
+    return ['自定义',...size];
+  }
+  return (preset==='4k'?largeFormats:formats)[key];
+}
 export const templates={poster:'作品海报',product:'产品展示',compare:'多视图说明',card:'材质卡'};
 export function layout({template,transparent,background,alignment,fit,accent,artwork=false},format){
-  const [,w,h]=formats[format],wide=w>h,card=template==='card',compare=template==='compare';
+  const [,w,h]=boardSize(arguments[0],format),wide=w>h,card=template==='card',compare=template==='compare';
   const left=alignment==='left',out=[];
   const rgb=background.slice(1).match(/../g).map(v=>parseInt(v,16));
   const light=rgb[0]*.299+rgb[1]*.587+rgb[2]*.114>148;
@@ -44,5 +55,17 @@ export function layout({template,transparent,background,alignment,fit,accent,art
   }
   rect('页脚线',.5,.9,.88,.0025,muted);
   label('版式编号','folio',.941,.019,.86,muted);
+  const margin=arguments[0].safeMargin??0;
+  if(!Number.isFinite(margin)||margin<0||margin>20)throw Error('安全边距超出范围');
+  if(margin){
+    const k=1-2*margin/100;
+    for(const item of out){
+      if(item.art||item.fill&&!item.name.includes('裁切框')&&!item.name.includes('色标'))continue;
+      item.x=.5+(item.x-.5)*k;item.y=.5+(item.y-.5)*k;
+      if(item.width)item.width*=k;
+      if(item.height)item.height*=k;
+      if(item.maxWidth)item.maxWidth*=k;
+    }
+  }
   return out;
 }

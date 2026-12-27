@@ -1,0 +1,26 @@
+{
+  "version": 1,
+  "orthographic": {
+    "faces": null,
+    "pieces": null
+  },
+  "constrained": {
+    "faces": null,
+    "pieces": null
+  },
+  "weighted": {
+    "faces": null,
+    "pieces": null
+  },
+  "thumbnail": {
+    "faces": null,
+    "pieces": null,
+    "pixelVisits": 48000000
+  },
+  "chartInputBytes": null,
+  "countPolicy": "memory",
+  "layoutModes": [
+    "boards",
+    "hull"
+  ]
+}

@@ -1,3 +1,4 @@
+import {catalog as elementCatalog} from './element-catalog.mjs';
 // SPDX-License-Identifier: GPL-3.0-only
 import {modelTemplates} from './model-templates.mjs';
 
@@ -11,6 +12,10 @@ export const profiles=Object.freeze({bell:'钟形体',pleats:'褶裥钟形体',s
 const part=object({name:{type:'string',minLength:1,maxLength:48,pattern:'^[^/\\\\\\u0000-\\u001f]+$'},
   shape:choice(Object.keys({...modelTemplates,...profiles})),position:tuple(-1000,1000),size:tuple(.001,1000),rotation:tuple(-360,360),color});
 const unit={...number,minimum:0,maximum:1};
+const artifactId={type:'string',minLength:1,maxLength:100,pattern:'^[-a-zA-Z0-9_]{1,100}$'};
+const aspect={type:'number',minimum:1/24,maximum:24};
+const planItem=object({id:artifactId,role:choice(['portrait','wordmark','stripe','accent']),aspect});
+planItem.properties.anchor=list(unit,2,2);
 const swatch=object({slot:index,color,metallic:unit,roughness:unit});
 const spec=(name,description,properties)=>({name,description,type:'function',inputSchema:object(properties)});
 const range=(minimum,maximum)=>({...number,minimum,maximum});
@@ -22,14 +27,34 @@ const many=(items,minItems=1)=>({type:'array',items,minItems});
 const loft=object({name:label(48),position:tuple(-1000,1000),color,twist:range(-360,360),sections:many(section,2)});
 loft.properties.segments=integer(3,4294967295);
 loft.properties.subdivisions=integer(1,4294967295);
+const elementIndex=integer(0,4294968295);
+const elementPlacement={canvas:index,element:elementIndex,values:{type:'string',maxLength:350},x:unit,y:unit,width:range(.01,1.5),rotation:range(-360,360)};
+const {canvas:canvasNumber,...elementItem}=elementPlacement;
+const placementHelp='Use a zero-based canvas from chromove_index, center x,y and width relative to canvas, clockwise degrees. values is JSON text, {} uses defaults. 0 plate: serial (1-8), base, accent, ink, font. 1 bands: base, accent, gap (4..46), slant (-200..200). 2 title: text (1-28), ink, tracking (0..20), opacity (5..100), font. 3-17 patterns, 18-57 shapes, 58-87 stripes, 88-167 ornaments, 168-267 markings, 268-307 layouts, 308-327 type. Query info first. Colors #RRGGBB, fonts plexMono/sourceHan/BigShoulders/ArsenalSC/Boldonse/CrimsonPro/DMMono/EricaOne/GeistMono/Gloock/InstrumentSans/Lora/Italiana/JetBrainsMono/NationalPark/Outfit/Silkscreen/Tektur, motif dot/diamond/star/hex/petal.';
 export const workbenchTools=[
+  spec('chromove_element_sheet','Request a reviewed image of 12 numbered thumbnails with traits and recommended use. Use * for all; offset 0,12,24... Personal only includes contributed items. Use the displayed ID, not page position. Confirm the five digits with chromove_view_check.',{source:choice(['builtin','personal']),query:{type:'string',maxLength:120},offset:index}),
+  spec('chromove_canvas_create','Create a blank editable sRGB canvas when no suitable canvas exists. Index canvases afterwards.',{width:integer(64,4096),height:integer(64,4096)}),
+  spec('chromove_element_revise','Replace ONLY your last batch in this turn on the same canvas after inspecting it. Supply the complete corrected batch. No intervening edits or embedded oversized batches. '+placementHelp,{canvas:canvasNumber,items:list(object(elementItem),12)}),
+  spec('chromove_element_batch','Place 1..12 elements bottom to top on ONE existing canvas in one undoable edit. Use gallery IDs, including personal. '+placementHelp,{canvas:canvasNumber,items:list(object(elementItem),12)}),
+  spec('chromove_canvas_view','Review actual composite pixels on the indexed drawing, surface or poster canvas. Zoom 1 is full canvas, 2..8 centers at relative x,y. Requires image approval then chromove_view_check. Does not project to a model.',{canvas:index,x:unit,y:unit,zoom:integer(1,8)}),
+  spec('chromove_elements','Search built-ins. Prefix personal: to search contributed personal elements only. Use * for all. 24 rows [element,version] per page. Append #24 to the search for the next page. 0 clipped number plate, 1 parallel racing stripes, 2 editable wordmark.',{query:{type:'string',maxLength:120}}),
+  spec('chromove_element_info','Describe by ID. Personal items use version 1 in anonymous results. Keys 1001+ are color1+, 2001+ label1+. First 24 params. First row [index,version,width,height,kind]. Kind 0 base panel,1 edge stripe,2 title/serial,3 layout,4 ornament,5 stencil,6 repeat fill,7 personal decal,8 emblem wing/side,9 background texture,10 reference,11 character. Next rows [key,type,min,max]. Keys 0 serial,1 base,2 accent,3 ink,4 font,5 gap,6 slant,7 text,8 tracking,9 opacity,10 count,11 rows,12 size,13 motif,14 bend,15 seed,16 subtitle. Types 0 text,1 color,2 enum,3 integer.',{element:elementIndex}),
+  spec('chromove_element_preview','Read-only numeric layout. Page = [layerCount, clipped, ...four [x,y] corners in canvas pixels]. '+placementHelp,elementPlacement),
+  spec('chromove_element_place','Place as editable drawing layers in a single undo step. '+placementHelp,elementPlacement),
+  spec('chromove_surface_query','Read a person-frozen design view without mesh arrays. discover returns bounded counts; point uses user-selected frozen view ID and normalized canvas coordinates from top-left. No write. Use view ID "current" for discover without a chosen bookmark; never guess a point bookmark.',{
+    operation:choice(['discover','point']),viewId:{type:'string',pattern:'^(current|view-[a-f0-9]{40})$'},x:unit,y:unit}),
+  spec('chromove_surface_plan','Local read-only composition placeholders on a saved draft; keepouts are x,y,width,height in normalized canvas units. Optional element anchor is [x,y] in the same units. Never claims visual or game success.',{
+    draftId:artifactId,elements:list(planItem,8),keepouts:list(list(unit,4,4),16,0),
+    palette:list(color,12),reading:choice(['left-to-right','right-to-left','top-to-bottom']),preserveLayers:list(artifactId,32,0)}),
+  spec('chromove_surface_stage','Preflight one editable background/image layer against an already imported equal-size asset, preserving target, mask and specified separate character/wordmark layers. Returns a local candidate ID for user review, never saves or applies.',{
+    draftId:artifactId,layerId:artifactId,assetId:{type:'string',pattern:'^[a-f0-9]{64}$'},preserveLayers:list(artifactId,32,0)}),
   spec('chromove_loft','Create editable curved meshes with smooth normals, UVs and closed ends. Same Z-up units as build. position is part origin. Each ordered section has local center XYZ and two positive ellipse radii (not diameters). First axis follows projected X, or depth if tangent near X. twist in degrees along path. Optional segments around each ring and subdivisions per interval control mesh detail. Defaults 24 and 6. For flowing hair, tails, ribbons. Keep bends gradual; taper tips. Same starter rules as build.',{replaceStarter:flag,parts:many(loft)}),
   spec('chromove_gap','Request approved surface distances on static objects. For each pair of distinct node IDs returns [A,B,distance,dx,dy,dz] in build units. Vector from closest point on A to B, Z-up. Zero includes touching or crossing. Positive means separated surfaces, possibly containment. Inspect visually before correcting.',{pairs:list(list(index,2,2),12)}),
   spec('chromove_component','Link a primary material group (create), copy a master, reset overrides or detach a linked group. Target by zero-based primary layer index.',{operation:choice(['create','copy','reset','detach']),layer:integer(0,63)}),
   spec('chromove_save_plan','Create an editable branch from current design or a named read-only snapshot.',{operation:choice(['branch','snapshot']),label:label(64)}),
   spec('chromove_plan','Open a different editable plan or remove an inactive plan or snapshot after review.',{operation:choice(['open','delete']),plan:integer(0,31)}),
   spec('chromove_copy_layer','Copy a primary layer or group from an inactive plan or snapshot to the current one.',{plan:integer(0,31),layer:integer(0,63)}),
-  spec('chromove_index','Page through anonymous object numbers/slots, layers, asset and canvas sizes. offset starts at zero. For layers choose slot. Page is [total,...rows]. Rows are node then slots, or index/type(0 paint 1 fill 2 decal 3 group -1 other)/locked/visible/opacity/mask/parent, or index/width/height. For plans rows are index/active/snapshot/layer count. For components rows are primary root index/master index/overrides (-1 for master). No names or pixels.',{kind:choice(['objects','layers','assets','canvases','plans','components']),slot:index,offset:index}),
+  spec('chromove_index','Page through anonymous object numbers/slots, layers, asset and canvas sizes. offset starts at zero. For layers choose slot. Page is [total,...rows]. Rows are node then slots, or index/type(0 paint 1 fill 2 decal 3 group -1 other)/locked/visible/opacity/mask/parent, or index/width/height (canvases append 1 if focused, otherwise 0). For plans rows are index/active/snapshot/layer count. For components rows are primary root index/master index/overrides (-1 for master). No names or pixels.',{kind:choice(['objects','layers','assets','canvases','plans','components']),slot:index,offset:index}),
   spec('chromove_geometry','Request user-reviewed numeric mesh page. Returns up to 16 triangles with local glTF XYZ and UV. Inspect before choosing faces/edges/vertices. Page is [total,primitiveCount,...triangles], triangle is index then three (vertex ID,x,y,z,u,v). Start at offset 0.',{node:index,primitive:index,offset:index}),
   spec('chromove_edit_mesh','Edit a node primitive from inspected topology. selection is triangle numbers for extrude/inset, two vertex IDs for bevel/loop or vertex IDs for weld. Use mm for distance, factor for loop, segments for bevel. Unused values 1, 0.5, 1.',{node:index,primitive:index,operation:choice(['extrude','inset','loop','bevel','weld']),selection:many(index),mm:range(-10000,10000),factor:range(.001,.999),segments:integer(1,4294967295)}),
   spec('chromove_uv','Unwrap or repack a whole texture slot. Angle in degrees, margin in pixels. Requires review. Do before painting.',{slot:index,method:choice(['unwrap','pack']),angle:integer(1,85),rotate:flag,margin:integer(1,128)}),
@@ -63,6 +88,11 @@ function matches(s,v){
 export const workbenchTool=name=>schemas.has(name);
 export function validAction(name,args){
   if(!schemas.has(name)||!matches(schemas.get(name),args))return false;
+  if(name.startsWith('chromove_element')){
+    const valid=e=>e<elementCatalog.length||e>=1000;
+    if(args.element!=null&&!valid(args.element)||args.items?.some(a=>!valid(a.element)))return false;
+  }
+  if(name==='chromove_surface_query')return args.operation==='discover'||args.viewId!=='current';
   if(name==='chromove_gap')return args.pairs.every(([a,b])=>a!==b);
   if(name==='chromove_loft')return args.parts.every(p=>p.sections.every(({center:c},i,s)=>!i||c.some((v,j)=>v!==s[i-1].center[j])));
   if(name==='chromove_photo'&&![512,1024,2048].includes(args.size))return false;

@@ -111,8 +111,8 @@ function newImageSettings(form,width,height,defaultName,workingSpace){
 }
 
 export function editDocumentSize(action,doc,{canvas,signal,defaultName,workingSpace}={}){
-  const crop=action==='cropCanvas',resize=action==='resizeImage';
-  const title={create:'新建图像',resizeCanvas:'画布尺寸',cropCanvas:'裁切画布',resizeImage:'图像尺寸'}[action];
+  const crop=action==='cropCanvas',resize=action==='resizeImage',grow=action==='growCanvas';
+  const title={create:'新建图像',growCanvas:'扩展设计稿画布',resizeCanvas:'画布尺寸',cropCanvas:'裁切画布',resizeImage:'图像尺寸'}[action];
   const dialog=document.createElement('dialog'),form=document.createElement('form');
   dialog.className='image-size-dialog';dialog.setAttribute('aria-label',title);
   const heading=document.createElement('h3');heading.textContent=title;
@@ -124,12 +124,12 @@ export function editDocumentSize(action,doc,{canvas,signal,defaultName,workingSp
     label.append(text,input);form.append(label);fields[key]=input;return input;
   }
   const w=doc?.width??editingSide,h=doc?.height??editingSide;
-  const width=number('width','宽度（像素）',w,1,crop?w:editingSide);
-  const height=number('height','高度（像素）',h,1,crop?h:editingSide);
+  const width=number('width','宽度（像素）',w,grow?w:1,crop?w:editingSide);
+  const height=number('height','高度（像素）',h,grow?h:1,crop?h:editingSide);
   const creation=action==='create'?newImageSettings(form,width,height,defaultName??'未命名图像',workingSpace):null;
   if(creation)dialog.classList.add('new-image-dialog');
   let anchor=4;
-  if(action==='resizeCanvas'){
+  if(action==='resizeCanvas'||grow){
     const grid=document.createElement('div');grid.className='image-anchor-grid';grid.setAttribute('role','group');grid.setAttribute('aria-label','保留位置');
     const names=['左上','上中','右上','左中','中心','右中','左下','下中','右下'];
     for(const [i,name] of names.entries()){
@@ -139,6 +139,11 @@ export function editDocumentSize(action,doc,{canvas,signal,defaultName,workingSp
     }
     const row=document.createElement('div'),caption=document.createElement('span');
     row.className='image-anchor-row';caption.textContent='保留位置';row.append(caption,grid);form.append(row);
+  }
+  if(grow){
+    const note=document.createElement('p');
+    note.textContent='使用锚点保留原图所在位置，增加的部分留空。不会移动游戏模型上的图案，也不会自动回贴。';
+    form.append(note);
   }
   if(resize){
     const ratio=document.createElement('input'),label=document.createElement('label');ratio.type='checkbox';ratio.checked=true;
@@ -188,7 +193,7 @@ export function editDocumentSize(action,doc,{canvas,signal,defaultName,workingSp
   const error=document.createElement('output'),actions=document.createElement('footer');
   const cancel=document.createElement('button'),ok=document.createElement('button');
   cancel.type='button';cancel.textContent='取消';cancel.onclick=()=>dialog.close();
-  ok.type='submit';ok.className='primary';ok.textContent=action==='create'?'创建':'应用';actions.append(cancel,ok);form.append(error,actions);
+  ok.type='submit';ok.className='primary';ok.textContent=action==='create'?'创建':grow?'扩展画布':'应用';actions.append(cancel,ok);form.append(error,actions);
   return new Promise(resolve=>{
     let result;
     const close=()=>dialog.close();signal?.addEventListener('abort',close,{once:true});
@@ -196,8 +201,9 @@ export function editDocumentSize(action,doc,{canvas,signal,defaultName,workingSp
     form.onsubmit=e=>{
       e.preventDefault();const patch=Object.fromEntries(Object.entries(fields).map(([key,input])=>[key,input.valueAsNumber]));
       if(creation){patch.name=creation.name.value.trim();patch.colorSpace=creation.space.value;patch.background=creation.readColor();}
-      if(action==='resizeCanvas')patch.anchor=anchor;
-      try{if(doc)resizedDocument(doc,action,patch);}catch(e){error.textContent=e.message;return;}
+      if(action==='resizeCanvas'||grow)patch.anchor=anchor;
+      if(grow&&patch.width===w&&patch.height===h){error.textContent='至少增加一个方向的画布尺寸';return;}
+      try{if(doc)resizedDocument(doc,grow?'resizeCanvas':action,patch);}catch(e){error.textContent=e.message;return;}
       result=patch;dialog.close();
     };
     document.body.append(dialog);

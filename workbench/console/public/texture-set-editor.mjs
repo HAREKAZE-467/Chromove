@@ -17,6 +17,31 @@ export function mountTextureSets(ctx,bridge){
   const list=root.firstElementChild,empty=root.lastElementChild;
   const pages=texturePanel(root,project,bridge);
   const rows=new Map(),currentLayer=new Map();
+  const menu=createContextActions('贴图组',ctx.error);
+  let solo=null;
+  function context(event,name){
+    if(event.defaultPrevented||!rows.has(name)||!project.document)return;
+    event.preventDefault();event.stopPropagation();
+    const {row,entry}=rows.get(name),origin=project.document.id;
+    const hidden=project.textureView.hidden,off=hidden.has(name);
+    const safe=fn=>()=>{
+      if(project.document?.id===origin&&rows.get(name)?.entry===entry&&entry.isConnected&&project.textureView.hidden===hidden)fn();
+    };
+    const restore=solo&&solo.name===name;
+    const items=[
+      {label:'切换到此贴图组',icon:'material',enabled:!row.disabled&&!bridge.busy()&&project.document.source.material!==name,run:safe(()=>row.click())},
+      {label:off?'显示贴图组':'隐藏贴图组',icon:off?'eye':'hidden',run:safe(()=>project.toggleTextureVisibility(name))},
+      {label:restore?'退出独显':'仅显示此贴图组',icon:'focus',enabled:!!restore||rows.size>1,run:safe(()=>{
+        if(restore){const saved=solo.hidden;solo=null;project.setHiddenTextures(saved);return;}
+        solo={name,hidden:solo?.hidden??new Set(hidden)};
+        project.setHiddenTextures([...rows.keys()].filter(n=>n!==name));
+      })},
+      ...(solo&&!restore?[{label:'退出独显',icon:'return',run:safe(()=>{const saved=solo.hidden;solo=null;project.setHiddenTextures(saved);})}]:[]),
+      {label:'显示全部贴图组',icon:'eye',enabled:!!hidden.size||!!solo,run:safe(()=>{solo=null;project.setHiddenTextures([]);})},
+      null,{label:'复制贴图组名称',icon:'copy',run:()=>navigator.clipboard.writeText(name)}
+    ];
+    menu.open(event,name,items);
+  }
   let slot,projectId,modelKey,available,slotRequest,restore,loadError='';
   async function readSlots(doc){
     const controller=new AbortController();slotRequest?.abort();slotRequest=controller;
@@ -29,7 +54,7 @@ export function mountTextureSets(ctx,bridge){
   }
   function installSlots(doc,slots,names=Object.keys(slots)){
     available=slots;
-    registerTextureSlots(doc,slots);
+    solo=null;menu.close();registerTextureSlots(doc,slots);
     if(!Object.hasOwn(slots,slot))slot=Object.hasOwn(slots,doc.source.material)?doc.source.material:Object.keys(slots)[0];
     rows.clear();list.replaceChildren();
     for(const name of names){
@@ -43,6 +68,13 @@ export function mountTextureSets(ctx,bridge){
       const entry=document.createElement('div'),eye=document.createElement('button');
       entry.className='texture-set-entry';eye.type='button';eye.className='texture-set-eye';
       eye.onclick=()=>project.toggleTextureVisibility(name);
+      entry.oncontextmenu=event=>context(event,name);
+      entry.onkeydown=e=>{
+        if(e.key!=='ContextMenu'&&!(e.shiftKey&&e.key==='F10'))return;
+        e.preventDefault();e.stopPropagation();
+        const rect=entry.getBoundingClientRect();
+        context({clientX:rect.left+28,clientY:rect.bottom,preventDefault(){},stopPropagation(){}},name);
+      };
       row.title=editable?name:name+' · 缺少可绘制的 UV，可切换视口可见性';row.append(label,tag);rows.set(name,{entry,row,eye,tag});
       entry.append(eye,row);list.append(entry);
       if(editable){
@@ -118,7 +150,7 @@ export function mountTextureSets(ctx,bridge){
   const unsub=project.subscribe(({kind})=>{if(kind==='project'||kind==='textureSelection'||kind==='textureView'||kind==='selection')sync();});sync();
   return {domain:'material',sync,isEditing:pages.isEditing,setVisible:pages.setVisible,flushUdim:pages.flush,
     getState:()=>({projectId,slot,layerId:currentLayer.get(slot)?.id,target:currentLayer.get(slot)?.target}),
-    dispose(){pages.dispose();slotRequest?.abort();unsub();root.remove();}};
+    dispose(){menu.dispose();pages.dispose();slotRequest?.abort();unsub();root.remove();}};
 }
 
 export function mountTextureLayerProperties(ctx,bridge){
@@ -191,7 +223,8 @@ export function mountTextureLayerProperties(ctx,bridge){
     fields.hidden=!layer;fields.disabled=writing||!layer||!!layerLockOwner(stackLayers,layer);
     if(next===key)return;key=next;
     if(root.hidden)return;
-    caption.textContent='蒙版 · '+layer.name;
+    caption.hidden=true;
+    canvas.title='蒙版 · '+layer.name;
     status.textContent='';
     void readMask(doc,layer);
   }

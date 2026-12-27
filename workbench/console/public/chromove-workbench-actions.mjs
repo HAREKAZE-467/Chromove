@@ -2,7 +2,12 @@
 import {pattern} from './chromove-agent-candidates.mjs';
 import {viewSettings} from './chromove-model-layers.mjs';
 
+import {catalog,plan} from './element-catalog.mjs';
+import {findElements,resolveHandle,gallery,feedback,batch,featureCode} from './element-assistant.mjs';
 export const extraTitles={
+  chromove_canvas_create:'新建素材画布',chromove_element_revise:'重排上次组合',
+  chromove_element_sheet:'查看元素图册',chromove_element_batch:'组合置入元素',chromove_canvas_view:'查看画布效果',
+  chromove_elements:'搜索元素',chromove_element_info:'读取元素参数',chromove_element_preview:'预览元素范围',chromove_element_place:'置入画布元素',
   chromove_component:'编辑组件',chromove_save_plan:'保存设计版本',chromove_plan:'管理方案',chromove_copy_layer:'从方案复制图层',
   chromove_gap:'检查部件间距',chromove_index:'读取清单',chromove_geometry:'查看网格坐标',chromove_edit_mesh:'编辑顶点、边或面',
   chromove_uv:'重新布局 UV',chromove_stack:'管理图层',chromove_brush:'绘制笔触',
@@ -50,6 +55,10 @@ export function summary(scene,{args:a,name}){
   if(name==='chromove_photo'||name==='chromove_view')s='镜头 '+a.yaw+'° / '+a.pitch+'° · '+(a.size??512)+' px';
   if(name==='chromove_gap')s='只读测量 · '+a.pairs.length+' 对部件';
   if(a.camera==='turnaround')s='正交三视图 · 正面、右侧、背面 · 含当前贴图';
+  if(name==='chromove_element_place'||name==='chromove_element_preview')s=(catalog[a.element]?.name['zh-CN']??('个人元素 #'+a.element))+' · 画布 '+(a.canvas+1);
+  if(name==='chromove_element_batch'||name==='chromove_element_revise')s='画布 '+(a.canvas+1)+' · '+a.items.length+' 个元素 · 一次撤销';
+  if(name==='chromove_element_sheet')s=(a.source==='personal'?'个人元素':'内置元素')+' · '+a.query;
+  if(name==='chromove_canvas_view')s='画布 '+(a.canvas+1)+' · '+a.zoom+'×';
   if(name==='chromove_poster')s=a.title+' · '+a.formats.join(' / ');
   if(name==='chromove_project'&&op==='copy'||name==='chromove_asset')s+=' '+a.label;
   if(a.node!=null)s+=' · 节点 '+a.node+' / 图元 '+a.primitive;
@@ -78,7 +87,39 @@ async function photo(d,a,review,paint,turnaround=false){
 }
 export async function prepare(d,scene,{name,args},h){
   const root='/api/projects/'+d.id,paint=root+'/paint/';
-  if(name==='chromove_index')return {data:indexPage(d,scene,args)};
+  if(name==='chromove_element_sheet')return gallery(args);
+  if(name==='chromove_canvas_view')return feedback(d,args);
+  if(name==='chromove_canvas_create')return {route:'commands',body:{operations:[{op:'image',action:'create',documentId:crypto.randomUUID(),patch:{name:'Canvas '+(ids(d).length+1),width:args.width,height:args.height,colorSpace:'srgb'}}]}};
+  if(name==='chromove_element_batch'||name==='chromove_element_revise')return batch(d,args);
+  if(name==='chromove_elements'){
+    const q=args.query.replace(/#([0-9]+)$/,'').trim(),offset=Number(args.query.match(/#([0-9]+)$/)?.[1]||0);
+    const mine=q.startsWith('personal:');
+    const matches=(await findElements(mine?'personal':'builtin',mine?q.slice(9).trim():q)).slice(offset,offset+24);
+    return {data:matches.map(d=>mine?[d.handle,1]:[catalog.indexOf(d),d.version])};
+  }
+  if(name==='chromove_element_info'){
+    const d=await resolveHandle(args.element),keys=['serial','base','accent','ink','font','gap','slant','text','tracking','opacity','count','rows','size','motif','bend','seed','subtitle'];
+    return {data:[[args.element,d.category==='personal'?1:d.version,...d.viewBox,featureCode(d)],...Object.entries(d.params).slice(0,24).map(([k,v])=>[
+      k.startsWith('color')?1000+Number(k.slice(5)):k.startsWith('label')?2000+Number(k.slice(5)):keys.indexOf(k),['text','color','choice','integer'].indexOf(v.type),v.min??(v.type==='text'?1:0),v.max??v.maxLength??0])]};
+  }
+  if(name==='chromove_element_place'||name==='chromove_element_preview'){
+    const documentId=ids(d)[args.canvas],target=d.paint.imageDocuments?.[documentId];
+    if(!target)throw Error('画布不存在');
+    const def=await resolveHandle(args.element),{id,version}=def;
+    const body={element:{id,version},values:JSON.parse(args.values),documentId,
+      widthPx:target.width*args.width,centerPx:[target.width*args.x,target.height*args.y],rotationDeg:args.rotation};
+    const p=plan(target,body,def);
+    if(name==='chromove_element_preview')return {data:[p.nodes.length+Number(p.nodes.length>1),Number(!!p.warnings.length),...p.outline]};
+    return {route:'elements',body:{...body,op:'place',requestId:crypto.randomUUID()}};
+  }
+  if(name==='chromove_index'){
+    const data=indexPage(d,scene,args);
+    if(args.kind==='canvases'){
+     const current=h?.drawing?.(),keys=ids(d);
+     for(const row of data.slice(1))row.push(Number(keys[row[0]]===current));
+    }
+    return {data};
+  }
   if(name==='chromove_asset'){
     const data=pattern({...args,quietRight:0},1).toDataURL('image/png').split(',')[1];
     return {route:'assets',body:{name:args.label+'.png',data}};
@@ -94,8 +135,8 @@ export async function prepare(d,scene,{name,args},h){
   if(result.revision!==d.revision)throw Error('操作修订号已变化');
   return result;
 }
-export const readOnly=n=>['chromove_index','chromove_view','chromove_geometry','chromove_gap'].includes(n);
-export const needsReview=({name,args})=>['chromove_gap','chromove_geometry','chromove_view','chromove_project','chromove_deliver','chromove_uv'].includes(name)||
+export const readOnly=n=>['chromove_element_sheet','chromove_canvas_view','chromove_elements','chromove_element_info','chromove_element_preview','chromove_index','chromove_view','chromove_geometry','chromove_gap'].includes(n);
+export const needsReview=({name,args})=>['chromove_element_sheet','chromove_canvas_view','chromove_gap','chromove_geometry','chromove_view','chromove_project','chromove_deliver','chromove_uv'].includes(name)||
   ['remove','detach','reset','open','delete'].includes(args.operation);
 export const separate=p=>['save-copy','backup','export-glb','export-textures','render'].includes(p.route);
 export async function deliver(d,p,h,valid,show){

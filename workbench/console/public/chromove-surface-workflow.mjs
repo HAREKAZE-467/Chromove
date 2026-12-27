@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-only
 // The selection is shared by views, never by projects. Only a completed gesture
 // writes to the document, so a cancel or stale revision cannot save half a stroke.
+import {frameMotion} from './frame-motion.mjs';
 import {startSurfaceTransform} from './chromove-surface-transform.mjs';
 import {updateScope} from './texture-scope.mjs';
 import {surfaceProjector} from './chromove-decal-chart.mjs';
@@ -109,9 +110,16 @@ export function mountSurface({ctx,bridge,toolbar,stage,canvas,signal,view,slot,v
   async function followPick(name){
     const d=doc(),request={};
     if(!d)return;
-    const state=s();state.pick=request;
-    const current=()=>!signal.aborted&&doc()===d&&state.pick===request&&
-      state.tool==='move'&&!drag&&valid()&&!bridge.busy();
+    const state=s(),intentEpoch=project.materialIntentEpoch;
+    state.pick=request;
+    const current=()=>{
+      const now=doc(),pick=viewport()?.pickedSurface?.();
+      return !signal.aborted&&now?.id===d.id&&now.revision===d.revision&&now.source.material===d.source.material&&
+        now.source.reviewSource===d.source.reviewSource&&
+        now.source.files?.[now.source.reviewSource]===d.source.files?.[d.source.reviewSource]&&
+        project.materialIntentEpoch===intentEpoch&&state.pick===request&&pick?.name===name&&
+        state.tool==='move'&&!drag&&valid()&&!bridge.busy();
+    };
     if(!name||name===d.source.material||d.source.format!=='glb'||!current())return;
     let slot;
     if(!Object.hasOwn(d.paint.textureSets??{},name)){
@@ -322,7 +330,7 @@ export function mountSurface({ctx,bridge,toolbar,stage,canvas,signal,view,slot,v
     if(code&&code!==2)issue(hit,name,['','保护区域','','无映射'][code]||'不能写入此位置');
   }
   async function place(image,hit,name){
-    const origin=project.origin(),kind=intent(),target=doc().source.material,scope=s().names.join('\n');
+    const origin=project.origin(),kind=intent(),target=doc().source.material,scope=s().names.join('\n'),focusEpoch=project.materialFocusEpoch;
     let patch={name:bridge.assetTitle(image),image};
     if(kind==='uv')Object.assign(patch,{x:hit.u,y:hit.v,scale:.25,space:'uv'});
     else{
@@ -332,7 +340,7 @@ export function mountSurface({ctx,bridge,toolbar,stage,canvas,signal,view,slot,v
       await verify(hit,name);
     }
     if(signal.aborted||doc()?.id!==origin.id||doc().revision!==origin.revision||
-       target!==doc().source.material||kind!==intent()||scope!==s().names.join('\n'))throw Error('落点已过期，请重试');
+       target!==doc().source.material||focusEpoch!==project.materialFocusEpoch||kind!==intent()||scope!==s().names.join('\n'))throw Error('落点已过期，请重试');
     s().tool='move';broadcast();await add(name,'decal',patch,origin);
   }
   const markTarget=name=>!uv&&name&&name!==doc().source.material&&intent()==='project'&&
@@ -341,31 +349,38 @@ export function mountSurface({ctx,bridge,toolbar,stage,canvas,signal,view,slot,v
   const listen=(type,fn)=>stage.addEventListener(type,fn,{capture:true,signal});
   listen('dragover',e=>{
     if(!doc()||!canDrop(e)||!valid())return;
+    stop(e);e.dataTransfer.dropEffect='copy'
+    hover.push({clientX:e.clientX,clientY:e.clientY,shiftKey:e.shiftKey})
+  });
+  const hover=frameMotion(signal,e=>{
+    if(!doc()||!valid()){hint.hidden=true;return}
     const hit=point(e),name=hit&&hitName(hit);
     const scope=s().names,blocked=checkHint(e,hit,name);
-    stop(e);e.dataTransfer.dropEffect=blocked?'none':'copy';
+
     const label=markTarget(name)&&e.shiftKey?'原材质标记':titles[intent()];
     feedback(e.clientX,e.clientY,blocked||label+' · '+name+(scope.length?' → '+scope.join(' / '):'')+
       (markTarget(name)&&!e.shiftKey?' · Shift 放置原材质标记':''),currentAssetDrag()?.id);
   });
-  listen('dragleave',e=>{if(!stage.contains(e.relatedTarget))hint.hidden=true;});
+  listen('dragleave',e=>{if(!stage.contains(e.relatedTarget)){hover.reset();hint.hidden=true;}});
+  window.addEventListener('dragend',()=>{hover.reset();hint.hidden=true},{signal});
   listen('drop',e=>{
-    hint.hidden=true;if(!doc()||!canDrop(e))return;
+    hover.reset();hint.hidden=true;if(!doc()||!canDrop(e))return;
     const hit=point(e),name=hit&&hitName(hit);
-    if(!hit)return;
+    const blocked=checkHint(e,hit,name)
+    if(blocked){stop(e);fail(Error(blocked));return}
     if(!valid()||bridge.busy()){if(uv||s().names.length||s().intent!=='auto'){stop(e);fail(Error('请先结束当前编辑'));}return;}
     // Keep the full primary editor (including groups and the two-point tool).
     if(!s().names.length&&name===doc().source.material&&
       (uv&&intent()==='uv'||!uv&&intent()==='project'))return;
     stop(e);
-    const before=s(),targetIntent=intent(),scope=before.names.join('\n');
+    const before=s(),targetIntent=intent(),scope=before.names.join('\n'),focusEpoch=project.materialFocusEpoch;
     const dt=e.dataTransfer,files=[...dt.files],d=doc(),drag=dt.types.includes(personalImageType)&&readPersonalImage(dt,d);
-    const id=readAssetDrag(dt,d)?.id;
+    const id=readAssetDrag(dt,d,true)?.id;
     void (async()=>{
       const image=files.length?await bridge.importModelImages(files):drag?await bridge.importShelfImage(drag.item,drag.revision):id;
       if(files.length>1){bridge.openAssetLibrary();return;}
       if(!image||signal.aborted||doc().id!==d.id||!doc().paint.assets[image])throw Error('素材已变化，请重新拖放');
-      if(before!==s()||d.source.material!==doc().source.material||targetIntent!==intent()||scope!==s().names.join('\n')||uv&&active()!==name)throw Error('作用范围已变化，请重新放置');
+      if(before!==s()||d.source.material!==doc().source.material||focusEpoch!==project.materialFocusEpoch||targetIntent!==intent()||scope!==s().names.join('\n')||uv&&active()!==name)throw Error('作用范围已变化，请重新放置');
       if(e.shiftKey&&markTarget(name)){
         const reason=checkHint(e,hit,name);if(reason)throw Error(reason);
         await bridge.placeSourceMark(project.origin(),name,image,projector(hit));return;
@@ -374,7 +389,7 @@ export function mountSurface({ctx,bridge,toolbar,stage,canvas,signal,view,slot,v
     })().catch(fail);
   });
   function cancel(){
-    const old=drag;drag=null;hint.hidden=true;
+    moveSamples.reset();const old=drag;drag=null;hint.hidden=true;
     old?.ink?.remove();
     if(old&&stage.hasPointerCapture(old.pointer))stage.releasePointerCapture(old.pointer);
   }
@@ -461,10 +476,11 @@ export function mountSurface({ctx,bridge,toolbar,stage,canvas,signal,view,slot,v
       drag=g;stage.setPointerCapture(e.pointerId);if(g.stroke)sample(e);
     }catch(err){cancel();fail(err);}
   });
-  listen('pointermove',e=>{if(drag){stop(e);sample(e);}});
+  const moveSamples=frameMotion(signal,sample)
+  listen('pointermove',e=>{if(drag&&drag.pointer===e.pointerId){stop(e);if(drag.stroke)sample(e);else moveSamples.push(e);}});
   listen('pointerup',e=>{
     if(!drag||e.pointerId!==drag.pointer)return;
-    stop(e);sample(e);const g=drag,ink=g?.ink;
+    stop(e);if(drag.stroke)sample(e);else moveSamples.release(e);const g=drag,ink=g?.ink;
     if(g?.stroke?.stamps.length)g.ink=null;
     cancel();
     if(!g||g.invalid&&!g.stroke)return;

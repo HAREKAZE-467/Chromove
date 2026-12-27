@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: GPL-3.0-only
-import {dialog,element} from './chromove-instances.mjs';
-import {grades,presets,stages} from './chromove-poster-presets.mjs';
+import {element} from './chromove-instances.mjs';
+import {grades,presets,studioPage} from './chromove-poster-presets.mjs';
 import {review,decode,png,reduced,surface} from './chromove-review.mjs';
 
 export async function canvasSource(doc,id,signal){
@@ -10,11 +10,12 @@ export async function canvasSource(doc,id,signal){
   const im=await createImageBitmap(await r.blob());
   try{return reduced(im,4096);}finally{im.close();}
 }
-export function processPicture({doc,documentId,save,api,navigate}){
+import {controlAction} from './area-chrome.mjs';
+export function processPicture({doc,documentId,save,api,navigate,openElementAssistant}){
   const docs=Object.entries(doc.paint.imageDocuments||{});
   if(!docs.length)throw Error('请先将渲染图置入画布，或打开一张素材画布');
-  const d=dialog('海报 · 智能处理');
-  d.box.classList.add('photo-studio');stages(d.box,'process',navigate);
+  const d=studioPage('海报调色','process',navigate);
+  d.box.classList.add('photo-studio');
   const pane=element('div',null,d.body),canvas=element('canvas',null,pane),form=element('div',null,d.body);
   canvas.style.aspectRatio='auto';canvas.style.objectFit='contain';canvas.style.cursor='default';
   form.className='studio-options';
@@ -58,8 +59,8 @@ export function processPicture({doc,documentId,save,api,navigate}){
     const im=await decode(result.data);base=reduced(im,4096);small=reduced(base,840);values=[100,100,100];draw();
     d.status.textContent='AI 候选图 · 确认后另存为新画布';
   });
-  d.button(form,'恢复原图',read);
-  d.button(d.footer,'另存画布并排版',async()=>{
+  const restore=d.button(form,'恢复原图',read);
+  const saveCopy=async withAssistant=>{
     const data=png(output());
     d.body.inert=true;
     try{
@@ -67,9 +68,17 @@ export function processPicture({doc,documentId,save,api,navigate}){
         const result=await api('/api/projects/'+doc.id+'/paint/assets',{revision:doc.revision,name:'海报处理.png',inputFormat:'png',openWorkingSpace:'auto',data});
         return {...result,view:{documentId:result.documentId,layerId:result.layerId}};
       });
-      d.box.close();done();navigate('boards');
+      d.box.close();done();
+      if(withAssistant)openElementAssistant();else navigate('boards');
     }finally{d.body.inert=false;}
-  },true);
+  };
+  if(openElementAssistant)d.button(d.footer,'另存并打开 AI 排版',()=>saveCopy(true)).title='另存到新画布并打开助手，不自动发送图片';
+  const saveBoard=d.button(d.footer,'另存画布并排版',()=>saveCopy(false),true);
   d.box.addEventListener('close',()=>request?.abort(),{once:true});
-  d.box.showModal();void read();
+  d.context(pane,()=>[
+    {label:'重置调色',icon:'adjustment',enabled:values.some(n=>n!==100),run:()=>{values=[100,100,100];draw();}},
+    controlAction(restore,'恢复原图','refresh'),null,
+    controlAction(saveBoard,'另存画布并排版','layout')
+  ],()=>!!base);
+  d.mount();void read();
 }

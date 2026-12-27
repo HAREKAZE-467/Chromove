@@ -1,3 +1,4 @@
+import {installUnified,menuCommands} from './unified-actions.mjs';
 import {createSearchPicker,filterSearch,searchTerms} from './search-picker.mjs';
 import {compositionKey} from './text-input.mjs';
 import {currentEditorCommands} from './editor-commands.mjs';
@@ -30,9 +31,9 @@ const commands=[
   {target:'preview',name:'生成 4K 预览',group:'渲染',keys:'烘焙贴图 bake preview'},
   {target:'open-normal-bake',name:'烘焙高模法线',group:'渲染',keys:'bake high low normal tangent'},
   {target:'open-render-settings',name:'渲染设置',group:'渲染',keys:'render settings'},
-  {area:'modeling',name:'切换到建模',group:'工作区',keys:'modeling'},
-  {area:'material',name:'切换到创作',group:'工作区',keys:'贴图制作 材质 涂装 material'},
-  {area:'drawing',name:'切换到素材画布',group:'工作区',keys:'绘制 绘图画布 drawing paint'},
+  {area:'modeling',name:'进入建模模式',group:'模型',keys:'modeling 建模 UV'},
+  {area:'material',name:'切换到涂装设计',group:'工作区',keys:'贴图制作 材质 涂装 material'},
+  {area:'drawing',name:'编辑源素材',group:'工作区',keys:'绘制 绘图画布 drawing paint'},
   {target:'open-workspace-layouts',name:'工作区布局',group:'窗口',keys:'布局导入导出 workspace layout'},
   {target:'open-settings',name:'设置',group:'应用',keys:'偏好 preferences settings'},
   {target:'open-studio-terms',name:'术语对照',group:'窗口',keys:terms.map(([name,aliases])=>name+' '+aliases).join(' ')},
@@ -43,7 +44,8 @@ export function setupCommandPicker({canOpen}){
   const input=document.getElementById('command-search');
   const trigger=document.getElementById('open-command-picker');
   const list=document.getElementById('command-results');
-  const general=commands.map((command,index)=>({
+  const refresh=installUnified();
+  const baseCommands=commands.map((command,index)=>({
     ...command,
     id:command.target||'workspace/'+command.area,
     index,
@@ -52,7 +54,7 @@ export function setupCommandPicker({canOpen}){
   }));
   const title=dialog.querySelector('strong'),hint=document.getElementById('command-hint');
   const storageKey='arachne-command-favorites-v1';
-  let entries=general,quick=false;
+  let general=baseCommands,entries=general,quick=false;
   const favorites=new Set();
   try{
     const saved=JSON.parse(localStorage.getItem(storageKey));
@@ -129,6 +131,7 @@ export function setupCommandPicker({canOpen}){
     dialog.toggleAttribute('data-quick',quick);
     const menu=document.querySelector('.paint-menu[open]');
     if(menu){menu.open=false;menu.querySelector('summary')?.focus();}
+    refresh();general=menuCommands(baseCommands);
     const local=currentEditorCommands().map((item,i)=>({...item,index:general.length+i}));
     entries=general.concat(local);
     input.value='';render();dialog.showModal();input.focus();
@@ -148,9 +151,16 @@ export function setupCommandPicker({canOpen}){
     const cycle=event.ctrlKey&&!event.metaKey&&['PageUp','PageDown'].includes(event.key);
     if((quickKey||cycle)&&(typing||document.querySelector('dialog[open],.custom-select-menu,:popover-open:not(.paint-tooltip)')))return;
     if(cycle&&canOpen()){
-      const tabs=[...document.querySelectorAll('[data-area-mode]:enabled')];
+      // Cycle editable workspaces only. Photography opens a separate dialog.
+      const tabs=[...document.querySelectorAll('.area-switch [data-area-mode]:enabled')];
       const i=tabs.findIndex(tab=>tab.getAttribute('aria-pressed')==='true');
-      if(i<0)return;
+      if(i<0){
+        if(document.querySelector('#u-model[aria-pressed=true]')&&tabs.length){
+          event.preventDefault();event.stopPropagation();
+          tabs.find(tab=>tab.dataset.areaMode==='material')?.click();
+        }
+        return;
+      }
       event.preventDefault();event.stopPropagation();
       tabs[(i+(event.key==='PageUp'?-1:1)+tabs.length)%tabs.length].click();
       return;

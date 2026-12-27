@@ -20,7 +20,7 @@ export function surfaces(file){
       const read=(id,type)=>id==null?null:rows(file,id,type);
       const pos=read(attr.POSITION,'VEC3'),uv=read(attr.TEXCOORD_0,'VEC2'),normal=read(attr.NORMAL,'VEC3');
       const indices=read(part.indices,'SCALAR')?.flat()??pos.map((_,i)=>i);
-      if((corners+=indices.length)>1500000)throw Error('模型超过精检上限 50 万三角面');
+      corners+=indices.length;
       if(indices.length%3||indices.some(i=>!Number.isInteger(i)||!pos[i]||uv&&!uv[i])||
         pos.some(p=>!p.every(Number.isFinite))||uv?.some(p=>!p.every(Number.isFinite)))throw Error(name+' · 顶点数据异常');
       const world=pos.map(p=>new Vector3(...p).applyMatrix4(matrix).toArray());

@@ -212,6 +212,10 @@ export async function renderImage(input){
   try{
     const gl=renderer.getContext(),limit=gl.getParameter(gl.MAX_RENDERBUFFER_SIZE);
     if(settings.width>limit||settings.height>limit)throw Error('当前图形设备不支持所选输出分辨率');
+    const debug=gl.getExtension('WEBGL_debug_renderer_info');
+    const driver=debug?gl.getParameter(debug.UNMASKED_RENDERER_WEBGL):'';
+    const device=/swiftshader|llvmpipe|software|basic render/i.test(driver)?'CPU':driver?'GPU':'unknown';
+    await globalThis.reportPhase?.('scene',{device,driver});
     const exr=settings.fileFormat==='OPEN_EXR';
     renderer.setSize(settings.width,settings.height,false);
     const backend=await createPathTracingEngine(renderer);
@@ -223,7 +227,9 @@ export async function renderImage(input){
     engine.tiles.set(tiles,tiles);
     engine.bounces=Math.max(1,settings.maxBounces);
     engine.transmissiveBounces=settings.maxBounces;
+    await globalThis.reportPhase?.('source');
     const scene=new THREE.Scene(),{root,bounds}=await loadModel(input);
+    await globalThis.reportPhase?.('lighting');
     scene.add(root);
     const center=bounds.getCenter(new THREE.Vector3());
     const radius=Math.max(.001,bounds.getSize(new THREE.Vector3()).length()/2);
@@ -234,11 +240,14 @@ export async function renderImage(input){
       placeStudioGround(ground,bounds,input.lighting.ground.color);
       scene.add(ground);
     }
+    await globalThis.reportPhase?.('materials');
     textureAtlas=useRenderTextureAtlas(engine,renderer,settings);
     createMeshShading().draw(root,input.objectShading,()=>engine.setScene(scene,camera));
     syncStudioFloor(engine,ground);
+    await globalThis.reportPhase?.('first');
     const sample=await sampleFrame(engine,gl,settings);
     if(settings.oidn)await denoiseFrame(renderer,completedPathTraceTarget(engine),settings.transparent);
+    await globalThis.reportPhase?.('composite');
     if(exr)await downloadLinearExr(renderer,completedPathTraceTarget(engine),settings,region);
     else setPngOutputSpace(engine._quad.material,settings.pngSpace);
     // Linear EXR data and its display-referred PNG use the same completed sample.

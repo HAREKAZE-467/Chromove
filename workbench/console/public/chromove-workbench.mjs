@@ -1,4 +1,5 @@
 // SPDX-License-Identifier: GPL-3.0-only
+import {surfaceAgentRequest} from './surface-design-agent.mjs';
 import {workbenchAction} from './uv-selection-geometry.mjs';
 import {objectEffectiveFlags} from './scene-collections.mjs';
 import {validAction,isStarter,profiles} from './chromove-workbench-tools.mjs';
@@ -6,7 +7,7 @@ import {modelTemplates} from './model-templates.mjs';
 import {registerTextureSlots} from './material-focus.mjs';
 
 import {extraTitles,summary,readOnly,needsReview,prepare,separate,deliver} from './chromove-workbench-actions.mjs';
-const titles={...extraTitles,chromove_scene:'读取场景',chromove_build:'组合建模',chromove_loft:'曲线放样',chromove_paint:'新增填充图层',
+const titles={...extraTitles,chromove_surface_query:'读取设计视角',chromove_surface_plan:'规划平面构图',chromove_surface_stage:'预检局部图层',chromove_scene:'读取场景',chromove_build:'组合建模',chromove_loft:'曲线放样',chromove_paint:'新增填充图层',
   chromove_layer:'调整图层',chromove_decal:'放置素材',chromove_mesh:'编辑网格',chromove_transform:'变换物体'};
 const pictures=d=>Object.keys(d.paint.assets).filter(k=>d.paint.assets[k].purpose!=='selection');
 const stack=(d,name)=>name===d.source.material?d.paint:d.paint.textureSets?.[name];
@@ -113,6 +114,7 @@ export function workbenchBridge(h){
     if(!live()||!h.visible()||!g?.context.workbench||g.halted)stop('cancelled','工作台操作已停止');
     if(!d||d.id!==g.project||d.revision!==g.revision||d.textureSetName!==g.textureSet||h.area()!==g.area||
        h.layer()!==g.selected||h.selection?.())stop('stale','工程、工作区或选择已改变，请重新发令');
+    if(g.area==='drawing'&&(h.drawing?.()??null)!==g.canvasAtBind)stop('stale','已切换画布，请重新发令');
     if(h.blocked()||h.editing())stop('busy','请先结束正在进行的编辑');
     if(h.mode()!==g.mode)stop('cancelled','已切换操作模式');
   }
@@ -136,7 +138,8 @@ export function workbenchBridge(h){
     return report;
   }
   function bind(goal){
-    if(!h.enabled()||h.selection?.()||h.area()==='drawing')return;
+    if(!h.enabled()||h.selection?.())return;
+    goal.canvasAtBind=h.drawing?.()??null;
     goal.context.workbench=true;
     if(h.area()==='modeling'&&goal.context.target==='library')goal.context.target='scene';
     Object.assign(goal,{baseline:h.original(),area:h.area(),selected:h.layer(),mode:h.mode(),writes:0,limit:h.limit(),autoWork:h.autonomous()});
@@ -154,7 +157,32 @@ export function workbenchBridge(h){
         await inspect(g,live);
       }
       guard(g,live);
+      if(g.area==='drawing'&&!name.startsWith('chromove_element')&&!['chromove_scene','chromove_index','chromove_canvas_view','chromove_canvas_create'].includes(name))
+        stop('invalid','素材工作区仅支持查询画布、元素设计与画布回看');
       if(!validAction(work.name,work.args))stop('invalid','指令参数错误');
+      if(['chromove_surface_query','chromove_surface_plan','chromove_surface_stage'].includes(name)){
+        const a=work.args,revision=g.revision,controller=new AbortController();
+        const watcher=setInterval(()=>{if(!live()||!h.visible()||g.mode!==h.mode())controller.abort();},120);
+        show(name==='chromove_surface_stage'?'正在预检候选，工程暂不修改':'正在读取设计资料');
+        try{
+          const request=name==='chromove_surface_plan'?{op:'plan',revision,...a}:
+            name==='chromove_surface_stage'?{op:'stage-layer',revision,selectionId:null,...a}:
+            a.operation==='point'?{op:'point',revision,viewId:a.viewId,point:[a.x,a.y]}:
+            {op:'discover',revision,...a.viewId==='current'?{}:{viewId:a.viewId}};
+          const r=await surfaceAgentRequest(g.project,request,AbortSignal.any([controller.signal,
+            AbortSignal.timeout(name==='chromove_surface_stage'?150000:20000)]));
+          guard(g,live);
+          if(r.revision!==revision)stop('stale','工程已改变，请重新冻结');
+          const result=name==='chromove_surface_plan'?{operation:'plan',revision,placements:r.elements.map(e=>e.placement?.rect??null)}:
+            name==='chromove_surface_stage'?{operation:'stage',revision,status:r.status,candidateId:r.candidateId??null,
+              impacted:Array.isArray(r.targets)?r.targets.length:0,hasImage:Boolean(r.image?.href)}:
+            a.operation==='point'?{operation:'point',revision,face:r.face??null,matchCount:r.matches.length}:
+            {operation:'discover',revision,drafts:r.drafts.count,selections:r.selections.count,
+              viewCount:r.knownViewIds.length,visibleNodes:r.view?.visibleNodes.count??null};
+          show('r'+revision+' · 已完成 · 未写入'+(result.candidateId?' · '+result.candidateId:''));
+          return {result};
+        }finally{clearInterval(watcher);}
+      }
       if(name!=='chromove_scene'){
         if(!g.scene)stop('invalid','请先读取场景');
         if(['chromove_loft','chromove_gap','chromove_build','chromove_mesh','chromove_transform','chromove_edit_mesh','chromove_uv','chromove_geometry'].includes(name)&&!g.scene.editable)
@@ -178,7 +206,12 @@ export function workbenchBridge(h){
         show('准备操作');
         const plan=extended?await prepare(h.original(),g.scene,work,h):planWork(h.original(),g.scene,work);
         check();
-        const share=['chromove_view','chromove_geometry','chromove_gap'].includes(name);
+        if(name==='chromove_element_revise'){
+          if(!g.lastElements||g.lastElements.revision!==g.revision||g.lastElements.canvas!==work.args.canvas)
+            stop('invalid','仅支持同一画布上本轮刚置入的组合');
+          plan.body.replaceRequestId=g.lastElements.requestId;
+        }
+        const share=['chromove_element_sheet','chromove_canvas_view','chromove_view','chromove_geometry','chromove_gap'].includes(name);
         if(plan.image){
           plan.image=await numberedView(plan.image,work.visualCode);
           check();
@@ -224,6 +257,8 @@ export function workbenchBridge(h){
             committed=true;
             if(receipt?.id!==g.project||receipt.revision!==g.revision+1||h.read()?.revision!==receipt.revision)
               stop('uncertain','请核对实际写入结果');
+            g.lastElements=plan.body?.items&&plan.route==='elements'?{revision:receipt.revision,canvas:work.args.canvas,requestId:plan.body.requestId}:null;
+            if(name==='chromove_canvas_create'&&g.area==='drawing')g.canvasAtBind=h.drawing?.()??null;
             g.revision=receipt.revision;g.textureSet=h.read().textureSetName;g.selected=h.layer();
             g.baseline=h.original();g.scene=null;
           }

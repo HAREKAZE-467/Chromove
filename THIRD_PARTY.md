@@ -115,3 +115,9 @@ Rust 终端命令使用 clap 解析参数、time 生成 UTC 保存时间。[CLI 
 ### Blender 视口导航图标
 
 缩放、平移、相机、投影和相机锁使用 Blender Authors 的 [Blender 5.2.0 导航 SVG](https://github.com/blender/blender/tree/v5.2.0/release/datafiles/icons_svg)。工作台保留路径和变换，移除了编辑器元数据并使用当前界面颜色。[上游许可声明](https://github.com/blender/blender/blob/v5.2.0/COPYING)
+
+### Spatial Edit 与图形库字体
+
+曲面框工具改编自 FallfeatherQL 为 Arachne 提交的 [Spatial Edit](https://github.com/AvroraCL/arachne/pull/51)。详见[原作者、来源与改动](workbench/console/notices/Spatial-Edit-NOTICE.md)和[许可全文](workbench/console/notices/Spatial-Edit-LICENSE.txt)。
+
+图形库的字形预览随附于 [element-fonts](workbench/console/element-fonts/)，每个字体文件均保留对应的 OFL 许可和作者声明。

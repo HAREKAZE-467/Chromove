@@ -28,6 +28,8 @@ if(openMenu){
     };
     fileContent.append(button);
   }
+  // Keep IPC menu identifiers independent from the translated captions.
+  const menuIds=new Map(menus.map(s=>[s,s.textContent.trim()]));
   let sequence=0,actions=[];
   title.hidden=false;
   const update=()=>{title.textContent=document.title;};
@@ -61,7 +63,7 @@ if(openMenu){
     const token=++sequence;actions=[];
     const rect=summary.getBoundingClientRect();
     summary.setAttribute('aria-expanded','true');
-    try{await openMenu(summary.textContent.trim(),entries(summary.nextElementSibling),rect.left,rect.bottom,token);}
+    try{await openMenu(menuIds.get(summary),entries(summary.nextElementSibling),rect.left,rect.bottom,token);}
     catch{summary.parentElement.open=true;}
     finally{summary.setAttribute('aria-expanded',String(summary.parentElement.open));}
   }

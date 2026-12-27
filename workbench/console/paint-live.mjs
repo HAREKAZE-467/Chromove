@@ -1,3 +1,5 @@
+import path from 'node:path';
+import {tileComposer} from './d322-tiles.mjs';
 import {promisify} from 'node:util';
 import {inflate} from 'node:zlib';
 import {spawn} from 'node:child_process';
@@ -14,8 +16,11 @@ const expandWindow=promisify(inflate);
 import {cacheLocation} from './work-storage.mjs';
 const disk=textureDisk(...cacheLocation(DATA));
 const detailCache=createDetailCache({disk});
+const imageFrames=createDetailCache({maxBytes:64*1024*1024,maxFrames:1});
+let expireFrame;
+function clearFrames(){clearTimeout(expireFrame);imageFrames.clear();}
 export async function textureCacheStats(clear=false){
-  if(clear){detailCache.clear();await disk.clear();}
+  if(clear){tiles.clearHistory();clearFrames();detailCache.clear();await disk.clear();}
   return detailCache.stats();
 }
 
@@ -42,6 +47,8 @@ function startPreviewWorker(executable,args,handlers){
   return {request(id,config){consume.expect(id);child.stdin.write(JSON.stringify({id,checkedConfig:config})+'\n');},
     stop(){consume.close();child.kill();}};
 }
+const hdQueue=createPaintLiveQueue(handlers=>
+  startPreviewWorker(path.join(import.meta.dirname,'chromove-hd-preview.exe'),[],handlers),{limit:3,timeout:30000});
 const fastQueue=createPaintLiveQueue(handlers=>
   startPreviewWorker(paintToolsExecutable(),['material-preview-worker'],handlers));
 // Canvas hit tests are user input. Keep thumbnail and brush preview bursts
@@ -59,6 +66,9 @@ const drawingPreviewQueue=createPaintLiveQueue(handlers=>
   startPreviewWorker(paintToolsExecutable(),['image-preview-worker'],handlers));
 const previewBytes=({bytes,deflated})=>
   deflated?expandWindow(bytes,{maxOutputLength:previewReplyLimit}):bytes;
+
+const tiles=tileComposer(()=>createPaintLiveQueue(handlers=>
+  startPreviewWorker(paintToolsExecutable(),['image-preview-worker'],handlers),{limit:1,timeout:15000}),previewBytes,livePaintDetail,disk);
 
 export function liveUvGuide({cacheRun,material,uvSha256,files},options={}){
   return uvGuideQueue.submit({source:{files},uvGuide:{cacheRun,material,uvSha256}},options)
@@ -101,8 +111,14 @@ export function livePaint(config,options={}){
     const detailOptions={...options,verifyInputs};
     if(options.gzip&&config.liveFormat==='pbr8'&&config.liveResolution===4096&&!config.imageDocumentId)
       return detailCache.read(config,detailOptions,livePaintDetail);
+    if(options.savedFrame&&options.outputChunks&&config.imageDocumentId&&config.liveResolution===4096){
+      clearTimeout(expireFrame);expireFrame=setTimeout(clearFrames,30000).unref();
+      return imageFrames.read(config,detailOptions,tiles.render);
+    }
     return livePaintDetail(config,detailOptions);
   }
+  if(route==='material'&&(config.liveResolution===1024||config.liveResolution===2048)&&config.liveFormat==='pbr8')
+    return hdQueue.submit(config,options).then(previewBytes);
   if(route==='material')return fastQueue.submit(config,options).then(previewBytes);
   const command=route==='tiles'||route==='layout-tiles'?'image-move-tiles':'image-preview';
   const queue=route==='layout'||route==='layout-tiles'?layoutQueue:drawingPreviewQueue;
@@ -110,8 +126,9 @@ export function livePaint(config,options={}){
 }
 
 export function stopLivePaint(){
-  detailCache.clear();
+  tiles.clearHistory();tiles.stop();clearFrames();detailCache.clear();
   stopLivePaintDetails();
+  hdQueue.stop();
   fastQueue.stop();
   layoutQueue.stop();
   uvGuideQueue.stop();

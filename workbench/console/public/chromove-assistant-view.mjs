@@ -161,7 +161,7 @@ export const template=`
     <section id="tasks" hidden></section>
     <section id="history" hidden></section>
     <section id="prefs" hidden>
-      <h3>AI 与自动化</h3>
+      <div class="cm-pref-bar"><label for="cm-pref-page">助手设置</label><select id="cm-pref-page"></select></div>
       <details id="agents"><summary>本机连接</summary>
         <label class="row">智能体<select id="agent-picker"><option value="codex">Codex</option><option value="antigravity">Antigravity</option><option value="dsh">DSH</option></select></label>
         <div id="agent-list"></div><p id="agent-capabilities"></p>

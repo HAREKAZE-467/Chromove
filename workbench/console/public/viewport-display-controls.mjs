@@ -1,3 +1,4 @@
+import {mountShading} from './compact-toolbar.mjs';
 import {areaIcons,chromeMenu,openChromeMenu} from './area-chrome.mjs';
 import {setupPaintDisplay} from './paint-display.mjs';
 import {channelSpecs} from './paint-channels.mjs';
@@ -99,6 +100,7 @@ export function createViewportDisplayControls({ctx,view,viewport,change,onMode,o
     button.dataset.flow='viewport.shading.'+value;
     buttons.set(value,button);shading.append(button);
   }
+  const showShade=ctx.workspaceName==='material'?mountShading(shading,buttons):null;
   const shadingMenu=menu(shading,'着色设置');
   const creaseRow=check(shadingMenu.content,'仅显示折边',wireCreases,value=>{wireCreases=value;update();});
   creaseRow.title='显示边界和折边，隐藏共面三角形之间的边';
@@ -144,6 +146,7 @@ export function createViewportDisplayControls({ctx,view,viewport,change,onMode,o
     channelSelect.value=channel;syncSelectMenu(channelSelect);
     renderSettings.hidden=useProject.hidden=mode!=='path-traced';
     fields.hidden=mode==='original'||mode==='path-traced'&&projectLighting;
+    showShade?.(mode);
     view.dataset.shading=mode;
     change({mode,channel,xray:through,wireCreases,overlays,faceOrientation:faceOrientation&&isModeling(),axis:gizmos&&axis,transform:gizmos&&transform});
   }

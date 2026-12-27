@@ -52,6 +52,32 @@ export function installAssistant(hooks){
   const {root,tree}=panel;
   panel.panel.innerHTML=template;
   const $=id=>tree.getElementById(id),query=s=>tree.querySelector(s);
+  const pages=[...$('prefs').querySelectorAll(':scope > details')],pick=$('cm-pref-page');
+  function preference(id){
+    pick.value=id;
+    for(const row of pages){
+      row.hidden=row.id!==id;
+      if(row.open===row.hidden)row.open=!row.hidden;
+    }
+  }
+  for(const row of pages){
+    pick.add(new Option(row.querySelector('summary').textContent,row.id));
+    row.addEventListener('toggle',()=>{if(row.open&&row.hidden&&tab==='prefs')preference(row.id);});
+  }
+  pick.onchange=()=>{preference(pick.value);query('.column').scrollTop=0;};
+  const style=document.createElement('style');
+  style.textContent=`
+  #prefs .cm-pref-bar{display:flex;align-items:center;justify-content:space-between;gap:14px;margin:0 0 12px;border-bottom:1px solid var(--line);padding-bottom:12px}
+  #prefs .cm-pref-bar label{font-weight:600;color:var(--ink);white-space:nowrap;margin:0}
+  #prefs .cm-pref-bar select{min-width:0;width:auto;flex:1;max-width:220px;padding:5px 9px;background:var(--inset);color:var(--ink);border-radius:7px}
+  #prefs>details[open]{background:transparent;border:0;padding:0 2px;margin:0}
+  #prefs #agent-list .item p{margin:2px 0 0}
+  #prefs #agents>p:last-child{margin:8px 0 0;font-size:12px;line-height:1.6;color:var(--soft)}
+  #prefs>details>summary{display:none}
+  #prefs :is(input,button,select){border-radius:6px;min-height:28px}
+  #prefs #agent-buttons{flex-wrap:wrap}
+  #prefs #agent-hint{line-height:1.6;color:var(--soft)}
+  `;tree.append(style);
   const autonomous=()=>!root.hidden&&tab==='home'&&mode==='autonomous'&&!$('confirm').checked&&
     $('writes').checkValidity()&&Number.isSafeInteger(Number($('writes').value))&&Number($('writes').value)>0;
   const candidates=installCandidates({...hooks,autonomous,
@@ -466,8 +492,12 @@ export function installAssistant(hooks){
     $('home').hidden=home;
     for(const option of $('attachment').querySelectorAll('.home-only'))option.hidden=!home;
     root.toggleAttribute('data-home',home);$('timeline').hidden=!home;
-    query('nav').hidden=home&&$('tools').getAttribute('aria-expanded')!=='true';
-    $('brief-panel').hidden=home&&query('nav').hidden;
+    const inSettings=tab==='prefs';
+    query('nav').hidden=inSettings||home&&$('tools').getAttribute('aria-expanded')!=='true';
+    $('brief-panel').hidden=inSettings||home&&query('nav').hidden;
+    $('tools').hidden=inSettings;
+    query('.strip').hidden=inSettings&&!live&&!mini;
+    btn('prefs').setAttribute('aria-pressed',String(inSettings));
     $('welcome-line').hidden=!!task||!!$('answers').childElementCount;
     if(home){
       $('codex').hidden=false;$('tasks').hidden=!task;
@@ -509,7 +539,7 @@ export function installAssistant(hooks){
     btn('mini').setAttribute('aria-label',btn('mini').title=mini?'恢复标准窗口':'迷你指令栏');
     btn('expand').setAttribute('aria-pressed',String(wide));
     root.style.opacity=pref.opacity/100;
-    query('aside').hidden=!wide||tab==='images';
+    query('aside').hidden=!wide||tab==='images'||inSettings;
     if(wide&&tab!=='images'){
       const images=Object.entries(doc().paint.assets).filter(([,a])=>a.purpose!=='selection');
       choice($('candidate'),[['','选择素材'],...images.map(([id,a])=>[id,a.name||id.slice(0,8)])],asset);
@@ -597,7 +627,11 @@ export function installAssistant(hooks){
     if(value==='codex')value='home';
     if(value==='home')$('tools').setAttribute('aria-expanded','false');
     tab=value;query('.column').scrollTop=0;
-    if(value==='prefs'){if(panel.pop())$('interaction').open=true;usage.refresh();if(!$('agents').open)$('agents').open=true;else $('agents').ontoggle?.();}
+    if(value==='prefs'){
+      const refresh=$('agents').open;
+      preference(panel.pop()?'interaction':'agents');
+      usage.refresh();if(refresh&&$('agents').open)$('agents').ontoggle?.();
+    }
     if(value==='images')images.open(asset||layer()?.image,false);
     if(pref.size==='mini')panel.shape('standard');
     render();

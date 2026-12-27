@@ -1,11 +1,12 @@
 // SPDX-License-Identifier: GPL-3.0-only
+import {localizePanel} from './workbench-language.mjs';
 import {fit} from './chromove-task-tools.mjs';
 
 export function floatingPanel({save,preferences:p,render}){
   const root=document.createElement('div');
   root.id='chromove-assistant';
   root.hidden=true;
-  const tree=root.attachShadow({mode:'open'});
+  const tree=root.attachShadow({mode:'open'});localizePanel(tree);
   const css=document.createElement('link');
   css.rel='stylesheet';css.href='/chromove-assistant.css';
   tree.append(css);
@@ -61,6 +62,14 @@ export function floatingPanel({save,preferences:p,render}){
       if(e.source!==win||e.origin!==location.origin||e.data!=='chromove-ready')return;
       window.removeEventListener('message',ready);
       if(win!==child||win.closed)return;
+      const syncTitle=()=>{
+        const lang=document.documentElement.lang;
+        win.document.documentElement.lang=lang;
+        win.document.title='Chromove · '+({en:'Assistant',ja:'アシスタント'}[lang]||'创作助手');
+      };
+      const locale=new MutationObserver(syncTitle);
+      locale.observe(document.documentElement,{attributes:true,attributeFilter:['lang']});
+      win.addEventListener('pagehide',()=>locale.disconnect(),{once:true});syncTitle();
       win.document.body.append(root);
       root.dataset.detached='';
       win.addEventListener('pagehide',()=>{if(child===win)attach();},{once:true});

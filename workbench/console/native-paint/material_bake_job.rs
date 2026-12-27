@@ -1929,7 +1929,7 @@ impl MaterialPreview {
             source, paint, assets, material_plan, fill_material_plans, surface_sources,
             model_fingerprint, inspect_mask, isolated_layer, uv_guide, live_resolution, live_format,
         } = self;
-        if ![256, 512, 4096].contains(&live_resolution) {
+        if ![256, 512, 1024, 2048, 4096].contains(&live_resolution) {
             return Err("实时贴图分辨率无效".into());
         }
         let step = crate::glb_surface_cache::ATLAS / live_resolution;

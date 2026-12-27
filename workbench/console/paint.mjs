@@ -1,3 +1,5 @@
+import {computeSurfaceDesign} from './native-compute.mjs';
+import {verifyPeriodicLower} from './surface-design-periodic-lower.mjs';
 import {extractTheme,prepareTheme} from './design-theme.mjs';
 import {changeVersion} from './design-versions.mjs';
 import {resolveStyles} from './public/chromove-global-styles.mjs';
@@ -8,6 +10,7 @@ import {isDecalProjectionUpdate} from './public/chromove-placement.mjs';
 import {coveragePng} from './design-mask.mjs';
 import {documentFrame} from './public/image-document-size.mjs';
 import {libraryFill} from './public/smart-material-placement.mjs';
+import {textSource} from './public/decal-text-source.mjs';
 import {textDefaults,textFonts,checkedText,textLayerName,paragraphOrigin} from './public/image-text-style.mjs';
 import {materialImageSources,embeddedDependencies,validateImageDocuments,imageDocumentOperation,imageLayerAssets,imageCoverageSources} from './public/image-documents.mjs';
 import {checkedProjectColorSpace,imageCompositionSpace,imageCompositionDocuments,imageCompositionLayers,unifyProjectImageColors} from './public/image-color-spaces.mjs';
@@ -64,6 +67,8 @@ import {isStrokeBlock,strokeStorageEntry} from './public/stroke-blocks.mjs';
 import {compactPaintStrokes,unpackStrokeBlock} from './stroke-compaction.mjs';
 import {livePaint,tryCoveragePreview} from './paint-live.mjs';
 import {paintToolsExecutable} from './paint-tools.mjs';
+import {maskEffectLimit} from './public/paint-mask-effects.mjs';
+import {surfaceSelectionScopeBlock} from './public/surface-selection-scope.mjs';
 
 export const PAINT='pbr_paint';
 const channels=paintChannels;
@@ -381,6 +386,17 @@ function validate(doc,{unpackBlocks=false,checkPending=true,checkRender=true}={}
     }
   }
   if(!doc.textureSetName&&doc.paint.designSystem?.groups)componentAction(doc.paint,'validate');
+  if(!doc.textureSetName&&doc.paint.designSystem?.tileLinks!==undefined){
+    const groups=doc.paint.designSystem.tileLinks,used=new Set();
+    if(!Array.isArray(groups)||groups.length>doc.paint.layers.length)throw Error('材质联动记录无效');
+    for(const g of groups){
+      if(!Array.isArray(g)||g.length<2||g.length>128)throw Error('材质联动成员无效');
+      for(const k of g){
+        if(typeof k!=='string'||used.has(k)||!doc.paint.layers.some(l=>l.id===k&&l.kind==='fill'))throw Error('材质联动图层缺失或重复');
+        used.add(k);
+      }
+    }
+  }
   validateViews(doc.paint);
   validateObjectNames(doc.paint.objectNames);
   validateObjectShading(doc.paint.objectShading);
@@ -428,6 +444,9 @@ function requireUnlocked(layers,...items){
   }
 }
 function applyImageOperation(doc,operation){
+  if(['resizeCanvas','cropCanvas','resizeImage','remove'].includes(operation.action)&&
+     doc.paint.surfaceDesigns?.some(d=>d.imageDocumentId===operation.documentId))
+    throw Error('画布绑定了表面设计稿，请从稿件使用「扩大画布」，不能直接改尺寸或删除');
   const clone=operation.action==='stroke'?operation.stroke?.clone:undefined;
   if(clone?.asset!==undefined)registerImageSnapshot(doc,clone.asset,'像素取样');
   if(clone?.backdrop!==undefined)registerImageSnapshot(doc,clone.backdrop,'修复画笔目标取样');
@@ -549,6 +568,43 @@ function applyOperations(next,operations,registered,{compact=false,textureSeeds,
   const p=next.paint,reproject=[];
   for(const o of operations){
     const {op,id,patch}=o;
+    if(op==='linkTiling'){
+      fields(o,['op','id','ids']);
+      const members=o.ids;
+      if(!Array.isArray(members)||members.length>128||members.some(k=>typeof k!=='string')||new Set(members).size!==members.length)
+        throw Error('请检查联动图层');
+      const source=p.layers.find(l=>l.id===id);
+      if(!source||source.kind!=='fill'||source.instanceId||source.id.startsWith('surface-'))throw Error('请选择独立填充层');
+      requireUnlocked(p.layers,source);
+      if(next.textureSetName)throw Error('请在主贴图组设置联动');
+      const links=p.designSystem?.tileLinks??[];
+      const old=links.find(g=>g.includes(id));
+      const group=members.length?[id,...members.filter(k=>k!==id)]:[];
+      const retained=links.filter(g=>g!==old);
+      if(group.length&&group.length<2)throw Error('至少选两层');
+      if(!members.length&&old){
+        const rest=old.filter(k=>k!==id);
+        if(rest.length>1)retained.push(rest);
+      }
+      for(const k of group){
+        const l=p.layers.find(row=>row.id===k);
+        if(!l||l.kind!=='fill'||l.instanceId||l.id.startsWith('surface-')||l.fillProjection?.mode&&l.fillProjection.mode!=='uv'||retained.some(g=>g.includes(k)))
+          throw Error('仅可联动同一贴图组中未占用的 UV 填充层');
+        requireUnlocked(p.layers,l);
+      }
+      if(group.length){
+        for(const k of group.slice(1)){
+          const l=p.layers.find(row=>row.id===k);
+          for(const attr of ['tiling','mask','maskBase','maskEnabled']){
+            if(Object.hasOwn(source,attr))l[attr]=structuredClone(source[attr]);
+            else delete l[attr];
+          }
+        }
+        retained.push(group);
+      }
+      if(retained.length)p.designSystem={...p.designSystem,tileLinks:retained};else delete p.designSystem?.tileLinks;
+      continue;
+    }
     const edit=op==='textureSet'?o.edit:o;
     if(!replica&&typeof edit?.id==='string'&&edit.id.startsWith('surface-')&&
        ['update','stroke','remove','removeMask'].includes(edit.op)){
@@ -740,6 +796,20 @@ function applyOperations(next,operations,registered,{compact=false,textureSeeds,
       if(plan.reproject)reproject.push(item.id);
       const keys=!next.textureSetName&&p.designSystem?.groups?.length?componentKeys(item,values):[];
       Object.assign(item,values);
+      const peers=!next.textureSetName&&p.designSystem?.tileLinks?.find(g=>g.includes(id));
+      if(peers){
+        if(item.fillProjection?.mode&&item.fillProjection.mode!=='uv')throw Error('更改投影前请先解除平铺联动');
+        const shared=['tiling','mask','maskBase','maskEnabled'].filter(k=>Object.hasOwn(patch,k));
+        if(shared.length)for(const other of peers){
+          if(other===id)continue;
+          const l=p.layers.find(x=>x.id===other);
+          if(!l)throw Error('联动图层缺失');
+          requireUnlocked(p.layers,l);
+          for(const k of shared){
+            if(Object.hasOwn(item,k))l[k]=structuredClone(item[k]);else delete l[k];
+          }
+        }
+      }
       if(keys.length)componentAction(p,'update',id,reproject,[],keys);
       syncInstances(root,item,Object.keys(values));
       continue;
@@ -783,6 +853,11 @@ function applyOperations(next,operations,registered,{compact=false,textureSeeds,
       continue;
     }
     throw Error('制作命令无效');
+  }
+  if(!next.textureSetName&&p.designSystem?.tileLinks&&operations.some(o=>o.op==='remove')){
+    const ids=new Set(p.layers.map(l=>l.id));
+    p.designSystem.tileLinks=p.designSystem.tileLinks.map(g=>g.filter(k=>ids.has(k))).filter(g=>g.length>1);
+    if(!p.designSystem.tileLinks.length)delete p.designSystem.tileLinks;
   }
   if(next===root&&operations.some(o=>o.op==='remove'||o.edit?.op==='remove'))unlinkSingletons(root.paint);
   pinSurfaceInputs(next,{reproject});
@@ -1007,8 +1082,12 @@ function paintBinding(doc){
 export function paintBakeFingerprint(doc,binding=paintBinding(doc)){
   // The executable includes the bake implementation and its ICC profiles.
   // The report separately records the compiled material plan and source binding.
-  const {designSystem,...paint}=doc.paint;
-  return processPaintFingerprint({kind:'bake',worker:surfaceWorkerFingerprint(),binding,paint});
+  const {designSystem,surfaceSelections,surfaceDesigns,...paint}=doc.paint;
+  const installed=periodicOutputs(doc).map(({draft,layer,faces})=>({
+    id:layer.id,image:layer.image,model:draft.modelSha256,uv:draft.uvSha256,faces
+  }));
+  return processPaintFingerprint({kind:'bake',worker:surfaceWorkerFingerprint(),binding,
+    paint:installed.length?{...paint,periodicD3Fingerprint:installed}:paint});
 }
 function outputStack(paint){
   if(!paint.layers.some(l=>l.reference))return paint;
@@ -1024,7 +1103,7 @@ function compiledMaterialFingerprint({materialPlan:output,fillMaterialPlans:fill
 const materialAssetPaths=doc=>Object.fromEntries(Object.keys(doc.paint.assets).map(id=>[id,assetPath(doc,id)]));
 export function paintInput(doc,binding=paintBinding(doc),preview=false){
   // Authoring metadata and inactive plans never enter the live composition payload.
-  const {designSystem,textureSets,imageDocuments,uvTransfers,...paint}=preview?doc.paint:outputStack(doc.paint);
+  const {designSystem,surfaceSelections,surfaceDesigns,textureSets,imageDocuments,uvTransfers,...paint}=preview?doc.paint:outputStack(doc.paint);
   if(uvTransfers)paint.uvTransfers=uvTransfers.filter(item=>item.material===doc.source.material);
   const compiled=compilePaintMaterials(paint),model=modelFingerprint(doc);
   const sources=materialImageSources(imageDocuments,compiled.bindings);
@@ -1059,7 +1138,9 @@ function liveDraftOperations(doc,operation,operations,imageDocumentId){
 }
 export function livePaintInput(doc,{revision,operation,operations,inspectMask,isolatedLayer,pickUv,uvGuide,rawLayer=false,resolution=256,format='legacy'}){
   if(doc.revision!==revision)throw revisionError(doc);
-  processPreviewRequest({check:'material',format,resolution,rawLayer,hasDrafts:!!(operation||operations),
+  // Validate the same material draft contract for the two additional preview sizes.
+  const intermediate=format==='pbr8'&&!rawLayer&&pickUv===undefined&&(resolution===1024||resolution===2048);
+  processPreviewRequest({check:'material',format,resolution:intermediate?512:resolution,rawLayer,hasDrafts:!!(operation||operations),
     inspect:!!inspectMask,isolated:isolatedLayer!==undefined,picking:pickUv!==undefined,pickUv});
   if(pickUv!==undefined){
     return {source:doc.source,bindingFingerprint:paintBinding(doc),pickUv};
@@ -1247,6 +1328,48 @@ function writePaintAsset(doc,revision,png,summary,update){
     return p;
   },summary);
   return {document,asset:entry};
+}
+// Only a new, independent root image layer under existing authored layers.
+// Asset and layer registration share the established one-revision history path.
+export async function commitSurfaceReferenceLayer(doc,input,proof,{signal,beforeCommit}={}){
+  const {draft,visible}=proof,{revision,name,bytes,restoredSha256}=input,documentId=draft.imageDocumentId;
+  const layerId=crypto.randomUUID();
+  const eligible=p=>{
+    if(p.revision!==revision)throw revisionError(p);
+    const current=p.paint.surfaceDesigns?.find(row=>row.id===draft.id);
+    if(!isDeepStrictEqual(current,draft))
+      throw Object.assign(Error('参考稿件或绑定已变化'),{status:409});
+    const view=p.paint.imageDocuments?.[documentId],documents=p.paint.imageDocuments??{};
+    if(!view||view.width!==draft.width||view.height!==draft.height)
+      throw Object.assign(Error('参考稿的独立可编辑画布不存在或已改变'),{status:409});
+    const materialLayers=[...(p.paint.layers??[]),...Object.values(p.paint.textureSets??{}).flatMap(set=>set.layers)];
+    if(p.paint.surfaceDesigns.some(d=>d.id!==draft.id&&d.imageDocumentId===documentId)||
+       Object.hasOwn(materialImageSources(documents,materialLayers),documentId)||
+       Object.hasOwn(embeddedDependencies(documents,Object.values(documents).flatMap(image=>image.layers)),documentId))
+      throw Object.assign(Error('该画布被其他稿件或对象共用，请先建立独立稿再回读'),{status:409});
+    return view;
+  };
+  eligible(doc);
+  return withPaintAssetStage(doc,async stage=>{
+    const prepared=await runAssetIntake(['prepare-binary-png',stage],[bytes],{signal});
+    signal?.throwIfAborted();
+    if(prepared.id!==restoredSha256||prepared.width!==draft.width||prepared.height!==draft.height)
+      throw Object.assign(Error('素材登记后的 PNG 指纹或画布尺寸改变'),{status:422});
+    const latest=read(doc.id);
+    eligible(latest);
+    const png=stagedPaintAsset(latest,stage,prepared,name+'.png');
+    if(png.entry.purpose==='selection')throw Object.assign(Error('回读颜色素材不能复用选区蒙版资产'),{status:422});
+    beforeCommit?.();
+    const result=writePaintAsset(latest,revision,png,'回读设计参考 · 新增图层',next=>{
+      const canvas=eligible(next),[x,y,w,h]=documentFrame(canvas);
+      const extent=Math.max(w,h),longest=Math.max(draft.width,draft.height);
+      imageDocumentOperation(next.paint,{op:'image',action:'addLayer',documentId,layerId,kind:'image',index:0,
+        patch:{name,asset:prepared.id,x:(x+w/2)/4096,y:(y+h/2)/4096,scale:extent/4096,
+          stretch:[w*longest/(draft.width*extent),h*longest/(draft.height*extent)]}});
+      validate(next);
+    });
+    return {...result,draftId:draft.id,documentId,layerId,visible,restoredSha256,saved:true,applied:false};
+  });
 }
 export async function captureImageCloneSource(doc,request,{signal}={}){
   const {revision,documentId,layerId,mode}=fields(request,['revision','documentId','layerId','mode']);
@@ -1518,14 +1641,14 @@ export async function importPaintMaps(id,revision,files,scratch,pattern=false,st
       validate(next);
     }
     if(pattern){
-      const keys=['color','roughness','height','normal'];
+      const keys=['color','roughness','height','normal',...(uploaded.length===6?['metallic','ao']:[])];
       const maps=Object.fromEntries(keys.map((k,i)=>[k,uploaded[i]?.id]));
       const size=next.paint.assets[maps.color]?.width;
-      if(uploaded.length!==4||![2048,4096].includes(size)||uploaded.some(({id})=>{
+      if(![4,6].includes(uploaded.length)||![2048,4096].includes(size)||uploaded.some(({id})=>{
         const image=next.paint.assets[id];return image?.width!==size||image.height!==size;
       }))throw Error('需要同尺寸 2K 或 4K 的颜色、粗糙度、高度和法线贴图');
       applyOperations(next,[{op:'add',kind:'fill',patch:{name:'无缝图案 · '+size,maps,
-        channels:{color:true,roughness:true,metallic:false,height:true,normal:true}}}]);
+        channels:{color:true,roughness:true,metallic:keys.length===6,height:true,normal:true,...(keys.length===6?{ao:true}:{})}}}]);
       validate(next);
     }
     // Install every affected tile in one revision, including reused asset IDs.
@@ -1604,6 +1727,65 @@ export async function importDocumentPhoto(doc,request){
 }
 // Import one confirmed raster and one reconstructed base. All foreground
 // layers share the exact same source. Only their editable masks differ.
+import {elements} from './element-service.mjs';
+import {faces as elementFaces} from './public/element-fonts.mjs';
+async function elementStyle(doc,input,fonts,folder){
+ const face=Object.hasOwn(elementFaces,input.font)&&elementFaces[input.font];
+ const registry=textFontRegistry(doc);
+ if(!face)return {style:checkedText({...textDefaults,...input},registry)};
+ const {id,...entry}=face.info;
+ const primary=path.join(ROOT,'element-fonts',face.input);
+ if(!fonts.has(id)){
+  if(await sha256File(primary)!==id)throw Error('内置字体文件已改变');
+  if(folder&&!registry[id])await fsp.copyFile(primary,path.join(folder,entry.file));
+  fonts.set(id,entry);
+ }
+ const style=checkedText({...textDefaults,...input,font:id,weight:entry.weight},{...registry,[id]:entry});
+ return {style,primary};
+}
+async function writeElement(doc,revision,placement){
+  return withPaintAssetStage(doc,async stage=>{
+    const fonts=new Map(),files=new Map(),prepared=path.join(stage,'prepared');
+    await fsp.mkdir(prepared);
+    for(const n of placement.nodes){
+      if(n.picture){
+        await withPaintAssetStage(doc,async scratch=>{
+          const asset=await runAssetIntake(['prepare-png-upload',scratch],[n.picture]);
+          const {entry}=stagedPaintAsset(doc,scratch,asset,'元素图片');
+          await fsp.copyFile(path.join(scratch,'prepared',entry.file),path.join(prepared,entry.file));
+          files.set(entry.id,entry);n.entry=entry;
+        });
+      }
+      if(!n.style)continue;
+      const {style,primary}=await elementStyle(doc,n.style,fonts,prepared);n.style=style;
+      await withRenderedText(doc,n.style,async({entry},file)=>{
+        await fsp.copyFile(file,path.join(prepared,entry.file));
+        files.set(entry.id,entry);n.entry=entry;
+      },{primaryOverride:primary});
+    }
+    return commit(doc.id,revision,next=>{
+      const install=[...files.values()].map(f=>[f.id,f.file,!!asset(next,f.id)]);
+      for(const [id,entry] of files)next.paint.assets[id]??=entry;
+      const additions=[...fonts].filter(([id])=>!next.paint.textFonts?.[id]);
+      for(const [id,entry] of additions)(next.paint.textFonts??={})[id]=entry;
+      placement.install(next.paint);
+      validate(next);
+      for(const [id,entry] of additions)if(!publishProjectFont(projectDir(doc.id),{
+        staging:path.basename(stage),id,source:entry.file,destination:entry.file,existing:false
+      }))throw Error('工程字体登记无效');
+      if(install.length&&!publishProjectPreparedAssets(projectDir(doc.id),path.basename(stage),install))throw Error('元素资源写入失败');
+      return next;
+    },'置入设计元素');
+  });
+}
+async function previewElementText(doc,input){
+  const {style,primary}=await elementStyle(doc,input,new Map());
+  return withRenderedText(doc,style,async({entry},file)=>({
+    width:entry.width,height:entry.height,png:await fsp.readFile(file,'base64')
+  }),{primaryOverride:primary});
+}
+export const handleElements=(doc,body,store,assistant=false)=>elements(doc,body,writeElement,previewElementText,store,assistant);
+
 export async function createBoards(doc,{revision,...options}){
   if(revision!==doc.revision)throw revisionError(doc);
   const plan=boardPlan(doc.paint,options);
@@ -1784,6 +1966,121 @@ export async function importDesign(doc,body){
   });
 }
 
+// Existing color fill or ordinary UV decal only. Reuse the native material
+// properties and the same one-step paint/asset transaction.
+export function surfaceSelectionMaskTarget(doc,target,layerId,kind){
+  const scoped=textureSetDocument(doc,target);
+  const layer=scoped.paint.layers.find(row=>row.id===layerId);
+  if(!layer)throw Object.assign(Error('找不到所选贴图组中的目标图层'),{status:409});
+  if(!['fill','decal'].includes(kind)||layer.kind!==kind)
+    throw Error('目标图层类型不受此蒙版路径支持');
+  if(kind==='decal'&&(layer.space!=='uv'||layer.projector))
+    throw Object.assign(Error('只支持普通 UV 贴花，不能限制三维投射贴花'),{status:409});
+  if(scoped.paint.uvTransfers?.length)
+    throw Object.assign(Error('工程已有 UV 重映射，不能把原 UV 选区直接用作当前纹理蒙版'),{status:409});
+  requireUnlocked(scoped.paint.layers,layer);
+  if(layer.mask||layer.maskEnabled||layer.maskBase!==undefined||layer.maskStrokes?.length||
+     layer.maskEffects?.length||layer.maskGradient||layer.maskTransform||layer.maskWarpSteps?.length||layer.geometryMask)
+    throw Object.assign(Error('目标已有蒙版、蒙版效果或几何范围，不能替换'),{status:409});
+  return scoped;
+}
+
+export async function commitSurfaceSelectionLayerMask(doc,{revision,target,layerId,kind,data,side},{signal}={}){
+  if(doc.revision!==revision)throw revisionError(doc);
+  surfaceSelectionMaskTarget(doc,target,layerId,kind);
+  return withPaintAssetStage(doc,async stage=>{
+    const file=await runAssetIntake(['prepare-png-upload',stage],[data]);
+    if(file.width!==side||file.height!==side)throw Error('选区蒙版像素尺寸与目标贴图不符');
+    signal?.throwIfAborted();
+    const latest=read(doc.id);
+    if(latest.revision!==revision)throw revisionError(latest);
+    surfaceSelectionMaskTarget(latest,target,layerId,kind);
+    const registered=await renderSceneObjects(latest);
+    signal?.throwIfAborted();
+    const png=stagedPaintAsset(latest,stage,file,'表面选区蒙版.png');
+    // A plain decal mask follows the decal's local image coordinates. The
+    // existing texture effect instead samples the absolute destination atlas.
+    // At full res the renderer provides UV x/(n−1), y/(n−1), while
+    // the effect's sampler centers texels at (x+.5)/n. Contract around .5.
+    const patch=kind==='decal'?{maskEnabled:true,maskBase:0,maskEffects:[{
+      id:crypto.randomUUID(),kind:'texture',asset:png.entry.id,pattern:'image',projection:'uv',
+      scale:side===4096?4095/4096:1,rotation:0,offsetX:0,offsetY:0,opacity:1,enabled:true,blend:'replace'
+    }]}:{mask:png.entry.id,maskEnabled:true};
+    return writePaintAsset(latest,revision,png,kind==='decal'?'表面选区限制普通 UV 贴花':'将表面选区用于现有填充蒙版',next=>{
+      surfaceSelectionMaskTarget(next,target,layerId,kind);
+      applyBatches(next,[{op:'textureSet',name:target,edit:{op:'update',id:layerId,patch}}],registered);
+    });
+  });
+}
+
+// Reject unknown bindings before staging any images. Linked instances are one
+// logical edit; differing absolute atlases cannot share the same mask asset.
+export function surfaceSelectionScopeTarget(doc,target,layerId){
+  const scoped=textureSetDocument(doc,target);
+  const layer=scoped.paint.layers.find(row=>row.id===layerId);
+  const block=surfaceSelectionScopeBlock(layer,maskEffectLimit);
+  const refuse=message=>Object.assign(Error(message),{status:409});
+  if(block)throw refuse(block);
+  if(doc.paint.uvTransfers?.length||scoped.paint.uvTransfers?.length||doc.modeling?.steps?.length||doc.source.preservedSurface)
+    throw refuse('当前表面已修改或重映射，无法核对原 UV 限制');
+  if(layer.id.startsWith('surface-')||hostsOf(doc,layer.id).length!==1)
+    throw refuse('暂不限制跨贴图组的同一个关联图层，请选择各组独立图层');
+  if(layer.projector&&!projectionIsCurrent(doc,layer))
+    throw refuse('投射贴花的原模型绑定已经失效');
+  requireUnlocked(scoped.paint.layers,layer);
+  return {scoped,layer};
+}
+export async function commitSurfaceSelectionScopes(doc,{revision,rasters,erase=false},{signal}={}){
+  if(doc.revision!==revision)throw revisionError(doc);
+  return withPaintAssetStage(doc,async stage=>{
+    const files=new Map(),slots=[],prepared=path.join(stage,'prepared');
+    await fsp.mkdir(prepared);
+    for(const {target,layerId,side,data} of rasters){
+      surfaceSelectionScopeTarget(doc,target,layerId);
+      // Solid-white Coverage::Pieces is boolean at native texel centers;
+      // extract-mesh-mask uses an exact id match and emits opaque grayscale
+      // (outside black), not a partially transparent decal PNG.
+      const scratch=await fsp.mkdtemp(path.join(stage,'scope-'));
+      const raw=path.join(scratch,'selection-overlay.png'),opaque=path.join(scratch,'selection-opaque.png');
+      await fsp.writeFile(raw,Buffer.from(data,'base64'),{signal});
+      try{
+        await renderTextFile(paintToolsExecutable(),['extract-mesh-mask',raw,'id',opaque,'#ffffff'],
+          {windowsHide:true,timeout:90000,maxBuffer:64*1024,signal});
+      }catch(cause){
+        signal?.throwIfAborted();
+        throw Object.assign(Error('没有可安装的黑白选区限制，请验证目标尺寸及有效表面',{cause}),{status:409});
+      }
+      const file=await runAssetIntake(['prepare-binary-png',scratch],[await fsp.readFile(opaque,{signal})],{signal});
+      if(file.width!==side||file.height!==side)throw Error('选区限制像素尺寸与目标贴图不符');
+      const {entry}=stagedPaintAsset(doc,stage,file,erase?'擦除选区.png':'表面选区限制.png');
+      if(!files.has(entry.id))await fsp.rename(path.join(scratch,'prepared',entry.file),path.join(prepared,entry.file));
+      await fsp.rm(scratch,{recursive:true,force:true});
+      files.set(entry.id,entry);
+      slots.push({target,layerId,effectId:(erase?'selection-erase-':'selection-scope-')+crypto.randomUUID(),asset:entry.id,side});
+    }
+    const latest=read(doc.id);
+    if(latest.revision!==revision)throw revisionError(latest);
+    const registered=await renderSceneObjects(latest);
+    signal?.throwIfAborted();
+    const document=commitCurrent(read(doc.id),revision,next=>{
+      const install=[...files.values()].map(f=>[f.id,f.file,!!asset(next,f.id)]);
+      for(const [id,entry] of files)next.paint.assets[id]??=entry;
+      const operations=slots.map(({target,layerId,effectId,asset})=>{
+        const {layer}=surfaceSelectionScopeTarget(next,target,layerId);
+        return {op:'textureSet',name:target,edit:{op:'update',id:layerId,patch:{maskEnabled:true,
+          maskEffects:[...(layer.maskEffects??[]),{id:effectId,kind:'colorId',asset,colors:[erase?'#000000':'#ffffff'],
+            tolerance:0,blend:'multiply',opacity:1,enabled:true}]}}};
+      });
+      applyBatches(next,operations,registered);
+      validate(next);
+      if(!publishProjectPreparedAssets(projectDir(doc.id),path.basename(stage),install))
+        throw Error('无法安装选区限制贴图');
+      return next;
+    },erase?'擦除选区':'叠加表面选区限制');
+    return {document,scopes:slots};
+  });
+}
+
 export async function importPaint(doc,request){
   const {revision,data}=request;
   if(doc.revision!==revision)throw revisionError(doc);
@@ -1792,8 +2089,15 @@ export async function importPaint(doc,request){
     return importPreparedPaint(read(doc.id),request,stage,asset);
   });
 }
-export async function importBinaryPaint(id,request,stage,chunks){
-  const asset=await runAssetIntake(['prepare-binary-png',stage],chunks);
+export async function importBinaryPaint(id,request,stage,chunks,files){
+  let asset;
+  if(files){
+    const manifest=path.join(stage,'maps.json');
+    await fsp.writeFile(manifest,JSON.stringify({files,existing:{}}),{flag:'wx'});
+    const {entries}=await runAssetIntake(['prepare-material-maps',manifest,'--owned']);
+    if(entries.length!==1||!entries[0].width||!entries[0].height)throw Error('PNG 素材尺寸无效');
+    asset=entries[0];
+  }else asset=await runAssetIntake(['prepare-binary-png',stage],chunks);
   // A streamed upload may overlap a paint edit. Re-read before committing.
   return importPreparedPaint(read(id),request,stage,asset);
 }
@@ -1828,6 +2132,407 @@ async function importUVTexture(doc,request,png){
       installSlotSeeds(next,seeds);
     });
   }finally{
+    if(seeds)await fsp.rm(seeds.folder,{recursive:true,force:true});
+  }
+}
+// Use the same Rust image command as the artwork editor, but stage it on a
+// private document record and preserve every authored layer/asset coordinate.
+export function prepareSurfaceCanvasGrowth(doc,draft,{width,height,anchor,copyShared}){
+  const id=draft.imageDocumentId,documents=doc.paint.imageDocuments??{};
+  const before=documents[id];
+  if(!id||!before||before.width!==draft.width||before.height!==draft.height)
+    throw Error('已绑定画布与稿件尺寸不一致，未扩大');
+  if(width<before.width||height<before.height||width===before.width&&height===before.height)
+    throw Error('只能扩大画布，不能缩小、裁切或重复原尺寸');
+  const layers=[...(doc.paint.layers??[]),...Object.values(doc.paint.textureSets??{}).flatMap(set=>set.layers)];
+  const shared=doc.paint.surfaceDesigns.some(item=>item.id!==draft.id&&item.imageDocumentId===id)||
+    Object.hasOwn(materialImageSources(documents,layers),id)||
+    Object.hasOwn(embeddedDependencies(documents,Object.values(documents).flatMap(image=>image.layers)),id);
+  if(shared&&!copyShared)
+    throw Object.assign(Error('素材画布也被其他稿件或对象引用，请确认创建本稿的独立副本'),
+      {status:409,copyRequired:true});
+  const imageDocumentId=shared?crypto.randomUUID():id;
+  const staging={...doc.paint,imageDocuments:{...documents,[id]:structuredClone(before)}};
+  if(shared)imageDocumentOperation(staging,{op:'image',action:'duplicate',documentId:id,newDocumentId:imageDocumentId});
+  imageDocumentOperation(staging,{op:'image',action:'resizeCanvas',documentId:imageDocumentId,patch:{width,height,anchor}});
+  const image=staging.imageDocuments[imageDocumentId];
+  const [x,y,w,h]=documentFrame(before),[nx,ny,nw,nh]=documentFrame(image);
+  const dx=(x-nx)*before.width/w,dy=(y-ny)*before.height/h;
+  const offset=[Math.round(dx),Math.round(dy)];
+  if(Math.abs(dx-offset[0])>1e-6||Math.abs(dy-offset[1])>1e-6||
+     Math.abs(nw/w-width/before.width)>1e-7||Math.abs(nh/h-height/before.height)>1e-7||
+     offset.some(n=>n<0)||offset[0]+before.width>width||offset[1]+before.height>height||
+     !isDeepStrictEqual(image.layers,before.layers))
+    throw Error('扩大将改变原像素或图层坐标，未保存');
+  return {image,sourceId:id,imageDocumentId,offset,copied:shared};
+}
+export function commitSurfaceCanvasGrowth(doc,revision,replacement,growth,receipt){
+  return commitCurrent(read(doc.id),revision,next=>{
+    const previous=next.paint.surfaceDesigns?.find(d=>d.id===replacement.id);
+    if(!previous||previous.version+1!==replacement.version||previous.imageDocumentId!==growth.sourceId||
+       replacement.imageDocumentId!==growth.imageDocumentId||
+       !isDeepStrictEqual(previous.outputs??[],replacement.outputs??[])||
+       growth.copied&&Object.hasOwn(next.paint.imageDocuments,growth.imageDocumentId))
+      throw revisionError(next);
+    next.paint.imageDocuments[growth.imageDocumentId]=growth.image;
+    next.paint.surfaceDesigns=next.paint.surfaceDesigns.map(d=>d.id===replacement.id?replacement:d);
+    next.surfaceApplyReceipts=[...(next.surfaceApplyReceipts??[]).slice(-63),
+      {...receipt,expectedRevision:revision,appliedRevision:revision+1,drafts:[{designId:replacement.id,outputs:replacement.outputs??[]}]}];
+    validate(next);
+    return next;
+  },[{op:'growSurfaceDesignCanvas',id:replacement.id}]);
+}
+
+// Layout forks use the native copy operation; authored paths, editable layers
+// and masks are not flattened. Existing projects and visible overlays stay put.
+export function commitSurfaceLayoutFork(doc,revision,sourceId,draft,receipt){
+  return commitCurrent(read(doc.id),revision,next=>{
+    const source=next.paint.surfaceDesigns?.find(d=>d.id===sourceId);
+    if(!source?.imageDocumentId||!next.paint.imageDocuments?.[source.imageDocumentId]||draft.version!==1||
+       draft.outputs?.length||next.paint.surfaceDesigns.some(d=>d.id===draft.id)||
+       Object.hasOwn(next.paint.imageDocuments,draft.imageDocumentId))throw revisionError(next);
+    imageDocumentOperation(next.paint,{op:'image',action:'duplicate',documentId:source.imageDocumentId,newDocumentId:draft.imageDocumentId});
+    imageDocumentOperation(next.paint,{op:'image',action:'update',documentId:draft.imageDocumentId,patch:{name:draft.name}});
+    next.paint.surfaceDesigns=[...next.paint.surfaceDesigns,draft];
+    next.surfaceApplyReceipts=[...(next.surfaceApplyReceipts??[]).slice(-63),
+      {...receipt,expectedRevision:revision,appliedRevision:revision+1,drafts:[{designId:draft.id,outputs:[]}]}];
+    validate(next);
+    return next;
+  },[{op:'forkSurfaceDesignLayout',id:draft.id}]);
+}
+
+// Opposite-side transfer installs only the independently authored alternative.
+export function commitSurfaceOppositeFork(doc,revision,draft,image,receipt){
+  return commitCurrent(read(doc.id),revision,next=>{
+    if(draft.version!==1||draft.outputs?.length||
+       next.paint.surfaceDesigns.some(prior=>prior.id===draft.id)||
+       Object.hasOwn(next.paint.imageDocuments??{},draft.imageDocumentId)||
+       draft.width!==image.width||draft.height!==image.height)
+      throw revisionError(next);
+    next.paint.imageDocuments={...next.paint.imageDocuments,[draft.imageDocumentId]:structuredClone(image)};
+    next.paint.surfaceDesigns=[...next.paint.surfaceDesigns,draft];
+    next.surfaceApplyReceipts=[...(next.surfaceApplyReceipts??[]).slice(-63),
+      {...receipt,expectedRevision:revision,appliedRevision:revision+1,drafts:[{designId:draft.id,outputs:[]}]}];
+    validate(next);
+    return next;
+  },[{op:'forkSurfaceOppositeCopy',id:draft.id}]);
+}
+
+// Shared guides are editor-only; install all concrete draft lines and the
+// link record in one project revision, with no image or compositor updates.
+export function commitSurfaceGuideLinks(doc,revision,plan,receipt){
+  return commitCurrent(read(doc.id),revision,next=>{
+    const list=next.paint.surfaceDesigns??[],updates=new Map(plan.update.map(d=>[d.id,d]));
+    for(const d of plan.update){
+      const previous=list.find(item=>item.id===d.id);
+      if(!previous||previous.version+1!==d.version||
+        previous.imageDocumentId!==d.imageDocumentId||
+        !isDeepStrictEqual(previous.faces,d.faces)||
+        !isDeepStrictEqual(previous.outputs??[],d.outputs??[]))throw revisionError(next);
+    }
+    next.paint.surfaceDesigns=list.map(item=>updates.get(item.id)??item);
+    const system={...next.paint.designSystem};
+    if(plan.next.length)system.surfaceGuideLinks=structuredClone(plan.next);
+    else delete system.surfaceGuideLinks;
+    if(Object.keys(system).length)next.paint.designSystem=system;
+    else delete next.paint.designSystem;
+    const drafts=next.paint.surfaceDesigns.filter(d=>plan.record.members.includes(d.id))
+      .map(d=>({designId:d.id,outputs:d.outputs??[]}));
+    if(!drafts.length)throw revisionError(next);
+    next.surfaceApplyReceipts=[...(next.surfaceApplyReceipts??[]).slice(-63),
+      {...receipt,batch:drafts.length>1,expectedRevision:revision,appliedRevision:revision+1,drafts}];
+    validate(next);
+    return next;
+  },[{op:'updateSurfaceGuideLinks',id:plan.record.id}]);
+}
+
+// Only called with a server-derived chart verified by the Rust project kernel.
+export function commitSurfaceCreation(doc,revision,draft,identity,receipt){
+  const {designId,imageDocumentId,layerId}=identity;
+  return commitCurrent(read(doc.id),revision,next=>{
+    const originSelection=next.paint.surfaceSelections?.find(s=>s.id===draft.selectionId);
+      if(originSelection&&originSelection.modelSha256===draft.modelSha256&&originSelection.uvSha256==null)
+        originSelection.uvSha256=draft.uvSha256;
+      if(draft.id!==designId||draft.imageDocumentId!==imageDocumentId||draft.version!==1||draft.outputs?.length||
+       !next.paint.surfaceSelections?.some(s=>s.id===draft.selectionId&&s.modelSha256===draft.modelSha256&&s.uvSha256===draft.uvSha256)||
+       next.paint.surfaceDesigns?.some(row=>row.id===designId)||Object.hasOwn(next.paint.imageDocuments??{},imageDocumentId))
+      throw revisionError(next);
+    imageDocumentOperation(next.paint,{op:'image',action:'create',documentId:imageDocumentId,
+      patch:{name:draft.name,colorSpace:'srgb',width:draft.width,height:draft.height}});
+    imageDocumentOperation(next.paint,{op:'image',action:'addLayer',documentId:imageDocumentId,layerId,kind:'pixel',
+      patch:{name:'涂装内容'}});
+    next.paint.surfaceDesigns=[...(next.paint.surfaceDesigns??[]),draft];
+    next.surfaceApplyReceipts=[...(next.surfaceApplyReceipts??[]).slice(-63),
+      {...receipt,expectedRevision:revision,appliedRevision:revision+1,batch:false,drafts:[{designId,outputs:[]}]}];
+    validate(next);
+    return next;
+  },[{op:'saveSurfaceDesign',id:designId},{op:'image',action:'create',documentId:imageDocumentId}]);
+}
+
+// Read only the current head's owned stable output for sparse composition.
+// An incompatible legacy asset falls back to whole-target replacement;
+// never guess opaque bounds, or accept a request-provided path.
+export async function previousSurfaceOverlay(doc,draft,target,side){
+  const output=draft.outputs?.find(row=>row.target===target);
+  if(!output)return {incremental:true};
+  const id='sd-'+crypto.createHash('sha256').update(JSON.stringify([draft.id,target])).digest('hex');
+  if(output.layerId!==id)return {incremental:false};
+  const stack=target===doc.source.material?doc.paint:doc.paint.textureSets?.[target];
+  const layer=stack?.layers.find(item=>item.id===id);
+  const entry=asset(doc,layer?.image);
+  if(!entry||!sha256(entry.id)||entry.width!==side||entry.height!==side||entry.file!=='paint-'+entry.id+'.png')
+    return {incremental:false};
+  const file=assetPath(doc,entry.id);
+  const st=await fsp.stat(file);
+  if(!st.isFile()||!st.size||st.size>64*1024*1024)throw Error('旧回贴颜色图无效：'+target);
+  const bytes=await fsp.readFile(file);
+  if(!bytes.length||bytes.length>64*1024*1024||crypto.createHash('sha256').update(bytes).digest('hex')!==entry.id)
+    throw Error('旧回贴颜色图与登记指纹不符：'+target);
+  return {incremental:true,previousOverlayPng:bytes.toString('base64')};
+}
+
+// Only the server-side Rust bake may supply these composed overlay PNGs.
+// Unlike importUVTexture each target has its own image and persistent layer;
+// the untouched game-alpha/data channels never receive this RGB contribution.
+export async function commitSurfaceDesignOverlays(doc,{revision,designId,baseVersion,overlays}){
+  const saved=await commitSurfaceDesignBatch(doc,{revision,drafts:[{designId,baseVersion,overlays}]});
+  return {document:saved.document,outputs:saved.drafts[0].outputs};
+}
+// drafts order is bottom to top. Only explicitly selected/validated design
+// layers participate; unrelated ordinary layers or draft versions are unchanged.
+const surfaceOutputChannels=Object.fromEntries(paintChannels.map(key=>[key,key==='color']));
+const stableSurfaceOutput=(designId,target)=>'sd-'+crypto.createHash('sha256').update(JSON.stringify([designId,target])).digest('hex');
+function surfaceOutputLayer(project,target,id){
+  const stack=target===project.source.material?project.paint:project.paint.textureSets?.[target];
+  return {layers:stack?.layers??[],layer:stack?.layers.find(item=>item.id===id)};
+}
+function checkSurfaceOutputLayer(project,designId,target,id,{display=false}={}){
+  const {layers,layer}=surfaceOutputLayer(project,target,id);
+  if(id!==stableSurfaceOutput(designId,target)||!layer||layer.kind!=='decal'||layer.space!=='uv'||layer.projector||
+     layer.x!==.5||layer.y!==.5||layer.scale!==1||(layer.rotation??0)!==0||
+     (layer.opacity??1)!==1||(layer.blend??'normal')!=='normal'||layer.parentId||
+     layer.maskEnabled||layer.mask||layer.maskStrokes?.length||layer.maskEffects?.length||
+     layer.geometryMask||layer.layerEffects?.length||layer.reference||layer.materialId||
+     layer.instanceId||layer.text||layer.visible===false||
+     Object.values(layer.channelOpacity??{}).some(value=>value!==1)||
+     Object.values(layer.channelBlend??{}).some(value=>value!=='normal')||
+     Object.entries(surfaceOutputChannels).some(([key,enabled])=>(layer.channels?.[key]??(key==='color'))!==enabled))
+    throw Error('已有回贴图层被改动或删除，请先恢复或解绑：'+target);
+  if(!display)requireUnlocked(layers,layer);
+  return layer;
+}
+export const genuineSeamFace=({gameUv})=>Array.isArray(gameUv)&&[0,1].some(axis=>{
+  const values=gameUv.map(point=>point[axis]),lo=Math.min(...values),hi=Math.max(...values);
+  return Math.floor(lo)+1<hi;
+});
+function periodicOutputs(doc){
+  const target=doc.source.material;
+  if(doc.source.format!=='glb'||doc.modeling?.steps?.length||doc.source.preservedSurface||doc.paint.uvTransfers?.length)return [];
+  const out=[];
+  for(const draft of doc.paint.surfaceDesigns??[]){
+    const output=draft.outputs?.find(item=>item.target===target);
+    const faces=draft.faces.filter(face=>face.target===target);
+    if(!output||!faces.some(genuineSeamFace))continue;
+    let layer;
+    try{layer=checkSurfaceOutputLayer(doc,draft.id,target,output.layerId,{display:true});}
+    catch{continue;}
+    const entry=doc.paint.assets?.[layer.image];
+    if(!entry||!sha256(entry.id)||entry.id!==layer.image||entry.sha256!==entry.id||
+       ![256,512,4096].includes(entry.width)||entry.width!==entry.height||entry.file!=='paint-'+entry.id+'.png')continue;
+    out.push({draft,layer,faces:faces.map(({id,gameUv,coverage})=>({id,gameUv,coverage}))});
+  }
+  return out;
+}
+// Authorize only the one installed centered UV D3 output in a simple static
+// stack. The Rust worker recomputes ownership from the current exact model,
+// and checks every original owner, including unselected and hidden neighbors.
+export const hasPeriodicComposition=doc=>periodicOutputs(doc).length>0;
+export async function preparePeriodicComposition(doc,compose,source,side,{signal}={}){
+  const candidates=periodicOutputs(doc);
+  if(!candidates.length)return {};
+  if(candidates.length!==1||!source.cacheRun||!verifyPeriodicLower(doc,doc,compose))
+    throw Error('已回贴的跨瓦片目标需要一个登记原材质和不依赖几何的静态图层，请恢复其兼容的图层范围');
+  const [{draft,layer,faces}]=candidates;
+  const actual=compose.paint.layers.find(item=>item.id===layer.id);
+  if(!isDeepStrictEqual(actual,layer)||!compose.assets[layer.image]||
+     compose.assets[layer.image]!==assetPath(doc,layer.image))return {};
+  const {registeredViewportModel}=await import('./viewport.mjs');
+  const model=await registeredViewportModel(doc,{signal});
+  if(draft.modelSha256!==model.sha256||draft.uvSha256!==model.uvSha256)return {};
+  if(await sha256File(compose.assets[layer.image],{signal})!==layer.image)
+    throw Error('表面稿已安装原 UV 输出未通过素材指纹校验');
+  const target=doc.source.material;
+  const checked=await computeSurfaceDesign({modelPath:model.file,modelSha256:model.sha256,
+    uvSha256:model.uvSha256,cacheRun:source.cacheRun,target,resolution:side,compositor:faces},
+    'surface-design-periodic-domain',{signal,resolution:side});
+  if(!checked.ok||checked.modelSha256!==model.sha256||checked.uvSha256!==model.uvSha256||
+     checked.target!==target||checked.resolution!==side||
+     typeof checked.allowBottomLeft!=='string'||checked.allowBottomLeft.length!==Math.ceil(side*side/24)*4)
+    throw Error(checked.message||'表面稿跨瓦片输出未通过登记接收域校验');
+  return {periodicD3:{target,layerId:layer.id,side,extra:checked.allowBottomLeft}};
+}
+export async function checkSurfaceEditPreflightTargets(doc,draft,targets,{signal}={}){
+  const registered=await renderSceneObjects(doc);
+  signal?.throwIfAborted();
+  for(const target of targets){
+    if(!Object.hasOwn(registered.textureSlots,target))throw Error('模型材质槽已变化：'+target);
+    const old=draft.outputs?.find(row=>row.target===target);
+    if(old)checkSurfaceOutputLayer(doc,draft.id,target,old.layerId);
+    else if(surfaceOutputLayer(doc,target,stableSurfaceOutput(draft.id,target)).layer)
+      throw Error('发现已被占用的回贴图层：'+target);
+  }
+}
+
+export async function commitSurfaceDesignBatch(doc,{revision,drafts,signal,receipt,replacement,teardown,independent=false}){
+  signal?.throwIfAborted();
+  if(doc.revision!==revision)throw revisionError(doc);
+  if(!Array.isArray(drafts)||!drafts.length||drafts.length>8||
+     new Set(drafts.map(item=>item?.designId)).size!==drafts.length)throw Error('回贴稿件列表无效');
+  if((replacement||teardown)&&drafts.length!==1||replacement&&teardown)
+    throw Error('绑定更新或彻底删除须单稿独立提交');
+  const plans=drafts.map(({designId,baseVersion,overlays})=>{
+    const draft=doc.paint.surfaceDesigns?.find(item=>item.id===designId);
+    if(!draft||draft.version!==baseVersion)throw Error('设计稿版本已变化，请重新打开');
+    if(replacement&&(replacement.id!==designId||replacement.version!==baseVersion+1||
+       replacement.imageDocumentId!==draft.imageDocumentId||!isDeepStrictEqual(replacement.outputs??[],draft.outputs??[])))
+      throw Error('缩小范围没有继承当前稿件的画布或回贴输出');
+    const mapped=new Set((replacement??draft).faces.map(face=>face.target));
+    // Independent decals are snapshots. Existing draft outputs keep their IDs and edits.
+    const previous=new Map((independent?[]:draft.outputs??[]).map(item=>[item.target,item.layerId]));
+    if(teardown&&(designId!==teardown||!previous.size||!Array.isArray(overlays)||
+       overlays.length!==previous.size||overlays.some(item=>item?.png!==null||item.reuse||!previous.has(item.target))))
+      throw Error('彻底删除只能清除原稿已登记的全部回贴层');
+    if(!Array.isArray(overlays)||!overlays.length||overlays.length>128||
+       new Set(overlays.map(item=>item?.target)).size!==overlays.length||
+       overlays.some(item=>!item||typeof item.target!=='string'||
+         (item.reuse===true?item.png!==null||!mapped.has(item.target)||!previous.has(item.target):
+           item.png===null?!mapped.has(item.target)&&!previous.has(item.target):
+           !mapped.has(item.target)||!Buffer.isBuffer(item.png)||item.png.length>64*1024*1024)))
+      throw Error('回贴输出或材质槽无效');
+    return {designId,previous,shortName:draft.name.slice(0,75),
+      outputs:new Map(previous),overlays:overlays.map(({target,png,reuse})=>({target,png,reuse}))};
+  });
+  const count=plans.reduce((n,p)=>n+p.overlays.length,0);
+  if(count>128)throw Error('选定设计稿的回贴输出超过批量上限');
+  const registered=await renderSceneObjects(doc);
+  if(plans.some(p=>p.overlays.some(({target})=>!Object.hasOwn(registered.textureSlots,target))))
+    throw Error('模型材质槽已变化，请重新绑定设计稿');
+  const verifyExisting=project=>{
+    for(const {designId,overlays,previous} of plans)
+      for(const {target} of overlays)if(previous.has(target))checkSurfaceOutputLayer(project,designId,target,previous.get(target));
+  };
+  signal?.throwIfAborted();
+  verifyExisting(doc);
+  const stage=await fsp.mkdtemp(path.join(projectDir(doc.id),'.file-import-'));
+  let seeds;
+  try{
+    const files=[];
+    for(const {overlays,shortName} of plans)for(const overlay of overlays){
+      if(overlay.png===null)continue;
+      overlay.file=files.length;
+      const source='overlay-'+overlay.file+'.png',destination='converted-'+overlay.file+'.png';
+      await fsp.writeFile(path.join(stage,source),overlay.png,{flag:'wx'});
+      files.push({source,destination,name:'表面设计 · '+shortName+'.png'});
+    }
+    let prepared={uploaded:[],entries:[],install:[]};
+    if(files.length){
+      const manifest=path.join(stage,'maps.json');
+      await fsp.writeFile(manifest,JSON.stringify({files,existing:doc.paint.assets}),{flag:'wx'});
+      prepared=await runAssetIntake(['prepare-material-maps',manifest,'--owned']);
+      if(prepared.uploaded.length!==files.length)throw Error('回贴颜色图读取不完整');
+    }
+    const entries=new Map(prepared.entries.map(entry=>[entry.id,entry]));
+    const decalKey=independent?'decal-'+crypto.randomUUID():null;
+    const operations=[],touched=new Map();
+    for(const {designId,overlays,previous,outputs,shortName} of plans)for(const {target,png,file,reuse} of overlays){
+      if(!touched.has(target))touched.set(target,[]);
+      const old=previous.get(target);
+      if(reuse===true){
+        // No image re-encode/stage. A batch may still intentionally reorder
+        // this verified layer above unchanged neighbouring layers.
+        checkSurfaceOutputLayer(doc,designId,target,old);
+        touched.get(target).push(old);
+        continue;
+      }
+      if(png===null){
+        if(old){
+          operations.push({op:'textureSet',name:target,edit:{op:'remove',id:old}});
+          outputs.delete(target);
+        }
+        continue;
+      }
+      const image=prepared.uploaded[file]?.id,entry=entries.get(image);
+      if(!entry)throw Error('缺少预备回贴颜色图');
+      const {width:w,height:h}=entry,uvScale=[Math.max(1,h/w),Math.max(1,w/h)];
+      if(old){
+        const layer=checkSurfaceOutputLayer(doc,designId,target,old);
+        if(!isDeepStrictEqual(layer.uvScale??[1,1],uvScale))throw Error('回贴颜色图的比例已变化，请重新绑定：'+target);
+        if(layer.image!==image)operations.push({op:'textureSet',name:target,edit:{op:'update',id:old,patch:{image}}});
+      }else{
+        const id=stableSurfaceOutput(independent?decalKey:designId,target);
+        if(surfaceOutputLayer(doc,target,id).layer)throw Error('发现已被占用的回贴图层：'+target);
+        operations.push({op:'textureSet',name:target,[surfaceId]:id,edit:{op:'add',kind:'decal',patch:{
+          name:(independent?'贴花 · ':'表面设计 · ')+shortName,image,space:'uv',x:.5,y:.5,scale:1,uvScale,channels:surfaceOutputChannels
+        }}});
+        outputs.set(target,id);
+      }
+      touched.get(target).push(outputs.get(target));
+    }
+    if(plans.length>1){
+      // On each target a selected group is placed above its remaining stack.
+      // Project-side arrangement machinery validates locks and preserves other
+      // layers' relative order; don't emit no-op moves on repeated applies.
+      for(const [target,ids] of touched){
+        if(!ids.length)continue;
+        const existing=surfaceOutputLayer(doc,target).layers.map(layer=>layer.id);
+        const removed=new Set(operations.filter(o=>o.name===target&&o.edit.op==='remove').map(o=>o.edit.id));
+        const added=operations.filter(o=>o.name===target&&o.edit.op==='add').map(o=>o[surfaceId]);
+        const after=[...existing.filter(id=>!removed.has(id)),...added];
+        if(!isDeepStrictEqual(after.slice(-ids.length),ids))
+          operations.push(...ids.map(id=>({op:'textureSet',name:target,edit:{op:'arrange',id,placement:'above'}})));
+      }
+    }
+    const result=plans.map(({designId,outputs})=>({designId,outputs:Array.from(outputs,([target,layerId])=>({target,layerId}))}));
+    const record=(next,appliedRevision)=>{
+      if(receipt)next.surfaceApplyReceipts=[...(next.surfaceApplyReceipts??[]).slice(-63),
+        {...receipt,expectedRevision:revision,appliedRevision,drafts:independent?[{designId:decalKey,outputs:result[0].outputs}]:result}];
+      return next;
+    };
+    signal?.throwIfAborted();
+    if(teardown&&(!operations.length||result[0].outputs.length))
+      throw Error('彻底删除没有清除完整输出');
+    if(!operations.length&&!replacement){
+      const current=read(doc.id);
+      if(current.revision!==revision)throw revisionError(current);
+      const saved=receipt?commitCurrent(current,revision,next=>record(next,revision),null,undefined,{surfaceReceiptOnly:true}):current;
+      return {document:saved,drafts:result};
+    }
+    if(operations.length){
+      expandedLists.add(operations);
+      seeds=await prepareTextureSetMaps(doc,{revision,operations},registered);
+    }
+    signal?.throwIfAborted();
+    const current=read(doc.id);
+    const saved=commitCurrent(current,revision,next=>{
+      verifyExisting(next);
+      for(const entry of prepared.entries)next.paint.assets[entry.id]=entry;
+      if(operations.length)applyBatches(next,operations,registered,{textureSeeds:seeds});
+      if(!independent)for(const {designId,outputs} of result){
+        const i=next.paint.surfaceDesigns.findIndex(item=>item.id===designId);
+        if(teardown)next.paint.surfaceDesigns.splice(i,1);
+        else if(replacement)next.paint.surfaceDesigns[i]={...replacement,outputs};
+        else next.paint.surfaceDesigns[i].outputs=outputs;
+      }
+      pinSurfaceInputs(next);
+      validate(next);
+      if(prepared.install.length&&!publishProjectPreparedAssets(projectDir(doc.id),path.basename(stage),prepared.install))
+        throw Error('无法安装回贴颜色图');
+      installSlotSeeds(next,seeds);
+      return record(next,revision+1);
+    },plans.map(({designId})=>({op:independent?'applySurfaceDesignDecal':teardown?'teardownApplySurfaceDesign':replacement?'shrinkApplySurfaceDesign':'applySurfaceDesign',id:designId})));
+    return {document:saved,drafts:result};
+  }finally{
+    await fsp.rm(stage,{recursive:true,force:true});
     if(seeds)await fsp.rm(seeds.folder,{recursive:true,force:true});
   }
 }
@@ -1946,12 +2651,12 @@ export async function importPaintFont(doc,request){
     return {document,id};
   });
 }
-function withRenderedText(doc,style,consume,{signal,previous,anchor}={}){
+function withRenderedText(doc,style,consume,{signal,previous,anchor,primaryOverride}={}){
   return withPaintAssetStage(doc,async stage=>{
     const input=path.join(stage,'text.json');
     await fsp.writeFile(input,JSON.stringify(style));
     const files=textFonts[style.font||'sourceHan']?.paths;
-    const primary=files?path.join(ROOT,'public',files[style.weight===700&&files.length===2?1:0]):await paintFontFile(doc,style.font);
+    const primary=primaryOverride??(files?path.join(ROOT,'public',files[style.weight===700&&files.length===2?1:0]):await paintFontFile(doc,style.font));
     let prepared;
     try{
       const reuse=sha256(previous?.id)
@@ -2033,7 +2738,10 @@ async function saveTextInStack(doc,{revision,text,placement,layerId,documentId,p
   const inImage=documentId!==undefined,documents=doc.paint.imageDocuments??{};
   if(inImage&&(typeof documentId!=='string'||!Object.hasOwn(documents,documentId)))throw Error('图像文档不存在');
   const layers=inImage?documents[documentId].layers:doc.paint.layers,assetField=inImage?'asset':'image';
-  const target=layerId===undefined?null:layers.find(item=>item.id===layerId&&item.text);
+  const candidate=layerId===undefined?null:layers.find(item=>item.id===layerId)
+  const source=!inImage&&candidate&&!candidate.text&&textSource(doc.paint,candidate)
+  if(source&&(placement!==undefined||patchStyle===true))throw Error('文字副本须在原位编辑')
+  const target=candidate?.text?candidate:source?{...candidate,text:source}:null;
   if(layerId!==undefined&&!target)throw Error('请选择可编辑的文字层');
   requireUnlocked(layers,target);
   const style=checkedText(patchStyle===true?{...(target?.text??textDefaults),...text}:text,textFontRegistry(doc));
@@ -2062,7 +2770,25 @@ async function saveTextInStack(doc,{revision,text,placement,layerId,documentId,p
     const result=writePaintAsset(current,revision,png,target?'编辑文字层':'添加文字层',next=>write(next,p=>{
       const currentLayers=inImage?p.paint.imageDocuments[documentId].layers:p.paint.layers;
       const existingLayer=target&&currentLayers.find(item=>item.id===layerId);
-      if(existingLayer){
+      if(existingLayer&&source){
+        // Keep text in a normal image document. The projection remains a standard decal.
+        const key='txt_'+layerId
+        const previous=p.paint.imageDocuments?.[key]
+        const own=previous?.layers.length===1&&previous.layers[0].text&&previous.layers[0].asset===existingLayer.image&&
+          !previous.layers[0].locked&&!p.paint.layers.some(l=>l!==existingLayer&&l.image===existingLayer.image)
+        if(own){
+          requireUnlocked(previous.layers,previous.layers[0])
+          replaceTextLayer(p,previous.layers[0],style,entry,'asset',origin)
+        }else{
+          const documentId=previous||key.length>60?crypto.randomUUID():key
+          const textId=crypto.randomUUID()
+          applyOperations(p,[{op:'image',action:'create',documentId,patch:{name:('文字副本 · '+name).slice(0,60),width:4096,height:4096}},
+            {op:'image',action:'addLayer',documentId,layerId:textId,kind:'image',patch:{asset:entry.id,name,x:.5,y:.5,scale:Math.max(.01,edge/4096)}}])
+          p.paint.imageDocuments[documentId].layers.find(l=>l.id===textId).text=style
+        }
+        const decal=p.paint.layers.find(l=>l.id===layerId)
+        decal.image=entry.id
+      }else if(existingLayer){
         const old=asset(p,existingLayer[assetField]);
         const unitBefore=existingLayer.scale/Math.max(old.width,old.height);
         replaceTextLayer(p,existingLayer,style,entry,assetField,origin);
@@ -2264,6 +2990,21 @@ async function writePaintGlb(doc,{bake,textureSetBakes,input,model,out,stage,j,r
 
 async function renderPaintFrame(j,doc,{model,report,textureSetBakes,input,out,binding,stage,update,signal}){
   const settings=j.paintSettings,bookmark=j.renderBookmark;
+  const timing={requested:settings.device,phases:[],peakHostRss:0};
+  const start=performance.now();
+  function record(phase,device,extra={}){
+    if(signal?.aborted)return;
+    if(device){
+      Object.assign(timing,device);
+      if(device.device==='CPU'&&settings.device!=='cpu'&&!timing.fallback)timing.fallback='WebGL 使用软件设备';
+    }
+    const ms=Math.round(performance.now()-start);
+    timing.peakHostRss=Math.max(timing.peakHostRss,process.memoryUsage().rss);
+    if(phase!=='sample'||timing.phases.at(-1)?.phase!=='sample'||extra.sample===settings.samples)
+      timing.phases.push({phase,ms,...extra});
+    update(j,{renderTiming:structuredClone(timing),progress:{phase,device:timing.device,...extra}});
+  }
+  record('device');
   const {renderLighting:lighting,renderAppearance:appearance,renderOptics:optics,renderVisibility:visibility,
     renderRegion:region,renderBookmarks:bookmarks}=doc.paint;
   const colExcluded=excludedObjectNames(doc.paint.sceneCollections);
@@ -2282,13 +3023,14 @@ async function renderPaintFrame(j,doc,{model,report,textureSetBakes,input,out,bi
   let render;
   try{
     stage(j,'路径追踪渲染冻结修订');
-    const result=await renderPathTrace(renderer,files,{signal,pngFile,exrFile:path.join(pending,'render.exr'),
-      onDenoise:()=>{stage(j,'OIDN · 正在降噪');update(j,{progress:{phase:'denoise'}});},
-      onFallback:()=>{stage(j,'显卡不可用，正在用 CPU 重新渲染');update(j,{progress:{phase:'fallback'}});},
+    const result=await renderPathTrace(renderer,files,{signal,onPhase:record,pngFile,exrFile:path.join(pending,'render.exr'),
+      onDenoise:()=>{stage(j,'OIDN · 正在降噪');record('denoise');},
+      onFallback:reason=>{timing.fallback=reason.slice(0,180);stage(j,'显卡不可用，正在用 CPU 重新渲染');record('fallback');},
       onSample:sample=>{
-        if(!signal?.aborted)update(j,{progress:{phase:'sample',sample,total:settings.samples}});
+        record('sample',null,{sample,total:settings.samples});
       }
     });
+    record('verify');
     const publication={action:'finish',revision:doc.revision,settings,scene,bookmark,
       worker:{camera:result.camera,samples:result.samples,oidn:result.oidn,textureSampling:result.textureSampling,pngSha256:result.stagedPng.sha256,exrSha256:result.exrSha256},
       proof
@@ -2304,6 +3046,7 @@ async function renderPaintFrame(j,doc,{model,report,textureSetBakes,input,out,bi
         changed:'登记模型在出图过程中变化'}]},{signal});
   }finally{await fsp.rm(pending,{recursive:true,force:true});}
   signal?.throwIfAborted();
+  record('complete');
   return render;
 }
 
@@ -2378,27 +3121,34 @@ export async function runPaintJob(j,doc,{stage,update,runProcess,getJob,reusable
   if(j.type==='paint-preview'||j.type==='paint-draft'||j.type==='paint-render'){
     if(modelFingerprint(doc))stage(j,'准备建模后的涂装表面与遮挡');
     const out=path.join(folder,'paint'),draft=j.type==='paint-draft',previous=draft?[]:reusableBakeJobIds(doc.id,doc.revision);
+    const prepareStart=performance.now();
     const renderVisibility=doc.source.format==='glb'?doc.paint.renderVisibility??{}:undefined;
     const model=j.type==='paint-render'?await (await import('./viewport.mjs')).registeredViewportModel(doc,{signal,renderVisibility}):null;
     if(model&&doc.modeling?.steps?.length&&doc.modeling.modelSha256!==model.sha256)
       throw Error('工程建模绑定与登记模型不一致');
+    const preparation={modelMs:Math.round(performance.now()-prepareStart),materials:[]};
     async function bakeStack(scoped,output,key){
+      const materialStart=performance.now();
       signal?.throwIfAborted();
       const name=scoped.source.material,scopeBinding=paintBinding(scoped),fingerprint=paintBakeFingerprint(scoped,scopeBinding);
       const geometry=await preparePaintGeometry(scoped,{signal,frozen:true});
       const compose={...paintInput(scoped,scopeBinding),source:geometry.source,surfaceSources:geometry.surfaceSources,
         out:output,draft,bakeFingerprint:fingerprint};
+      const geometryMs=Math.round(performance.now()-materialStart);
       const cached=await copyReusablePaintBake(scoped,previous,fingerprint,output,{binding:scopeBinding,signal});
       if(cached){
+        preparation.materials.push({name,geometryMs,ms:Math.round(performance.now()-materialStart),cached:true});
         stage(j,'复用已验证的 4K 涂装贴图 · '+name);
         atomic(path.join(folder,key+'.json'),compose);
         if(scoped===doc)update(j,{reusedPaintBake:{jobId:cached.id,revision:cached.revision}});
         return cached.report;
       }
+      Object.assign(compose,await preparePeriodicComposition(scoped,compose,geometry.source,draft?1024:4096,{signal}));
       const bakeStage=(draft?'生成 1K 试算':'合成八通道并写回原 UV')+' · '+name;
       await bakeMaterialStack(compose,path.join(folder,key+'.json'),(exe,args,options)=>runProcess(j,exe,args,options),{
         signal,onRasterize:()=>stage(j,'合成引用的图像文档 · '+name),onBake:()=>stage(j,bakeStage)
       });
+      preparation.materials.push({name,geometryMs,ms:Math.round(performance.now()-materialStart),cached:false});
       return paintBakeFiles({action:'produced',folder:output,
         ...bakeExpectation(scoped,draft,scopeBinding,fingerprint)},{signal});
     }
@@ -2418,6 +3168,7 @@ export async function runPaintJob(j,doc,{stage,update,runProcess,getJob,reusable
     await verifyPaint(doc,{signal});
     const extra=Object.keys(textureSetBakes).length?{textureSetBakes}:{};
     if(model){
+      update(j,{preparation});
       const render=await renderPaintFrame(j,doc,{model,report,textureSetBakes,input:out,out:path.join(folder,'path-tracing'),binding,stage,update,signal});
       update(j,{...(report?{paintReport:report}:{}),...extra,render,renderUrl:url('path-tracing/render.png'),validationUrl:url('path-tracing/validation.json'),
         ...(render.exrSha256?{outputUrl:url('path-tracing/render.exr'),outputSha256:render.exrSha256}:{})});

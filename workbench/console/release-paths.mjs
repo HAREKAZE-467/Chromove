@@ -14,7 +14,7 @@ export function desktopUserRoot(env=process.env){
   const home=os.homedir();
   const defaultRoot=process.platform==='win32'
     ?path.join(env.LOCALAPPDATA||path.join(home,'AppData','Local'),'Chromove','Workbench')
-    :path.join(home,'Library/Application Support/Arachne/Public Workbench');
+    :path.join(home,'Library/Application Support/Chromove/Workbench');
   return path.resolve(env.ARACHNE_USER_DATA_DIR||defaultRoot);
 }
 

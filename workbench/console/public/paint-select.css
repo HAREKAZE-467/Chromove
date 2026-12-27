@@ -106,3 +106,10 @@
 .custom-select-menu>.custom-select-search{position:sticky;top:0;z-index:1;box-sizing:border-box;width:100%;min-width:160px;min-height:32px;margin:0 0 3px;padding:5px 9px;border:1px solid transparent;border-radius:6px;background:#191919;color:#eee;font:inherit;font-size:var(--paint-font-ui,13px);outline:none}
 .custom-select-menu>.custom-select-empty{margin:0;padding:10px;color:#aaa;font-size:var(--paint-font-ui,13px)}
 .custom-select-menu>[hidden]{display:none!important}
+/* D40 preview */
+.surface-design-selection-controls.d40-preview > :not(.d40-keep) { display:none !important }
+.surface-design-selection-controls.d40-preview .d40-confirm:not(:disabled) { background:#ffd65a; color:#1c2532; font-weight:600 }
+.surface-design-selection-controls.d40-preview .d40-board summary { cursor:pointer; padding:3px 0; }
+.surface-design-selection-controls.d40-preview .d40-board label:hover { background:#375563; color:white; }
+.surface-design-selection-controls.d40-preview .d40-board input { width:14px; height:14px; }
+.surface-design-selection-controls.d40-point [hidden] { display:none !important }

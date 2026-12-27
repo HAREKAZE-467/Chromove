@@ -11,7 +11,7 @@
 #interface-mode:hover,#welcome-mode:hover{background:#49382f;color:#fff}
 #welcome-card h2:has(#welcome-mode){display:flex;align-items:center;justify-content:space-between}
 :root[data-interface=simple] #welcome-templates [data-template]:not([data-template=texture],[data-template=drawing]),
-:root[data-interface=simple] .area-switch [data-area-mode=modeling]:not([aria-pressed=true]),
+
 :root[data-interface=simple] body:has(#workspace:not([data-workspace=modeling])) #studio-docks :is([data-dock=scene],[data-dock=textureSets]):not([aria-pressed=true]),
 :root[data-interface=simple] #agent-follow span,
 #studio-tools button span{display:none}
@@ -22,7 +22,7 @@
   justify-content:center;gap:3px;padding:4px;flex:none
 }
 :root[data-interface=simple] #studio-tools button span{display:block;font-size:12px;line-height:16px}
-:root[data-interface=simple] #studio-tools:has(.studio-tool-more[aria-expanded=false]) button:is([data-tool=select],[data-tool=pen],[data-tool=mask],[data-tool=new]):not([aria-pressed=true]){display:none}
+:root[data-interface=simple] #studio-tools:has(.studio-tool-more[aria-expanded=false]) button:is([data-tool=pen],[data-tool=mask],[data-tool=new]):not([aria-pressed=true]){display:none}
 :root[data-interface=simple] #studio-tools button[data-tool=paint]{margin-top:4px}
 #studio-tools .studio-tool-more,.chromove-design-actions .design-more{display:none}
 :root[data-interface=simple] #studio-tools .studio-tool-more,
@@ -187,3 +187,125 @@ html .paint-menubar .project-tools .project-save-settings{display:inline-flex}
 .area-switch:has(#poster-workspace[aria-pressed=true]) [data-area-mode][aria-pressed=true]{background:transparent;color:inherit}
 #purpose-options>.poster-presets{justify-content:flex-start;flex-wrap:wrap}
 #purpose-options>.poster-presets select{flex:0 1 180px}
+
+/* Unified workspaces. Document switches keep the live D5 area controllers. */
+.paint-menubar .area-switch {display:flex;align-items:center;gap:2px;flex:none;width:auto}
+.paint-menubar .area-switch button {width:auto;min-width:0;white-space:nowrap;transform:none}
+.paint-menubar .area-switch [data-area-mode=modeling]{display:inline-flex!important}
+.paint-menubar .area-switch.in-model :is([data-area-mode=drawing],[data-area-mode=material]){display:none}
+.paint-menubar #u-work {order:2;margin-left:8px}
+.paint-menubar .area-switch :is([data-area-mode=modeling],#poster-workspace){order:3}
+.paint-menubar .area-switch :is([data-area-mode=drawing],[data-area-mode=material]){background:transparent;color:#b9babe;border-radius:0}
+.paint-menubar .area-switch :is([data-area-mode=drawing],[data-area-mode=material])[aria-pressed=true]{box-shadow:inset 0 -2px #ef9c66;color:#ffe2cc}
+.paint-menubar #u-work[aria-pressed=true]{background:var(--studio-selection);color:var(--studio-light)}
+.paint-menubar .app-menus .paint-menu-content [data-unified-link]:disabled{opacity:.46}
+.paint-menubar #interface-mode{font-size:12px}
+@media(max-width:1320px){
+ .paint-menubar .app-menus summary,.paint-menubar .area-switch button,.paint-menubar #studio-views button{padding-inline:5px}
+ .paint-menubar .area-switch{gap:0}
+ .paint-menubar #u-work{margin-left:3px}
+ .paint-menubar #agent-follow span{display:none}
+}
+@media(max-width:1150px){
+ .paint-menubar .app-menus summary,.paint-menubar .area-switch button,.paint-menubar #studio-views button{padding-inline:4px;font-size:12px}
+ .paint-menubar .app-menus{padding-right:2px}
+ .paint-menubar .project-tools{gap:3px}
+}
+
+.paint-menubar .area-switch{background:transparent;gap:4px}
+.paint-menubar #u-work{margin-left:16px;position:relative}
+.paint-menubar #u-work::before{content:"";position:absolute;left:-11px;top:4px;bottom:4px;width:1px;background:#555}
+.paint-menubar .app-menus [id^="u-"]+[role=menu]{max-height:min(65vh,540px);overflow:auto;max-width:min(54vw,480px)}
+.paint-menubar .app-menus [id^="u-"]+[role=menu] button{white-space:normal;text-align:left}
+.paint-menubar .app-menus .paint-menu-branch[hidden]{display:none!important}
+.paint-menubar .area-switch:has(#poster-workspace[aria-pressed=true]) #u-work{background:none;color:inherit}
+@media(max-width:1150px){.paint-menubar .area-switch{gap:1px}.paint-menubar #u-work{margin-left:10px}.paint-menubar #u-work::before{left:-6px}}
+
+/* Shared, on-demand surfaces for the application bar and live tool controls. */
+.cm-compact .cm-application{display:flex;align-items:center;gap:6px;flex:none;app-region:no-drag}
+.cm-compact .window-project-title{flex:1;min-width:10px;white-space:nowrap;text-overflow:ellipsis;overflow:hidden;text-align:center;color:var(--ui-muted,#bbb);font-size:12px}
+.cm-compact .project-tools{flex:none;margin-left:4px;gap:5px}
+.cm-compact .app-menus{flex:none}
+.paint-menubar.cm-compact{flex-wrap:nowrap}
+.cm-compact .cm-switch,#workspace .area-header button.cm-switch,#workspace .area-header button.cm-extras{
+ display:inline-flex;align-items:center;justify-content:center;gap:6px;color:#dbdbdc;background:transparent;border:1px solid transparent;white-space:nowrap;cursor:pointer;padding:3px 7px;border-radius:4px
+}
+.cm-switch::after{content:'';display:inline-block;width:5px;height:5px;border-right:1px solid currentColor;border-bottom:1px solid currentColor;transform:translateY(-1px) rotate(45deg);margin-inline:3px;opacity:.8}
+.cm-switch[data-popup=options]::after{display:none}
+.cm-compact .cm-switch:hover,.cm-compact .cm-switch[aria-expanded=true],#workspace .area-header button.cm-switch:is(:hover,[aria-expanded=true]),#workspace .area-header button.cm-extras:hover{background:#474442}
+.cm-compact .cm-switch.cm-manual{color:var(--studio-orange)}
+.cm-compact .cm-switch[data-popup=workspace]{border-color:#484848;background:#29292a}
+.cm-compact .cm-application .cm-switch[data-popup=options]{padding-inline:4px;color:#c2c2c3}
+.cm-flyout[popover]{
+ margin:0;inset:auto;position:fixed;box-sizing:border-box;min-width:165px;max-width:94vw;max-height:80vh;overflow:auto;app-region:no-drag;
+ border-radius:6px;padding:5px;background:#303032;border:1px solid #545455;color:#eee;box-shadow:0 8px 24px #0006;
+}
+.cm-flyout[popover]:not(:popover-open){display:none!important}
+.cm-flyout[popover]:popover-open{display:flex;flex-direction:column;gap:2px;align-items:stretch}
+.cm-flyout .cm-label{font-size:12px;color:#b8b8ba;margin:4px 8px}
+.cm-flyout #studio-views:not([hidden]),.cm-flyout .area-switch{display:flex;flex-direction:column;align-items:stretch;gap:1px;padding:0;margin:0;background:none}
+.cm-flyout .cm-label:not(:first-child){padding-top:7px;border-top:1px solid #515153}
+.paint-menubar.cm-compact .cm-flyout button,#workspace .area-header .cm-flyout button,#workspace .cm-flyout button.viewport-display-button{
+ display:flex;align-items:center;justify-content:flex-start;gap:9px;min-height:30px;height:auto;width:100%;border-radius:3px;color:#e0e0e1;font-size:13px;font-weight:400;text-align:left;padding:5px 10px;background:none;box-shadow:none;border:0
+}
+.paint-menubar.cm-compact .cm-flyout button:hover,#workspace .area-header .cm-flyout button:hover{background:#464648}
+.paint-menubar.cm-compact .cm-flyout button[aria-pressed=true],#workspace .area-header .cm-flyout button[aria-pressed=true]{color:#ffd2ac;background:#594235}
+.cm-flyout select{min-height:31px;max-width:260px}
+.cm-compact .cm-flyout .project-save-settings{display:flex!important;align-items:flex-start}
+.cm-compact .cm-flyout .project-save-menu>.paint-menu-content{position:static;min-width:75px;border:none;box-shadow:none}
+.cm-compact .cm-flyout #agent-follow span{display:inline}
+.cm-compact .cm-flyout #agent-follow[hidden],#workspace .cm-flyout [hidden]{display:none!important}
+.cm-compact .cm-flyout .project-save-menu .paint-menu-content button::before{display:none}
+#workspace .cm-design:not(.cm-expanded) .area-header :is([data-cm-extra],.viewport-display-group[aria-label="操纵器"],.viewport-display-group[aria-label="叠加层"],.viewport-display-controls>.viewport-display-button:not(.render-pause-control)){display:none!important}
+#workspace .cm-design .area-header button.cm-extras{font-size:12px;color:#bfbfc0}
+#workspace .cm-design .area-header button.cm-extras[aria-expanded=true]{color:#efb281}
+#workspace .cm-design:not([data-studio-mode=place],[data-studio-mode=paint],[data-studio-mode=mask],[data-studio-mode=fill],[data-studio-mode=adjust-decal],.cm-expanded) .area-header button[aria-label="放置方式与作用范围"]{display:none!important}
+#workspace .cm-design[data-studio-mode=surface-design] .area-header .custom-select:has([aria-label="交互模式"]){display:none}
+#workspace .cm-design .area-header .cm-show-panel[aria-expanded=true]{background:var(--studio-selection);color:var(--studio-light)}
+#workspace .cm-design .area-header .cm-pending-action:not([hidden]){background:#614630;color:#ffdcbd}
+#workspace .viewport-display-controls .cm-switch{min-width:64px}
+#workspace .viewport-display-controls .cm-flyout .cm-shade-name{display:inline;color:inherit}
+#workspace .cm-design .area-header .cm-flyout button[hidden]{display:none!important}
+#workspace .cm-design .area-header :is(.cm-show-panel,.cm-pending-action)[hidden]{display:none!important}
+
+#workspace .cm-float:is(.surface-design-selection-controls,.cm-drafts){
+ right:auto!important;width:318px!important;min-width:0;max-width:calc(100% - 12px)!important;max-height:calc(100% - 14px)!important;
+ flex-flow:column nowrap!important;align-items:stretch!important;gap:0!important;
+ background:#2b2b2d!important;color:#ddd;box-shadow:0 9px 24px #0007;border:1px solid #505052;
+ font-size:13px;border-radius:6px!important;padding:0!important;overscroll-behavior:contain;scrollbar-width:thin
+}
+#workspace .cm-float>*{flex:0 0 auto!important;min-width:0}
+#workspace .cm-float .cm-drag{position:sticky;top:0;z-index:2;display:flex;align-items:center;padding:4px 6px 4px 12px;cursor:move;user-select:none;touch-action:none;background:#202022;border-bottom:1px solid #19191b;gap:2px}
+.cm-drag strong{font-weight:500;flex:1;color:#eee}
+#workspace .cm-float .cm-drag button{min-width:24px;padding:0;height:24px;min-height:24px;font-size:16px;background:transparent;border:none;color:#c8c8c9}
+#workspace .cm-float .cm-drag button:hover{background:#464648;color:white}
+#workspace .cm-float.cm-folded>:not(.cm-drag){display:none!important}
+#workspace .cm-float.cm-folded{width:184px!important}
+.cm-float .cm-tabs{display:flex;gap:0;background:#242426}
+#workspace .cm-float .cm-tabs button{border-radius:0;padding:6px 12px;min-height:31px;color:#bdbdbf;background:none;border:0}
+#workspace .cm-float .cm-tabs button[aria-pressed=true]{color:#fff;background:#2b2b2d;box-shadow:inset 0 2px var(--studio-orange,#ee995a)}
+.cm-float .cm-page{padding:10px 12px}
+.cm-float .cm-setting,.cm-float .cm-pending{display:flex;align-items:center;gap:7px;margin:6px 0}
+.cm-float .cm-setting>span:first-child{flex:none;min-width:34px;color:#c4c4c6}
+#workspace .cm-float .cm-setting :is(input,select,button){min-width:0;max-width:100%;flex:1;min-height:29px;font-size:13px;padding:4px 6px}
+#workspace .cm-float .cm-setting button{white-space:normal}
+#workspace .cm-float .cm-setting:not(:has(:is(input,select,button):not([hidden]))),#workspace .cm-float .cm-pending:not(:has(button:not([hidden]))),#workspace .cm-float [hidden]{display:none!important}
+.cm-float .cm-fine{margin:11px 0 3px;color:#ccc}
+.cm-float summary{cursor:pointer}
+#workspace .cm-float>output{display:block;font-size:12px;line-height:1.55;border-top:1px solid #414144;padding:8px 12px;max-width:100%;white-space:normal;color:#c4c4c6}
+#workspace .cm-float .cm-main-actions button:first-child,#workspace .cm-float .cm-pending button:first-child{color:#231910;background:var(--studio-orange,#f4a261)}
+.cm-float .cm-pending{padding:5px 10px}
+.cm-float .d40-board{box-sizing:border-box;max-width:100%;overflow:auto}
+.cm-float .cm-page>details:not(.cm-fine){max-width:100%;overflow:auto}
+@media(max-width:950px){.cm-compact .app-menus summary{padding-inline:4px}.cm-compact .window-project-title{padding:0!important}.cm-compact .project-tools{gap:2px}}
+
+html .paint-menubar.cm-compact,html[data-windows-titlebar] .paint-menubar.cm-compact{display:flex!important;flex-wrap:nowrap;height:35px;min-height:35px;align-items:center}
+.paint-menubar.cm-compact .cm-flyout .project-autosave span{display:inline}
+#workspace .cm-drafts.cm-float{position:absolute;overflow:auto;box-sizing:border-box;width:225px!important}
+#workspace .cm-drafts .cm-page{display:grid;gap:5px}
+#workspace .cm-drafts .cm-page :is(button,select){width:100%;height:30px;text-align:left;border-radius:3px;justify-content:flex-start;padding:5px 8px;max-width:100%}
+#workspace .cm-float .cm-drag strong{white-space:nowrap}
+#workspace .cm-design .area-header .cm-switch[data-popup=shading]::after{content:none}
+#workspace .cm-design .area-header .cm-switch[data-popup=shading]{min-width:40px}
+#workspace .cm-design .area-header .cm-switch[data-popup=shading]:hover{background:#49494b}
+#workspace .cm-design .area-header .viewport-display-menu summary{border-left:1px solid #4f5052}

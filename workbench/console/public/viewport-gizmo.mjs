@@ -5,7 +5,7 @@ const svgNode=tag=>document.createElementNS('http://www.w3.org/2000/svg',tag);
 const axisNames='XYZ';
 const viewNames={'X+':'右视','X-':'左视','Z+':'顶视','Z-':'底视'};
 
-export function createAxisGizmo({root,getCamera,frameAxis,beginOrbit,orbit,endOrbit,isMoving=()=>false}){
+export function createAxisGizmo({root,getCamera,frameAxis,axisName,beginOrbit,orbit,endOrbit,isMoving=()=>false}){
   const blenderAxes=root.dataset.axisSpace==='blender';
   // Blender world (X, Y, Z) maps to viewport (X, Z-up, -Y).
   const axes=blenderAxes?[[0,1],[2,-1],[1,1]]:[[0,1],[1,1],[2,1]];
@@ -101,7 +101,7 @@ export function createAxisGizmo({root,getCamera,frameAxis,beginOrbit,orbit,endOr
       const aligned=blenderAxes&&!isMoving()&&item.depth>.9999;
       const labelSign=aligned?-sign:sign;
       const label='沿 '+(labelSign>0?'+':'−')+name+' 轴观察';
-      const viewName=blenderAxes&&viewNames[name+(labelSign>0?'+':'-')];
+      const viewName=axisName?axisName(item.component,aligned?-item.direction:item.direction):blenderAxes&&viewNames[name+(labelSign>0?'+':'-')];
       const description=viewName?viewName+' · '+label:label;
       if(group.getAttribute('aria-label')!==description){
         group.setAttribute('aria-label',description);

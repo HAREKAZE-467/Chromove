@@ -13,16 +13,20 @@ function apply(mode){
   root.dataset.interface=mode;
   const simple=mode==='simple';
   for(const button of controls){
-    (button.querySelector('span')||button).textContent=simple?'简易模式':'专业模式';
-    button.title=simple?'切换到专业模式，显示建模、贴图组和全部工具':'切换到简易模式，专注贴图制作';
-    button.setAttribute('aria-label',button.textContent+'，'+button.title);
+    const action=simple?'切换到专业模式':'切换到精简模式';
+    const current=simple?'精简模式':'专业模式';
+    const menu=button.id==='u-density';
+    (button.querySelector('span')||button).textContent=menu?action:current;
+    button.title=action;
+    button.setAttribute('aria-label',menu?action:current+'，'+action);
+    button.dataset.mode=mode;
   }
 }
 let initial='simple';
 try{if(localStorage.getItem(key)==='professional')initial='professional';}catch{}
 apply(initial);
 for(const button of controls)button.addEventListener('click',()=>{
-  if(!document.dispatchEvent(new Event('before-interface-change',{cancelable:true})))return;
+  if(!document.dispatchEvent(new CustomEvent('before-interface-change',{cancelable:true,detail:{fromWelcome:!!button.closest('#welcome-dialog[open]')}})))return;
   const mode=root.dataset.interface==='simple'?'professional':'simple';
   apply(mode);
   try{localStorage.setItem(key,mode);}catch{}

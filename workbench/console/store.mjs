@@ -263,12 +263,12 @@ export function commit(id,expected,mutator,summary,weldStart){
 }
 // Use a document read after the caller's last await. Native storage rechecks
 // the expected revision on disk before publishing the edit.
-export function commitCurrent(before,expected,mutator,summary,weldStart,{deferred=false}={}){
+export function commitCurrent(before,expected,mutator,summary,weldStart,{deferred=false,surfaceReceiptOnly=false}={}){
   if(expected!==before.revision){const e=Error('项目已被修改，请读取最新版本再操作');e.status=409;throw e;}
   const next=mutator(structuredClone(before));
-  const updated=new Date().toISOString();
+  const updated=surfaceReceiptOnly?before.updated:new Date().toISOString();
   const draft=usesRecoveryDraft(before);
-  if(deferred&&draft){
+  if(deferred&&draft&&!surfaceReceiptOnly){
     next.revision=expected+1;next.updated=updated;
     const entry=rememberHotProject(before.id,next);
     entry.pending.push({expected,next:structuredClone(next),updated,summary,weldStart,draft,limit:historyLimit()});
@@ -279,7 +279,7 @@ export function commitCurrent(before,expected,mutator,summary,weldStart,{deferre
   }
   flushProject(before.id);
   const folder=projectDir(before.id);
-  const saved=commitProjectRevision(folder,expected,next,updated,{summary},draft,historyLimit(),weldStart);
+  const saved=commitProjectRevision(folder,expected,next,updated,{summary},draft,historyLimit(),weldStart,surfaceReceiptOnly);
   next.revision=saved.revision;next.updated=updated;
   finishRevision(saved);
   if(draft){

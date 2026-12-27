@@ -68,3 +68,7 @@ freetype-sys = { path = "vendor/freetype-sys" }
 
 [profile.release]
 panic = "abort"
+
+[[bin]]
+name = "chromove-hd-preview"
+path = "hd.rs"

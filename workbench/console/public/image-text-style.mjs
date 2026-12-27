@@ -9,7 +9,10 @@ export const textFonts={
 };
 export const {defaults:textDefaults,effects:textEffects,kinds:imageStyleKinds,outlinePositions}=styleSchema;
 export const hasImageStyle=layer=>Object.values(layer.styles??{}).some(style=>style.enabled);
-export const checkedText=(style,fonts)=>processDrawingStyle({operation:'text',style,fonts});
+export const checkedText=(style,fonts)=>{
+  if(style?.fontSize>512)throw Error('当前字号 '+style.fontSize+' px，最大 512 px。可先创建文字再调整图层大小。');
+  return processDrawingStyle({operation:'text',style,fonts});
+};
 export const textLayerName=({content})=>processDrawingStyle({operation:'name',content});
 
 // Offset of the paragraph origin inside the rendered PNG, including effects.

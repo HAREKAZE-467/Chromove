@@ -23,12 +23,12 @@ export async function renderPathTrace(input,files,options){
   catch(error){
     options.signal?.throwIfAborted();
     if(input.settings.device!=='auto'||!/图形设备连接中断|Error creating WebGL context|浮点颜色缓冲/.test(error.message))throw error;
-    options.onFallback?.();
+    options.onFallback?.(error.message);
     return renderAttempt({...input,settings:{...input.settings,device:'cpu'}},files,options);
   }
 }
 
-async function renderAttempt(input,files,{signal,onSample,onDenoise,registerBrowser,pngFile,exrFile}){
+async function renderAttempt(input,files,{signal,onSample,onDenoise,registerBrowser,pngFile,exrFile,onPhase}){
   signal?.throwIfAborted();
   let inputs,browser,closing,timeout,expired=false;
   const closeBrowser=()=>closing??=browser?.close().catch(()=>{});
@@ -40,7 +40,7 @@ async function renderAttempt(input,files,{signal,onSample,onDenoise,registerBrow
     browser=await chromium.launch({
       ...(process.env.ARACHNE_BROWSER?{executablePath:process.env.ARACHNE_BROWSER}:{}),
       args:cpu?['--enable-unsafe-swiftshader','--use-angle=swiftshader']:
-        ['--enable-gpu','--enable-unsafe-swiftshader',...(process.platform==='darwin'?['--use-angle=metal']:[])]
+        ['--enable-gpu','--enable-unsafe-swiftshader',...(process.platform==='win32'?['--use-angle=gl','--force-high-performance-gpu']:[]),...(process.platform==='darwin'?['--use-angle=metal']:[])]
     });
     registerBrowser?.(browser);
     signal?.addEventListener('abort',onAbort,{once:true});
@@ -75,13 +75,14 @@ async function renderAttempt(input,files,{signal,onSample,onDenoise,registerBrow
         return route.fulfill({path:path.join(root,'node_modules',name.slice('/vendor/'.length)),contentType:'text/javascript'});
       return route.abort();
     });
+    await page.exposeFunction('reportPhase',(phase,device)=>onPhase?.(phase,device));
     await page.exposeFunction('reportRenderSample',onSample);
     // A fixed blue-noise sequence only for repeatable CPU regression images.
     if(cpu&&process.env.ARACHNE_REGRESSION_RENDER==='1')await page.addInitScript(()=>{
       let state=0x41c6ce57;
       Math.random=()=>((state=(Math.imul(1664525,state)+1013904223)>>>0)/4294967296);
     });
-    await page.goto(origin);
+    signal?.throwIfAborted();await page.goto(origin);
     const exr=fileFormat==='OPEN_EXR';
     const waitForDownload=name=>page.waitForEvent('download',{
       predicate:file=>file.suggestedFilename()===name,timeout:0
@@ -94,6 +95,7 @@ async function renderAttempt(input,files,{signal,onSample,onDenoise,registerBrow
     },input);
     const [result,png,linear]=await Promise.race([fault.promise,Promise.all([render,pngDownload,exrDownload])]);
     signal?.throwIfAborted();
+    onPhase?.('write');
     const scratch=pngFile?null:await makeScratch('arachne-render-png-');
     try{
       const output=pngFile??path.join(scratch,'render.png');

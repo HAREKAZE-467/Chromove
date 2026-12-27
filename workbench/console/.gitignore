@@ -1,3 +1,11 @@
 
 /chromove-wt.exe
 /chromove-camo.exe
+/chromove-hd-preview.exe
+/d3-uv-mask.exe
+/d3-uv-mask/target/
+
+# Generated during packaging or local benchmarking
+/wt-extensions.json
+/delta-benchmark.json
+/release-support/windows/menu-icons.json

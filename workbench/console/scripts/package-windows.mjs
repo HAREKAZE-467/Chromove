@@ -12,12 +12,14 @@ import {windowsSigning} from './windows-signing.mjs';
 import {windowsMenuIcons} from './windows-menu-icons.mjs';
 import {APP_VERSION,PACKAGE_VERSION,DISPLAY_VERSION} from '../public/app-version.mjs';
 import {signingKey} from './update-release.mjs';
+import {checkRelease} from './check-release.mjs';
 import {generateDesktopUpdate} from './windows-desktop-update.mjs';
 import {stagePlugins} from './stage-wt-plugins.mjs';
 import {stageWorkbench} from './stage-workbench.mjs';
 import {Data,NtExecutable,NtExecutableResource,Resource} from 'resedit';
 
 const root=path.resolve(import.meta.dirname,'..');
+const releaseNotes=checkRelease();
 const signing=process.env.CHROMOVE_UPDATE_KEY?await signingKey(process.env.CHROMOVE_UPDATE_KEY):null;
 if(!signing)console.warn('未配置 CHROMOVE_UPDATE_KEY，本次构建禁用在线更新');
 const output=path.resolve(process.env.ARACHNE_PACKAGE_OUTPUT_DIR||path.join(root,'release'));
@@ -91,6 +93,9 @@ try{
   const cliSource=nativeWindows?host:path.dirname(process.env.ARACHNE_WINDOWS_PAINT_KERNEL);
   await copy(path.join(cliSource,'arachne.exe'),path.join(bundle,'bin','arachne.exe'));
   await copy(path.join(root,'release-support/windows/Install-CLI.ps1'),path.join(bundle,'Install-CLI.ps1'));
+  const helpers=nativeWindows?host:path.dirname(process.env.ARACHNE_WINDOWS_PAINT_KERNEL);
+  for(const name of ['chromove-hd-preview.exe','d3-uv-mask.exe'])
+    await copy(path.join(helpers,name),path.join(consoleOut,name));
   const inputs=await stageReleaseDemo(workspace,hostTool);
   for(const name of ['Rust-LICENSE-APACHE.txt','Rust-LICENSE-MIT.txt','Rust-PNG-LICENSES.txt','Rust-ICC-LICENSES.txt','Rust-TIFF-LICENSES.txt','Rust-FONT-LICENSES.txt','Rust-SELECTION-LICENSES.txt','Rust-MCP-LICENSES.txt','Rust-UPLOAD-LICENSES.txt','Rust-CLI-LICENSES.txt'])
     await copy(path.join(root,'release-support/licenses',name),path.join(resources,'licenses',name));
@@ -137,7 +142,7 @@ try{
     await copy(path.join(bundle,'bin','arachne.exe'),path.join(consoleOut,'arachne.exe'));
     await generateDesktopUpdate({bundle,output,host:info,key:signing.key,
       channel:process.env.CHROMOVE_UPDATE_CHANNEL||'preview',
-      notes:process.env.CHROMOVE_UPDATE_NOTES||''});
+      notes:releaseNotes.summary});
   }
   console.log('Compressing Windows desktop package');
   const packed=path.join(staging,baseName+'.zip');

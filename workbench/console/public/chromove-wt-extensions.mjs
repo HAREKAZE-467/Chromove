@@ -18,7 +18,9 @@ export function installExtensionControls(desktop){
     const toggle=document.createElement('button'),check=document.createElement('button');
     toggle.type=check.type='button';check.textContent='检查版本';
     const result=document.createElement('p');result.setAttribute('role','status');result.className='settings-hint';
+    let active=false;
     const show=enabled=>{
+      active=!!enabled;
       toggle.textContent=enabled?'停用':'启用';
       check.disabled=!enabled;toggle.disabled=false;
       result.textContent=enabled?'已启用':'已停用';
@@ -34,7 +36,7 @@ export function installExtensionControls(desktop){
           }else show(reply[id]);
         }else result.textContent=({busy:'请等待当前任务完成。',missing:'未安装此组件。',incompatible:'签名、文件或协议不匹配。'})[reply?.status]||'操作失败，请返回工作台重试。';
       }catch{result.textContent='无法连接本机扩展。';}
-      finally{toggle.disabled=false;check.disabled=toggle.textContent==='启用';}
+      finally{toggle.disabled=false;check.disabled=!active;}
     }
     toggle.disabled=check.disabled=true;check.onclick=()=>void change({op:'check',id});
     lines.push({id,show});line.append(name,toggle,check,result);panel.append(line);

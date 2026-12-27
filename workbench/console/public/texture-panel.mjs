@@ -8,9 +8,9 @@ import {projectDocument} from './material-focus.mjs';
 export function texturePanel(root,project,bridge){
   const panel=document.createElement('div');
   panel.className='texture-pages';
-  panel.innerHTML=`<div class="texture-line"><label>分辨率</label><select aria-label="贴图组分辨率"></select>
-    <button type="button" aria-expanded="false">UDIM</button></div>
-    <div class="texture-line"><label>通道</label><select aria-label="贴图导出通道"></select><button type="button" data-export>导出贴图</button></div>
+  panel.innerHTML=`<div class="texture-line cm-map-row"><select aria-label="贴图组分辨率"></select>
+    <select aria-label="贴图导出通道"></select><button type="button" aria-expanded="false">UDIM</button>
+    <button type="button" data-export>导出贴图</button></div>
     <div class="texture-config" hidden>
       <div class="texture-grid"></div>
       <div class="texture-line"><input aria-label="UDIM 编号" type="number" min="1001" max="1999" step="1">
@@ -28,7 +28,7 @@ export function texturePanel(root,project,bridge){
   const find=q=>panel.querySelector(q),size=find('select'),expand=find('[aria-expanded]'),body=find('.texture-config');
   const grid=find('.texture-grid'),number=find('[type=number]'),color=find('[type=color]'),files=find('[type=file]');
   const channel=find('[aria-label="贴图导出通道"]'),status=find('output'),output=find('[data-export]');
-  for(const n of sizes)size.add(new Option(n===512?'512 px':sizeLabel(n)+' ('+n+')'+(n===8192?' · 实验性':''),n));
+  for(const n of sizes)size.add(new Option(n===512?'512 px':sizeLabel(n)+(n===8192?' *':''),n));
   for(const [id,[label]] of Object.entries(channels))channel.add(new Option(label,id));
   [size,channel].forEach(n=>enhanceSelectMenu(n));
   for(const [key,control] of Object.entries({size,channel,expand,number,color,
@@ -71,7 +71,7 @@ export function texturePanel(root,project,bridge){
       output.textContent=items.length>1?'导出 ZIP':'导出 PNG';
       output.title='仅导出所选贴图组的当前通道'+(items.length>1?'，每个瓦片一张 PNG':'')+(side===8192?'。实验性 8K，预览最高 4K':'');
     }
-    expand.textContent='UDIM '+items.length+(body.hidden?' ▸':' ▾');
+    expand.textContent=items.length>1?'UDIM '+items.length:'UDIM';expand.title='UDIM · '+items.length;
     find('[data-import]').textContent='导入 UDIM '+channels[channel.value][0];
     find('[data-add]').textContent=channel.value==='color'?'设置底色':'设置值';
     find('[data-remove]').title='清除本瓦片当前通道的覆盖';

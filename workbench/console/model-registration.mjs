@@ -1,3 +1,4 @@
+import {planSceneBindings} from './scene-bindings.mjs';
 import fs from 'node:fs/promises';
 import path from 'node:path';
 import {execFile} from 'node:child_process';
@@ -200,14 +201,21 @@ async function updateRegistration(doc,revision,input,scratch,{editPaint,material
   const {sourceMaterials,surfaceBindings}=paint??{};
   atomic(config,{workflowType,source,modeling:authoredTopology?undefined:modeling,sourceMaterials,surfaceBindings,input,scratch,materialForks,authoredTopology,data:DATA});
   const {folder,value:{oldSha,source:registered,modeling:rebound}}=await runGlbRegistration('update-model-registration',config);
-  return publishWithRegistration(folder,()=>commit(id,revision,next=>{
+  return publishWithRegistration(folder,async()=>{
+    // Run before the atomic edit. Unsupported sources keep the stored drafts stale.
+    let migrate;
+    try{migrate=await planSceneBindings(snapshot,registered);}
+    catch(error){console.warn('Scene binding preserved as stale:',error.message);}
+    return commit(id,revision,next=>{
     if(authoredTopology){pinSurfaceInputs(next);delete next.modeling;}
     freezeOriginalBinding(next.paint,oldSha);
     editPaint?.(next,registered);
+    migrate?.(next.paint);
     next.source=registered;
     if(rebound)next.modeling=rebound;
     return next;
-  },authoredTopology?'编辑网格':'更新工程模型',weldStart));
+  },authoredTopology?'编辑网格':'更新工程模型',weldStart);
+  });
 }
 export async function publishWithRegistration(folder,create){
   try{return await create();}

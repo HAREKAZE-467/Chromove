@@ -43,6 +43,7 @@ contextBridge.exposeInMainWorld('arachneDesktop',Object.freeze({
   updates:action=>ipcRenderer.invoke('chromove:updates',action),
   creativeAPI:q=>ipcRenderer.invoke('chromove:creative-api',q),
   storage:q=>ipcRenderer.invoke('chromove:storage',q),
+  interfaceLanguage:lang=>ipcRenderer.invoke('chromove:interface-language',lang),
   chooseDirectory:()=>ipcRenderer.invoke('chromove:directory'),
   pinAssistant:enabled=>ipcRenderer.invoke('chromove:assistant-pin',enabled),
   notifyProject:(id,name)=>ipcRenderer.send('arachne:project',id,name),

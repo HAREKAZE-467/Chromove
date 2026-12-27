@@ -6,7 +6,7 @@ const revision=doc=>doc?{id:doc.id,revision:doc.revision}:null;
 // Shared authoritative project and change notifications. Editor view state lives elsewhere.
 export function createProjectState({write,travel,draft,selectLayer,selectResource,beforeTravel,pendingImageStrokes,focusMaterial}){
   let imageContext=null,imageEditor=null,editorDomain='material';
-  let textureSelection=null;
+  let textureSelection=null,materialFocusEpoch=0,materialIntentEpoch=0;
   let textureView={hidden:new Set()};
   let doc=null,layerId=null,resource=null,frame=null,scene=null,sceneElement=null,previewStatus=null,brushDraft=null;
   const guideKey='arachne-camera-guides-v1';
@@ -23,6 +23,9 @@ export function createProjectState({write,travel,draft,selectLayer,selectResourc
     const plan=project.apply({action:'publish',next:revision(next),visit});
     if(!plan)return;
     const {switched,clearBrush,clearNode}=plan;
+    if(switched||doc?.source?.material!==next.source?.material){
+      materialFocusEpoch++;materialIntentEpoch++;
+    }
     if(switched){imageContext=null;textureSelection=null;textureView={hidden:new Set()};editorDomain='material';layerId=null;resource=null;frame=null;scene=null;sceneElement=null;previewStatus=null;}
     if(clearBrush)brushDraft=null;
     if(!switched&&doc?.source?.material!==next.source?.material){
@@ -39,7 +42,16 @@ export function createProjectState({write,travel,draft,selectLayer,selectResourc
   const acceptDraft=operation=>project.apply({action:'externalDraft',preview:!!operation});
   return {
     get textureSelection(){return textureSelection;},
+    get materialFocusEpoch(){return materialFocusEpoch;},
+    get materialIntentEpoch(){return materialIntentEpoch;},
+    noteMaterialIntent(){materialIntentEpoch++;},
     get textureView(){return textureView;},
+    // Publish a single viewport update, even for models with hundreds of slots.
+    setHiddenTextures(names){
+      if(!doc)return;
+      textureView={hidden:new Set(names)};
+      emit('textureView');
+    },
     toggleTextureVisibility(name){
       if(!doc||!name)return;
       const hidden=new Set(textureView.hidden);
@@ -48,7 +60,9 @@ export function createProjectState({write,travel,draft,selectLayer,selectResourc
       emit('textureView');
     },
     selectTextureSet(name,layerId=null,target='content',slot){
-      if(!doc||!name||textureSelection?.name===name&&textureSelection.layerId===layerId&&textureSelection.target===target)return;
+      if(!doc||!name)return;
+      materialIntentEpoch++;
+      if(textureSelection?.name===name&&textureSelection.layerId===layerId&&textureSelection.target===target)return;
       const previous=textureSelection;
       textureSelection={name,layerId,target};
       if(focusMaterial?.(name,layerId,target,slot)===false){textureSelection=previous;return false;}
@@ -83,11 +97,15 @@ export function createProjectState({write,travel,draft,selectLayer,selectResourc
     subscribe(listener){listeners.add(listener);return ()=>listeners.delete(listener);},
     releasePreview(){frame=null;previewStatus=null;},
     publishFrame(next){if(next?.request?.textureSet!==doc?.textureSetName||!project.apply({action:'frame',origin:revision(next?.request)}))return;frame=next;emit('frame');},
-    publishPreviewStatus(next){previewStatus=next;emit('preview');},
+    publishPreviewStatus(next){
+      if(previewStatus&&next&&Object.keys(next).length===Object.keys(previewStatus).length&&
+        Object.keys(next).every(k=>Object.hasOwn(previewStatus,k)&&Object.is(previewStatus[k],next[k])))return
+      previewStatus=next;emit('preview')
+    },
     publishScene(next){scene=next;emit('scene');},
     selectedLayer(id,source,{force=false}={}){if(!choose('layer',{next:id,force}))return;layerId=id;emit('selection',source,{force});},
     selectedResource(next,source,{force=false}={}){if(!choose('resource',{next,force}))return;resource=next;emit('resource',source,{force});},
-    selectLayer(id,source){this.setEditorDomain('material');selectLayer(id);this.selectedLayer(id,source,{force:true});},
+    selectLayer(id,source){this.noteMaterialIntent();this.setEditorDomain('material');selectLayer(id);this.selectedLayer(id,source,{force:true});},
     selectResource(next,source){selectResource(next);this.selectedResource(next,source,{force:true});},
     setBrushDraft(owner,origin,graph){
       if(!updateDraft('brush',owner,origin,graph))return false;
@@ -102,7 +120,7 @@ export function createProjectState({write,travel,draft,selectLayer,selectResourc
     acceptExternalDraft:acceptDraft,
     async commands(operations,origin,{rebase=false}={}){
       origin={...(origin??this.origin())};
-      const material=doc?.source?.material;
+      const material=doc?.source?.material,focusEpoch=materialFocusEpoch;
       let source=revision(origin);
       const visit=project.apply({action:'write',origin:source});
       if(visit===null)throw Error('工程修订已变化，请重新编辑');
@@ -121,10 +139,15 @@ export function createProjectState({write,travel,draft,selectLayer,selectResourc
         if(rebase&&!origin.strokeRequestId&&doc&&doc.id===origin.id&&project.visit()===visit&&doc.revision>origin.revision){
           origin.revision=doc.revision;source=revision(origin);
         }
-        if(project.apply({action:'write',origin:source,visit})===null)throw Error('工程修订已变化，请重新编辑');
-        if(material!==doc?.source?.material&&operations.some(op=>!['image','library','textureSet'].includes(op.op)))
-          throw Error('材质已切换，请在原材质上重新操作');
-        const result=await write(operations,origin);
+        const assertScope=()=>{
+          if(project.apply({action:'write',origin:source,visit})===null)throw Error('工程修订已变化，请重新编辑');
+          if((material!==doc?.source?.material||focusEpoch!==materialFocusEpoch)&&operations.some(op=>!['image','library','textureSet'].includes(op.op)))
+            throw Error('材质已切换，请在原材质上重新操作');
+        };
+        assertScope();
+        // The workbench also queues lightweight writes. Recheck when that
+        // second queue is about to resolve default-material routing.
+        const result=await write(operations,origin,assertScope);
         if(result===false)throw Error('工程修改未保存');
         document(result,visit);
         return result;

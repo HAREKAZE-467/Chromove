@@ -11,9 +11,9 @@ const tools=[
   ['view','移动工具 · 选择与移动贴花','M4 3l5 16 3-6 6-3z M14 18h7m-3-3v6'],
   ['adjust-decal','自由变换 · Ctrl+T','M5 8v8m3 3h8m3-3V8M8 5h8 M3 3h4v4H3z M17 3h4v4h-4z M3 17h4v4H3z M17 17h4v4h-4z'],
   ['place','放置贴花','M3 5h18v14H3z M4 17l6-6 4 4 3-3 4 4 M15 8h1v1h-1z'],
-  ['select','选区 · 打开贴图','M4 8V4h4m3 0h2m3 0h4v4m0 3v2m0 3v4h-4m-3 0h-2m-3 0H4v-4m0-3v-2'],
+  ['select','多边形套索 · Shift+L','M4 8V4h4m3 0h2m3 0h4v4m0 3v2m0 3v4h-4m-3 0h-2m-3 0H4v-4m0-3v-2'],
   ['paint','画笔 · B','M10 14C9 11 18 3 21 3c0 4-7 12-9 13z M10 14c-6-2-3 6-7 6 7 2 11-2 7-6z'],
-  ['eraser','橡皮擦 · 2D 贴图 · E','M3 14l10-11 8 7-10 11H9z M7 10l8 7 M9 21h12'],
+  ['eraser','橡皮擦 · E','M3 14l10-11 8 7-10 11H9z M7 10l8 7 M9 21h12'],
   ['pen','钢笔 · 编辑路径','M4 20l3-12 7-2 4 4-2 7z M4 20l7-7 M13 4l2-2 7 7-2 2z M11 11h2v2h-2z'],
   ['mask','蒙版画笔','M3 5h18v14H3z M16 12a4 4 0 1 1-8 0 4 4 0 1 1 8 0'],
   ['fillLayer','新建填充图层','M11 3l9 9-8 8-9-9z M7 3l5 5M4 12h15m1 5q-4 5 0 5t0-5'],
@@ -51,7 +51,7 @@ export function installStudio(host,hooks,bridge,getAreas){
   function render(event){
     layout=event.detail;
     const {visible,name,focusMode}=layout;
-    rail.querySelector('[data-tool=eraser]').hidden=!visible.includes('uv');
+    rail.querySelector('[data-tool=eraser]').hidden=!visible.includes('uv')&&!visible.includes('viewport');
     const mode=visible.includes('uv')?visible.includes('viewport')?'both':'uv':'viewport';
     views.hidden=name!=='material'||focusMode;
     rail.hidden=views.hidden;
@@ -67,7 +67,8 @@ export function installStudio(host,hooks,bridge,getAreas){
   function syncTools(){
     const view=area('viewport'),uv=area('uv');
     const selected=uv?.querySelector('[data-studio-uv][aria-pressed=true]')?.dataset.studioUv;
-    const mode=selected&&selected!=='view'?selected:view?.dataset.studioMode||'view';
+    const tool=selected&&selected!=='view'?selected:view?.dataset.studioMode||'view';
+    const mode=tool==='surface-design'||tool==='polygon'?'select':tool;
     for(const b of rail.children)if(b.dataset.tool)b.setAttribute('aria-pressed',String(mode===b.dataset.tool));
   }
   host.addEventListener('studio-layout',render,{signal});
@@ -79,11 +80,12 @@ export function installStudio(host,hooks,bridge,getAreas){
     if(hooks.busy()||!hooks.read())return;
     if(key==='new')return bridge.newArtwork();
     if(key==='fillLayer'){byId('fill').click();return;}
-    if(['pen','select'].includes(key)&&!area('uv'))areas.designView('both');
+    if(key==='pen'&&!area('uv'))areas.designView('both');
+    if(key==='select')key='polygon';
     if(key==='adjust-decal'&&area('uv')&&areas.editors().some(e=>e.transformImage?.()))return;
     if(['adjust-decal','place'].includes(key)&&!area('viewport'))areas.designView('both');
     const uv=area('uv')?.querySelector('[data-studio-uv="'+key+'"]');
-    if(uv){uv.click();return;}
+    if(uv&&(!['eraser','polygon'].includes(key)||areas.active?.kind!=='viewport'||!area('viewport'))){uv.click();return;}
     if(key==='paint')return bridge.pairedBrush('paint');
     const view=areas.editors().find(e=>e.kind==='viewport'&&e.isReady?.());
     await view?.chooseMode?.(key);
@@ -112,6 +114,18 @@ export function installStudio(host,hooks,bridge,getAreas){
   more.setAttribute('aria-label','更多创作工具');
   more.innerHTML='<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M5 12h1m5 0h1m5 0h1"/></svg><span>更多</span>';
   rail.append(more);
+  document.addEventListener('chromove-open-uv',()=>{
+    const areas=getAreas();
+    if(!areas||hooks.busy()||!hooks.read())return;
+    if(areas.name==='modeling'){
+      const existing=area('uv');
+      if(existing)existing.querySelector('canvas')?.focus();
+      else areas.openEditor('uv');
+    }else if(areas.name==='material'){
+      areas.designView('both');
+      area('uv')?.querySelector('[data-uv-layout]')?.click();
+    }
+  },{signal});
   delivery.onclick=()=>source.click();
   const monitor=new MutationObserver(()=>delivery.disabled=source.disabled);
   delivery.disabled=source.disabled;monitor.observe(source,{attributeFilter:['disabled']});
@@ -121,9 +135,11 @@ export function installStudio(host,hooks,bridge,getAreas){
        document.querySelector('dialog[open],:popover-open:not(.paint-tooltip)'))return;
     const mod=e.ctrlKey||e.metaKey,key=e.key.toLowerCase();
     let action;
-    if(mod&&key==='e'&&(layout.name==='material'||e.shiftKey&&layout.name==='drawing'))action=()=>hooks.exportStudio(!e.shiftKey);
+    if(!mod&&key==='l'&&e.shiftKey&&layout.name==='material')action=()=>void choose('polygon').catch(error=>hooks.error(error.message));
+    else if(mod&&key==='e'&&e.shiftKey)action=()=>source.click();
+    else if(mod&&key==='e'&&layout.name==='material')action=()=>hooks.exportStudio(true);
     else if(!mod&&!e.shiftKey){
-      if(key==='e'&&layout.name==='material'&&area('uv')&&!e.target.closest('.editor-viewport'))
+      if(key==='e'&&layout.name==='material')
         action=()=>void choose('eraser').catch(error=>hooks.error(error.message));
       const panel=panels.find(p=>p[2]===e.key);
       if(panel&&!menuButtons[panels.indexOf(panel)].hidden)action=()=>toggle(panel[0]);

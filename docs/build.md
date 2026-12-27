@@ -1,4 +1,18 @@
-# 从源码构建 Windows x64 版
+# 构建与发布 Chromove 0.2.1
+
+## 源码范围与历史版本
+
+本次在 `main` 补入了 0.2.0 和 0.2.1 的累计修改。0.2.1 工作台的浏览器与本地服务模块、图形库字体、随附声明及四个预编译 WebAssembly 均按已发布的签名索引核对。Windows 桌面入口来自 0.2.0 宿主。0.2.1 的公开下载仍采用这个宿主加增量补丁。
+
+- 历史标签 `v0.2.0`、`v0.2.1` 和 `v0.1.7-alpha.1` 都指向 [6d878ae](https://github.com/HAREKAZE-467/Chromove/commit/6d878aee2c67f27c979b70ed20c059e2545538f3)。对应的 GitHub 自动源码归档保留了当时的仓库状态。查看本轮补录请使用主分支的提交历史。
+- 可编译部分包含既有 Rust 绘制内核、HD 预览程序入口、恢复的 UV 选择与 D3 屏幕选区模块。D3 提供选区辅助计算。完整 D2 原生表面绑定和写回实现仍缺失。本机编译的原生库和重新生成的 WASM 尚未证实与公版完全等价，尤其是绑定、回贴和旧工程兼容。测试时请使用示例或工程副本。
+- 需要正式桌面功能的用户可按[安装与更新](windows.md)使用公版。源码树不包含已签名的 Windows 插件、更新私钥、个人素材库或用户工程。
+
+## 已验证范围
+
+在 Windows x64 上使用 Node 24 与 MSVC 工具链完成了源码构建和示例初始化。隔离配置中可打开工作台、七项更新说明和新生成的 GLB 示例，1024 与 2048 的实时预览均能返回完整帧。D3 的 19 项测试、签名增量升级及桌面升级回归均通过。未以源码树重发公版。
+
+## Windows x64 源码启动
 
 使用 Node.js 24、npm、Rust stable MSVC（1.89 或更新）、Visual Studio C++ 生成工具与 Windows SDK。首次安装依赖需要网络。使用 Git 检出此版本，打包脚本会记录当前提交。
 
@@ -44,20 +58,14 @@ node workbench/console/scripts/update-release.mjs init $env:CHROMOVE_UPDATE_KEY
 
 ```powershell
 $env:CHROMOVE_UPDATE_KEY = Join-Path $HOME "chromove-update-ed25519.pem"
-$env:CHROMOVE_UPDATE_NOTES = "本次工作台改进摘要"
 npm run package:win
 ```
 
-1. 未提供更新密钥的本地构建会提示并关闭更新功能。公测发布前核对 `resources/build-info.json` 的 `updateKey` 与上一版相同。更新签名与发布者账号权限分开管理。
-2. 同一份构建向对应的 GitHub 预发布草稿上传便携 ZIP、校验值、`chromove-preview-windows-x64.json` 和 `chromove-preview-windows-x64.arcupdate`。标签使用 `v` 加应用版本。不要重新格式化 JSON 或修改包内容。发布前核对文件大小和摘要。
-3. 工作台查找公开预发布中最新且带有两份更新附件的版本。检查时读取签名索引，下载时按字节范围请求变动文件。中断后按已接收长度续传。若服务器无法分段，可在错误提示中选择完整工作台。完整工作台仍复用 Electron 和浏览器。
-4. 升级写到默认工作台目录下的 `updates/<安装构建编号>/slots`，与工程分离。重启先校验签名和全部文件，再由 Rust 核对服务版本和构建编号。切换失败后保留旧版并锁定，修复原因后可解除锁定。回退只切换软件版本。
-5. 从 0.1.6 起，签名归档覆盖便携包的全部文件。工作台保留原相对路径，未变的文件由旧版复用。桌面程序、浏览器、主进程、预加载桥和许可证也在签名清单内。旧版工作台中没有的桌面文件需要完整下载。签名密钥和旧版能识别的索引协议必须保持兼容。
-6. 开发验证使用 `node --test workbench/console/tests/chromove-updates.test.mjs`。正式公测还要从已发布的旧宿主测试一次真实下载、重启和回退。
+未配置发布密钥时，便携构建会关闭在线更新。工作台代码和发布说明仍可在本地核对。
 
 ## 可选的战争雷霆插件
 
-0.1.6 需要新版桌面接口，请使用完整便携包或在 0.1.5 中完成内置桌面更新。以下命令在仓库根目录运行，需要 Git、Rust、Node.js 及已配置的 Windows 构建环境。两个 Rust 组件都使用随源码提供的锁文件，UV2 转换需要 [MinatoJT 的上游代码](https://github.com/MinatoJT/WarThunder-Camo-Translator) 中的 51f5e761fd23b7f44ea7a81d75cac533b93725ba。请使用全新临时目录。
+以下命令在仓库根目录运行，需要 Git、Rust、Node.js 及已配置的 Windows 构建环境。两个 Rust 组件都使用随源码提供的锁文件，UV2 转换需要 [MinatoJT 的上游代码](https://github.com/MinatoJT/WarThunder-Camo-Translator) 中的 51f5e761fd23b7f44ea7a81d75cac533b93725ba。请使用全新临时目录。
 
 ```powershell
 $pluginBuild = Join-Path $env:TEMP ("chromove-plugins-" + [guid]::NewGuid())
@@ -71,17 +79,30 @@ npm run package:win
 
 构建前请确认两个组件 chromove-wt.exe 和 chromove-camo.exe 均已生成。插件清单与两份 MIT 许可会随 Windows 包一起写入。游戏资源由用户从本机安装目录读取。
 
-## 验证桌面更新
+## 发布顺序与校验
 
-打包时由 scripts/windows-desktop-update.mjs 自动加入桌面文件。过渡版本使用 0.1.5 已有的签名工作区和原生窗口初始化入口。原生安装提示只在更新后的桌面窗口出现，网页不能指定目标路径或启动程序。用户选择上级目录后，先在其中的临时目录还原所有文件，检查完整文件清单、散列、版本、公钥和构建编号，再将新目录命名为 Chromove-版本号-Windows-x64。同名目录会拒绝覆盖。当前桌面程序和工程目录保持原样。重启后用户需从新目录启动，旧快捷方式不会自动修改。
+1. 在根目录、控制台、锁文件和 Windows 应用元数据中同步版本号。更新 `public/app-version.mjs` 和 `public/release-notes.mjs`，为每个功能填写中、英、日标题及操作说明。运行 `npm run verify:release -- --write-notice` 从同一版本记录生成 `workbench/console/notices/<版本>.md`。更新两份 README、CHANGELOG 和 Windows 下载指引。
+2. 执行下方本地检查，使用独立目录构建和试运行。检查差异，排除用户文件、凭据和测试缓存。提交并推送 main，基于同一提交建立新版本标签。不要将历史标签移到新提交。
+3. 准备公开发布前运行 `npm run verify:release -- --remote`。它检查工作树、远端 main 和目标标签是否指向同一提交。此检查适用于后续发布，历史 0.2.1 的旧标签会按预期报告不一致。
+4. 使用仓库外的签名密钥和空输出目录生成发布文件。先上传草稿，核对签名、摘要、版本和下载链接，再公开。通过上一版的真实更新入口检查发现、下载、重启、回退。保留小版本依赖的完整基础包。
 
-若更新试启动失败，原选择器可恢复工作台。如果新目录启动失败，请从旧目录启动，在安装提示选择稍后，再通过检查更新面板回退。两个目录共用用户工程，版本回退不恢复工程内容。测试命令为 node --test workbench/console/tests/chromove-updates.test.mjs workbench/console/tests/chromove-desktop-upgrade.test.mjs。正式发布还需用上一版验证签名、下载、重启及插件可用性。
+```powershell
+npm run verify:release
+node workbench/console/tests/chromove-hd-preview.mjs
+node --test workbench/console/tests/chromove-updates.test.mjs workbench/console/tests/chromove-desktop-upgrade.test.mjs
+cargo test --locked --manifest-path workbench/console/d3-uv-mask/Cargo.toml
+```
 
+### 小版本增量更新
 
-## 0.1.6 v2 工作区补丁
+从同系列的原始完整安装目录取得 resources，单独准备目标工作区。确认目标包含所需的原生辅助程序和签名插件，且程序版本与源码一致。以 0.2.x 为例，累计补丁基线是 0.2.0，用户无需逐个安装中间版本。
 
-旧版按严格版本顺序选择升级，0.1.6 v2 使用内部标识 0.1.7-alpha.1。安装新宿主后，以其原始 resources 和独立准备的新版本 workspace 生成累计补丁。使用同一仓库外的发布密钥，在 workbench/console 下运行以下命令。
+```powershell
+node workbench/console/scripts/windows-workspace-patch.mjs "<基础包 resources>" "<新 workspace>" "<空输出目录>"
+```
 
-    node scripts/windows-workspace-patch.mjs "<原始 resources>" "<新版 workspace>" "<空输出目录>"
+发布时一同上传同名的 `.patch.json` 和 `.arcpatch`，以及校验表。补丁按原生宿主的构建编号和公钥验签。
 
-将生成的 .patch.json 和 .arcpatch 同时发布到与新版内部版本对应的标签。签名清单绑定基线构建编号。修改桌面主进程、预加载或宿主更新器时，仍需发布完整的桌面过渡包。
+### 完整安装与跨系列升级
+
+桌面完整包需与增量补丁分开生成。保留上一个工作系列的基础包和恢复入口。使用新版的原路径安装功能时，还需要按目标 ZIP 生成匹配的签名 `.desktop.json`，并对安装路径冲突、重启和回滚做隔离验证。旧版 `.arcupdate` 是兼容桥接包，无法替代该清单。0.2.1 仅发布了同系列增量补丁。

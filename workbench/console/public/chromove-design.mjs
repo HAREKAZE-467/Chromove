@@ -1,3 +1,4 @@
+import {localizePanel} from './workbench-language.mjs';
 import {layerNames,layerInstruction,buildRow,composite,inspectRedraw} from './chromove-semantic.mjs';
 import {directions,directionPrompt,compareArt,modelProof,history as artHistory} from './chromove-art-direction.mjs';
 import {review as artReview} from './chromove-review.mjs';
@@ -27,7 +28,7 @@ export function designStudio(hooks){
   const dialog=document.createElement('dialog');dialog.id='chromove-design';
   dialog.style.cssText='width:min(1280px,96vw);height:min(860px,94vh);max-width:96vw;max-height:94vh;margin:auto;padding:0;overflow:hidden;background:#242424;border:1px solid #534e48;border-radius:10px;box-shadow:0 18px 72px #000b';
   const host=document.createElement('div');host.style.height='100%';
-  const tree=host.attachShadow({mode:'open'});tree.innerHTML=layout;dialog.append(host);document.body.append(dialog);
+  const tree=host.attachShadow({mode:'open'});localizePanel(tree);tree.innerHTML=layout;dialog.append(host);document.body.append(dialog);
   const $=id=>tree.getElementById(id),value=id=>$(id).value,msg=s=>$('status').textContent=s;
   const remotePanel=$('service').closest('details');
   remotePanel.hidden=$('identify').hidden=true;

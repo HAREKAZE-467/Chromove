@@ -10,7 +10,7 @@ use std::collections::BTreeSet;
 
 const COMMAND: &str = "图像文档命令无效";
 const MISSING: &str = "图像文档不存在";
-pub(super) const LIMIT: usize = 16;
+pub(super) const LIMIT: usize = usize::MAX;
 
 #[derive(Default, Deserialize)]
 #[serde(default, rename_all = "camelCase")]
@@ -48,16 +48,14 @@ fn object(
 fn new_slot<'a>(
     request: &'a Request,
     invalid: &'static str,
-    full: &'static str,
+
 ) -> Result<&'a str, &'static str> {
     let target = request
         .new_document_id
         .as_str()
         .filter(|id| identifier(id) && !request.documents.iter().any(|(used, _)| used == id))
         .ok_or(invalid)?;
-    if request.documents.len() >= LIMIT {
-        return Err(full);
-    }
+
     Ok(target)
 }
 
@@ -169,7 +167,7 @@ fn placement([x, y, w, h]: [f64; 4], [width, height]: [f64; 2], source: &str) ->
 }
 
 fn copy(request: &Request) -> Result<Value, &'static str> {
-    new_slot(request, "图像副本编号无效", "工程最多包含 16 个图像文档")?;
+    new_slot(request, "图像副本编号无效")?;
     let source = &request.document;
     let name = source["name"].as_str().ok_or(COMMAND)?;
     let mut names: BTreeSet<_> = request
@@ -227,7 +225,7 @@ fn copy(request: &Request) -> Result<Value, &'static str> {
 }
 
 fn embed(request: Request) -> Result<Value, &'static str> {
-    let new_id = new_slot(&request, "内嵌源稿编号无效或重复", "工程图像文档已满")?;
+    let new_id = new_slot(&request, "内嵌源稿编号无效或重复")?;
     let layer = &request.layer;
     if layer["kind"] == "adjustment" {
         return Err("请先将调整图层与受影响的图层编组");
@@ -415,3 +413,5 @@ pub(super) fn process(bytes: &[u8]) -> Value {
         .and_then(edit)
         .unwrap_or_else(|error| json!({"error": error}))
 }
+
+

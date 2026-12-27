@@ -711,7 +711,7 @@ export function createPaintModeling(report, project = {}) {
 
   function applyLocalView() {
     for (const mesh of meshes) {
-      mesh.layers.mask = inLocalView(mesh) ? mesh.userData.originalLayers : 0;
+      context.setLocalLayers(mesh,inLocalView(mesh) ? mesh.userData.originalLayers : 0);
     }
     context.request();
   }
@@ -1523,8 +1523,8 @@ export function createPaintModeling(report, project = {}) {
       index++;
       const node = original.isMesh
         ? new THREE.Mesh(original.geometry,original.material) : new THREE.Group();
-      node.userData = {original,originalLayers:original.layers.mask};
-      node.layers.mask = original.layers.mask;
+      node.userData = {original,originalLayers:view.baseLayersOf(original)};
+      node.layers.mask = node.userData.originalLayers;
       node.name = original.name;
       node.visible = original.visible;
       node.matrix.copy(original.matrix);
@@ -1548,9 +1548,11 @@ export function createPaintModeling(report, project = {}) {
     root = cloneNode(view.model);
     modelHistory=captureModelHistory(root,node=>node.userData.modelingId);
     visibilityState = openModelVisibility(root);
+    const occupied=new Set();
+    root.traverse(n=>{if(n.isMesh&&n.geometry?.attributes?.position?.count)occupied.add(visibilityState.owner(n)?.userData.modelingId)});
     sceneItems = [...objects].map(([id,node])=>{
       const depth=visibilityState.modeledDepth(node),parentId=visibilityState.owner(node.parent)?.userData.modelingId??null;
-      return {id,label:node.userData.original.userData.modelingLabel||node.name||'未命名物体',depth,parentId};
+      return {id,hasMesh:occupied.has(id),label:node.userData.original.userData.modelingLabel||node.name||'未命名物体',depth,parentId};
     });
     decorations = new THREE.Group();
     pivot = new THREE.Object3D();
@@ -1666,6 +1668,17 @@ export function createPaintModeling(report, project = {}) {
   }
 
   return {
+    async commitSpatial(original,origin,moves){
+      const mesh=meshes.findIndex(m=>m?.userData.original===original)
+      if(mesh<0||!active||saving||gesture||pendingOperation||!project.save||!moves.length||
+         currentProject!==origin.id||project.read()?.revision!==origin.revision)throw Error('模型或修订已变化，请重新选择')
+      const count=meshes[mesh].geometry.attributes.position.count
+      if(moves.some(([i,p])=>!Number.isSafeInteger(i)||i<0||i>=count||p.length!==3||!p.every(Number.isFinite)))throw Error('顶点无效')
+      const step={type:'vertexPositions',targets:[{mesh,vertices:moves.map(m=>m[0]),positions:moves.flatMap(m=>m[1])}]}
+      const task=saveDraft([...undo,step],[],true)
+      trackOperation(task)
+      if(!await task)throw Error(error||'建模修改保存失败')
+    },
     reselectMesh(doc){restoreSelection={...doc.meshSelection,projectId:doc.id,revision:doc.revision};},
     beginDuplicate,beginKnife,beginSlide,
     objectLayout,

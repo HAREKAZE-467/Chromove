@@ -153,7 +153,6 @@ export function createUVSelection({pane,canvas,context,isHandHeld,activate,previ
     if(elements?.['uv-patch-copy'])elements['uv-patch-copy'].disabled=transformStart.disabled;
     transformStart.title=transformTool.title=transformTitle;
     overlay.toggleAttribute('hidden',!visible);
-    onSelectionDisplay?.();
     options.hidden=!visible||!draft;
     onTransformState(!options.hidden,draft?.boundary);
     selectionOptions.hidden=!state.active||tool==='none'||!!draft;
@@ -171,6 +170,7 @@ export function createUVSelection({pane,canvas,context,isHandHeld,activate,previ
     if(transformBoundaryButton)transformBoundaryButton.disabled=!selected||!state.interactive||busySelection()||!!draft;
     if(elements?.['uv-selection-fit'])elements['uv-selection-fit'].disabled=!selected||busySelection()||!!draft;
     eraseButton.disabled=!selected||!state.canClear||busySelection();
+    onSelectionDisplay?.();
     fillMaterial.disabled=!selected||!state.canFillMaterial||busySelection();
     fillMask.disabled=!selected||!state.canFillMask||busySelection();
     if(traceAnchor)traceAnchor.style.display=trace?'':'none';
@@ -364,7 +364,10 @@ export function createUVSelection({pane,canvas,context,isHandHeld,activate,previ
   function erase(){
     const state=context(),selected=selectedRegion(state);
     if(!selected||!state.canClear||busySelection()||draft)return false;
-    void commit({op:'clearUV',id:state.id,rect:selected.rect.slice(),...uvShapePayload(selected)},state);
+    const rect=selected.rect.slice(),shape=uvShapePayload(selected);
+    const op=state.eraseViaMask?fillOperation(rect,'mask',0,shape):{op:'clearUV',id:state.id,rect,...shape};
+    if(!op)return false;
+    void commit(op,state);
     return true;
   }
   function fill(target){

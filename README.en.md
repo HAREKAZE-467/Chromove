@@ -2,7 +2,15 @@
 
 **Design liveries directly on 3D models.** Rotate the model to judge the composition, paint masks along its contours, and refine edges in the 2D texture view. Chromove started with War Thunder liveries and also supports surface design for vehicles, props, and other 3D assets.
 
-[Download the Windows x64 Alpha](https://github.com/HAREKAZE-467/Chromove/releases/tag/v0.1.7-alpha.1) · [Report an issue](https://github.com/HAREKAZE-467/Chromove/issues/new) · [Build instructions (Chinese)](docs/build.md) · [中文说明](README.md)
+**Windows x64 · Latest release [0.2.1](https://github.com/HAREKAZE-467/Chromove/releases/tag/v0.2.1)** · [中文](README.md) · [Changelog](CHANGELOG.md) · [Report an issue](https://github.com/HAREKAZE-467/Chromove/issues/new)
+
+| Starting point | How to get 0.2.1 |
+| --- | --- |
+| New install or 0.1.x | [Download the portable 0.2.0 base](https://github.com/HAREKAZE-467/Chromove/releases/download/v0.2.0/Chromove-0.2.0-Windows-x64.zip), extract it to a new writable folder, run `Chromove.exe`, then check for updates. |
+| Already on 0.2.0 | Save your project. Open **Settings → Check for updates**, download the patch and restart. |
+| Offline update | [Download the signed 0.2.1 patch](https://github.com/HAREKAZE-467/Chromove/releases/download/v0.2.1/chromove-preview-windows-x64.arcpatch). Import the .arcpatch file from the update panel in 0.2.0. |
+
+Use the files above to install the app. GitHub’s automatic source archives contain historical repository snapshots.
 
 ![Chromove with the J-35 Nagato Shiromuku livery in a metallic finish](docs/images/Chromove-J35.png)
 
@@ -10,7 +18,17 @@
 
 Where should Nagato’s face sit so a change in the surface angle won’t distort it? Can you still read the lettering along the wing from an oblique view? With the model as your canvas, you can check both as you work.
 
-**0.1.6 v2** adds War Thunder template ZIP export, offline updates and small patches. It fixes the project folder command, update layout and preview transfer retries. In 0.1.5 or 0.1.6, check for updates and choose the build marked 0.1.7-alpha.1. Finish installation after restart and launch from the new directory.
+## What's new in 0.2.1
+
+To place a number across several armor panels, use **Surface Box** to select the area, adjust the handles and press Enter for a 4K preview. Place numbers and stripes from the element library. Press E to mask out a sight port and keep the original image intact.
+
+- **4K previews** start at 1024 during interaction and refine to 2048 and 4096 when idle.
+- **Wide artwork** can be imported as one image, edited in sections and applied as a separate layer.
+- **Studio** controls include lens shift, bow waves and wakes. Models with separate parts and pivots support turret and barrel adjustments.
+
+![The seven changes in Chromove 0.2.1](docs/images/Chromove-0.2.1-en.png)
+
+Press Esc to dismiss the release notes. Reopen them in Settings or select any of the seven tutorial steps.
 
 ## From Arachne to Chromove
 
@@ -39,14 +57,16 @@ Manual editing requires no AI account. You can connect your own provider or use 
 
 ## Try your first decal
 
-1. Under **Assets** on the [release page](https://github.com/HAREKAZE-467/Chromove/releases/tag/v0.1.7-alpha.1), download `Chromove-0.1.6-v2-Windows-x64.zip` and `SHA256SUMS.txt`. Verify the SHA-256, extract the entire ZIP to a new directory, and open `Chromove.exe`.
+1. Install and update to 0.2.1 using the instructions above.
 2. Open the sample project, switch to the dual view, and drag a transparent PNG onto the model.
 3. Drag inside the frame to move the decal, drag a corner to resize, or drag the round handle to rotate. Press `Ctrl + T` for Free Transform, `Enter` to confirm, or `Esc` to cancel.
 4. Rotate the model and check the edges in 2D. Save a project copy before exporting textures.
 
-> **Alpha notice**
->
-> The v0.1.6 Windows x64 portable build is unsigned. Work on copies and inspect exports in a separate directory before replacing game files. Some UV seams need manual review. AI editing and layer separation are experimental. In-game and clean-system installation checks are still pending.
+> Save a copy before editing older projects. Faces sharing UV pixels share edits. Check seams before exporting.
+
+## Source availability
+
+The main branch now includes the 0.2.1 workbench code. Tags v0.2.0 and v0.2.1 still point to an earlier commit. Some native D2 sources are missing, so local builds can differ from the distributed binaries. See [build notes](docs/build.md).
 
 ## Feedback and feature requests
 

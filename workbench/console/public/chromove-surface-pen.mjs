@@ -1,4 +1,5 @@
 // SPDX-License-Identifier: GPL-3.0-only
+import {flattenRing} from './curve-sampling.mjs';
 import {pathEffects,copies,paintPreview} from './chromove-surface-effects.mjs';
 import {editAnchor,pathPatch,readPath} from './chromove-vector.mjs';
 import {seamId,seamOps,assertSeamSource,editSeamAnchor} from './chromove-seam-ops.mjs';
@@ -14,12 +15,7 @@ function cubic(a,b,t){
 // Rust overlay consumes polygons. Keep all rings if a single path cannot
 // represent the result. A compound result is available as a UV selection.
 function regionFor(nodes){
-  const polygon=[];
-  for(let i=0;i<nodes.length;i++){
-    const a=nodes[i],b=nodes[(i+1)%nodes.length];
-    const steps=a.outgoing||b.incoming?Math.min(16,Math.floor(1024/nodes.length)):1;
-    for(let j=0;j<steps;j++)polygon.push(cubic(a,b,j/steps).map(v=>Math.min(1,Math.max(0,v))));
-  }
+  const polygon=flattenRing(nodes);
   const rect=uvBounds(polygon);
   return rect[0]<rect[2]&&rect[1]<rect[3]?{rect,polygon}:null;
 }

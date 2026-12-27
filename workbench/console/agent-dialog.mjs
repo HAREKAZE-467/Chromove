@@ -87,17 +87,17 @@ export function createDialog(pipe,model,{now=Date.now,deadline=300000,provider='
         if(!pending)return toolReply(false,'No pending visual check.');
         delete run.visual;
         const ok=request.arguments.code===pending.code;
-        const review=run.row.modelReview;
-        review.readable=ok;
-        if(ok)review.readRevision=pending.revision;
-        if(pending.sheet)review.currentSheet=ok;
+        const review=pending.model?run.row.modelReview:null;
+        if(review)review.readable=ok;
+        if(ok&&review)review.readRevision=pending.revision;
+        if(pending.sheet&&review)review.currentSheet=ok;
         reply=toolReply(ok,ok?'View read confirmed. Compare actual visible features before correcting.':'Image not verified. Do not claim visual review. Continue with numerical checks or ask the user.');
         run.calls.set(request.callId,reply);
         return reply;
       }
-      if(request.tool!=='chromove_scene'&&!run.inspected)return toolReply(false,'Call chromove_scene first.');
+      if(!['chromove_scene','chromove_surface_query','chromove_surface_plan','chromove_surface_stage'].includes(request.tool)&&!run.inspected)return toolReply(false,'Call chromove_scene first.');
       delete run.visual;
-      const work={...(request.tool==='chromove_view'?{visualCode:randomInt(10000,100000)}:{}),id:run.row.id,token:randomUUID(),name:request.tool,args:structuredClone(request.arguments)};
+      const work={...(['chromove_element_sheet','chromove_canvas_view','chromove_view'].includes(request.tool)?{visualCode:randomInt(10000,100000)}:{}),id:run.row.id,token:randomUUID(),name:request.tool,args:structuredClone(request.arguments)};
       run.row.stage='workbench';
       reply=new Promise(resolve=>{run.pending={work,resolve};});
     }else if(run.pending)return toolReply(false,'Wait for the workbench receipt first.');
@@ -181,8 +181,32 @@ export function createDialog(pipe,model,{now=Date.now,deadline=300000,provider='
       const result=q.result;
       const name=live.work.name;
       const evidence=q.evidence;
-      const image=name==='chromove_view'&&typeof evidence==='string';
-      const page=['chromove_index','chromove_geometry','chromove_gap'].includes(name)&&Array.isArray(evidence);
+      if(['chromove_surface_query','chromove_surface_plan','chromove_surface_stage'].includes(name)&&typeof result==='object'&&result!==null){
+        const goodInt=x=>Number.isSafeInteger(x)&&x>=0&&x<=0xffffffff;
+        const a=live.work.args;
+        const operation=name==='chromove_surface_plan'?'plan':name==='chromove_surface_stage'?'stage':a.operation;
+        const fields=operation==='discover'?['operation','revision','drafts','selections','viewCount','visibleNodes']:
+          operation==='plan'?['operation','revision','placements']:
+          operation==='stage'?['operation','revision','status','candidateId','impacted','hasImage']:
+          ['operation','revision','face','matchCount'];
+        check(result.operation===operation&&Object.keys(result).length===fields.length&&
+          fields.every(k=>Object.hasOwn(result,k))&&goodInt(result.revision)&&evidence===undefined,'invalid_request');
+        if(operation==='discover')check([result.drafts,result.selections,result.viewCount].every(goodInt)&&
+          (result.visibleNodes===null||goodInt(result.visibleNodes)),'invalid_request');
+        else if(operation==='plan')check(Array.isArray(result.placements)&&result.placements.length===a.elements.length&&
+          result.placements.every(r=>r===null||Array.isArray(r)&&r.length===4&&r.every(x=>typeof x==='number'&&x>=0&&x<=1)),'invalid_request');
+        else if(operation==='stage')check(['ready','blocked','conflict'].includes(result.status)&&
+          typeof result.candidateId==='string'&&/^layer-[a-f0-9]{40}$/.test(result.candidateId)&&
+          goodInt(result.impacted)&&result.impacted<=256&&typeof result.hasImage==='boolean','invalid_request');
+        else check(goodInt(result.matchCount)&&result.matchCount<=12&&(result.face===null||
+          Array.isArray(result.face)&&result.face.length===3&&result.face.every(goodInt)),'invalid_request');
+        running.pending=null;running.timer.refresh();running.row.stage='working';
+        (running.row.actions??=[]).push({name,revision:result.revision});
+        live.resolve(toolReply(true,JSON.stringify(result)));return state();
+      }
+
+      const image=['chromove_element_sheet','chromove_canvas_view','chromove_view'].includes(name)&&typeof evidence==='string';
+      const page=['chromove_elements','chromove_element_info','chromove_element_preview','chromove_index','chromove_geometry','chromove_gap'].includes(name)&&Array.isArray(evidence);
       // Do not relay renderer strings, identifiers, object names or server errors.
       const recoverable=['revise','resync','wait'].includes(result);
       const failure=recoverable||['cancelled','stale','busy','limit','invalid','uncertain'].includes(result);
@@ -203,7 +227,7 @@ export function createDialog(pipe,model,{now=Date.now,deadline=300000,provider='
             JSON.stringify(evidence).length<=12000,'invalid_request');
         }
       }
-      check(failure||!['chromove_index','chromove_geometry','chromove_gap','chromove_view'].includes(name)||image||page,'invalid_request');
+      check(failure||!['chromove_elements','chromove_element_info','chromove_element_preview','chromove_index','chromove_geometry','chromove_gap','chromove_view','chromove_element_sheet','chromove_canvas_view'].includes(name)||image||page,'invalid_request');
       running.pending=null;
       if(running.row.context?.workbench)running.timer.refresh();
       running.row.stage='working';
@@ -219,10 +243,10 @@ export function createDialog(pipe,model,{now=Date.now,deadline=300000,provider='
         // Only track reference assembly and explicit advanced modeling calls.
         // A view belongs to exactly one revision. It is never a quality score.
         const sheet=image&&live.work.args.camera==='turnaround';
-        if(image||name==='chromove_loft'||name==='chromove_build'&&row.picture)row.modelReview??={};
+        if(image&&name==='chromove_view'||name==='chromove_loft'||name==='chromove_build'&&row.picture)row.modelReview??={};
+        if(image)running.visual={code:live.work.visualCode,revision,sheet,model:name==='chromove_view'};
         if(row.modelReview){
-          if(image){
-            running.visual={code:live.work.visualCode,revision,sheet};
+          if(image&&name==='chromove_view'){
             row.modelReview.readable=null;
             row.modelReview.sentRevision=revision;
           }
@@ -246,7 +270,7 @@ export function createDialog(pipe,model,{now=Date.now,deadline=300000,provider='
           reply.contentItems.push({type:'inputText',text:'View supplied as an image in this turn. Call chromove_view_check now, using 0 if unreadable.'});
           return reply;
         },()=>{
-          run.row.modelReview.readable=false;
+          if(run.row.modelReview)run.row.modelReview.readable=false;
           delete run.visual;
           return toolReply(false,'View delivery unconfirmed. Do not resend it. Use numerical checks and disclose that visual inspection is unavailable.');
         }));

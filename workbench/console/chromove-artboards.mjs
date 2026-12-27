@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: GPL-3.0-only
 import {randomUUID} from 'node:crypto';
-import {formats,templates,layout} from './public/chromove-board-layout.mjs';
+import {formats,templates,layout,boardSize} from './public/chromove-board-layout.mjs';
 import {imageLayerDefaults,imageDocumentOperation,imageDocumentLimit} from './public/image-documents.mjs';
 const slot=(obj,id)=>typeof id==='string'&&Object.hasOwn(obj,id);
 const label=(s,n)=>typeof s==='string'&&s.trim()&&s.length<=n&&!/[\x00-\x1f]/.test(s);
@@ -8,7 +8,7 @@ export function boardPlan(paint,options){
   const {source,second,template,formats:sizes,fit,alignment,independent,transparent,title,subtitle,background,accent}=options;
   const docs=paint.imageDocuments??{};
   if(!slot(docs,source)||!slot(docs,second))throw Error('请先选择存在的画布或摄影棚源稿');
-  if(!slot(templates,template)||!Array.isArray(sizes)||!sizes.length||sizes.length>3||
+  if(!slot(templates,template)||!Array.isArray(sizes)||!sizes.length||sizes.length>(options.resolution==='custom'?1:3)||
     sizes.some(x=>!slot(formats,x))||new Set(sizes).size!==sizes.length||
     !['contain','cover'].includes(fit)||!['left','center'].includes(alignment)||
     typeof independent!=='boolean'||typeof transparent!=='boolean'||
@@ -31,7 +31,7 @@ export function boardPlan(paint,options){
   if(Object.keys(docs).length+copies.size+sizes.length>imageDocumentLimit)
     throw Error('画布数量将超过 '+imageDocumentLimit+'，请减少版式或使用关联源稿');
   const boards=sizes.map(format=>{
-    const [tag,width,height]=formats[format],id=randomUUID();
+    const [tag,width,height]=boardSize(options,format),id=randomUUID();
     const items=layout(options,format);
     const name=title.slice(0,32)+' · '+tag;
     const captions={title,subtitle,folio:templates[template]+'     /     '+width+' × '+height};

@@ -1,4 +1,6 @@
 // SPDX-License-Identifier: GPL-3.0-only
+import {createContextActions} from './area-chrome.mjs';
+import {frameMotion} from './frame-motion.mjs';
 import {alignMove,moveGuide} from './chromove-align-move.mjs';
 import {Vector3} from 'three';
 import {guarded,insideFrame,createCoverage} from './chromove-decal-guards.mjs';
@@ -79,10 +81,30 @@ export function containsDecal(hit,projector,image,map){
   return map.alpha[y*map.w+x]>0;
 }
 
-export function createDecalAdjustment({view,viewport,signal,pickMovement=viewport.pickTargetUV,preview,refine,commit,exit,changed,error,getUV,centers=()=>[]}) {
+export function createDecalAdjustment({view,viewport,signal,contentAction,pickMovement=viewport.pickTargetUV,preview:publish,refine,commit,exit,changed,error,getUV,centers=()=>[]}) {
+  const shortcuts=createContextActions('贴花变换',error,'cm-transform-shortcuts')
+  signal.addEventListener('abort',()=>shortcuts.dispose(),{once:true})
+  function openTransformMenu(e){
+    if(!edit||saving||drag||e.shiftKey||e.altKey)return
+    if(!e.target.closest?.('.decal-transform-frame')&&!e.target.matches('canvas'))return
+    e.preventDefault();e.stopImmediatePropagation()
+    const session=edit
+    const option=name=>()=>{if(edit===session)api.option(name)}
+    const items=[]
+    if(!edit.group){
+      if(contentAction)items.push(contentAction(),null)
+      items.push({label:'水平翻转',icon:'mirrorView',run:option('horizontal')},
+        {label:'垂直翻转',icon:'mirrorView',run:option('vertical')},
+        {label:edit.cropMode?'结束裁切':'裁切',icon:'crop',run:option('crop')},
+        {label:'还原变换',icon:'refresh',run:option('reset')},null)
+    }
+    items.push({label:'确认变换',shortcut:'Enter',run:apply},{label:'取消变换',shortcut:'Esc',run:()=>api.cancel()})
+    shortcuts.open(e,'贴花变换',items)
+  }
+  view.addEventListener('contextmenu',openTransformMenu,{capture:true,signal})
   function makeFrame(host,isUV=false){
     const overlay=document.createElement('div');
-    overlay.className='decal-transform-frame';
+    overlay.className='decal-transform-frame';overlay.style.contain='layout style';
     overlay.setAttribute('role','group');
     overlay.setAttribute('aria-label','贴花变换');
     const svg=document.createElementNS('http://www.w3.org/2000/svg','svg');
@@ -117,8 +139,13 @@ export function createDecalAdjustment({view,viewport,signal,pickMovement=viewpor
       overlay.title='蓝框为局部变换框，青线为几何覆盖提示 · 遮挡与透明度以贴图预览为准';
     }
     const frame={host,overlay,outline,coverage,corners,edges,rotate,geometry:null,mark:createCoverage(svg)};
+    if(isUV)overlay.addEventListener('contextmenu',openTransformMenu,{capture:true,signal});
     overlay.addEventListener('pointerdown',event=>begin(event,event.target.dataset.decalHandle,frame));
-    overlay.addEventListener('pointermove',motion);
+    overlay.addEventListener('pointermove',e=>{
+      if(!drag||drag.pointer!==e.pointerId)return
+      e.preventDefault();e.stopPropagation()
+      moves.push(e)
+    });
     for(const event of ['pointerup','pointercancel','lostpointercapture'])overlay.addEventListener(event,finish);
     return frame;
   }
@@ -206,7 +233,7 @@ export function createDecalAdjustment({view,viewport,signal,pickMovement=viewpor
     preview(edit.value===edit.original?null:operation());render();changed();refine();
   }
   const operation=()=>edit.group?(fitted()?.updates??groupUpdates(edit.group,edit.value)):({op:'update',id:edit.origin.layerId,patch:{projector:edit.value}});
-  const place=(node,[x,y])=>{node.style.left=x+'px';node.style.top=y+'px';};
+  const place=(node,[x,y])=>{node.style.left='0px';node.style.top='0px';node.style.translate=x+'px '+y+'px';};
 
   function nearestHit(hits,u,v,center){
     const distance=h=>Math.hypot(...h.point.map((x,i)=>x-center[i]));
@@ -303,35 +330,48 @@ export function createDecalAdjustment({view,viewport,signal,pickMovement=viewpor
     }
     const facing=normal.dot(new Vector3(...viewport.viewFrame().normal));
     frame.geometry={center:centerPx,facing:facing>=0?-1:1};
-    overlay.hidden=false;
+    if(overlay.hidden)overlay.hidden=false;
     overlay.toggleAttribute('data-saving',saving);
-    overlay.dataset.mode=edit.tool;
+    if(overlay.dataset.mode!==edit.tool)overlay.dataset.mode=edit.tool;
     outline.setAttribute('points',vertices.map(point=>point.join(',')).join(' '));
     overlay.toggleAttribute('data-compact',vertices.some((point,i)=>gap(point,vertices[(i+1)%4])<43));
     overlay.toggleAttribute('data-zones',!!edit.protect);
     const showHandles=!edit.cropMode&&!edit.protect;
-    corners.forEach((node,i)=>{node.hidden=!showHandles;node.disabled=saving;place(node,vertices[i]);});
+    corners.forEach((node,i)=>{if(node.hidden===showHandles)node.hidden=!showHandles;if(node.disabled!==saving)node.disabled=saving;place(node,vertices[i]);});
     overlay.toggleAttribute('data-cropping',!!edit.cropMode);
     frame.edges.forEach((node,i)=>{
       const a=vertices[i],b=vertices[(i+1)%4];
-      node.hidden=!!edit.protect||!!edit.group||!edit.cropMode&&(gap(a,b)<27||gap(a,vertices[(i+3)%4])<21);
-      node.disabled=saving;
-      node.title=(edit.cropMode?'裁切':'拉伸')+(i%2?'宽度':'高度');
+      const hide=!!edit.protect||!!edit.group||!edit.cropMode&&(gap(a,b)<27||gap(a,vertices[(i+3)%4])<21);
+      if(node.hidden!==hide)node.hidden=hide;
+      if(node.disabled!==saving)node.disabled=saving;
+      const title=(edit.cropMode?'裁切':'拉伸')+(i%2?'宽度':'高度');if(node.title!==title)node.title=title;
       node.style.cursor=Math.abs(a[0]-b[0])>Math.abs(a[1]-b[1])?'ns-resize':'ew-resize';
       place(node,[(a[0]+b[0])/2,(a[1]+b[1])/2]);
     });
     const top=vertices[0].map((value,index)=>(value+vertices[1][index])*.5);
     const length=Math.max(1,gap(centerPx,top));
     place(rotate,top.map((value,index)=>value+19*(value-centerPx[index])/length));
-    rotate.hidden=!showHandles;rotate.disabled=saving;
+    if(rotate.hidden===showHandles)rotate.hidden=!showHandles;if(rotate.disabled!==saving)rotate.disabled=saving;
   }
 
+  const gpu=viewport.dragProjection;
+  let idle=0;
+  function preview(op){
+    clearTimeout(idle);
+    gpu?.sync(op);
+    publish(op);
+    if(op)idle=setTimeout(()=>{if(edit&&!saving&&!signal.aborted)refine();},drag?480:200);
+  }
+  signal.addEventListener('abort',()=>{clearTimeout(idle);gpu?.clear()},{once:true});
   function close(notify=true){
+    clearTimeout(idle);
+    gpu?.clear();
+    shortcuts.close();
     if(!edit)return false;
     const {value,original}=edit;
     const pointer=drag?.pointer,overlay=drag?.frame.overlay;
     drag?.guide?.remove();
-    drag=null;edit=null;saving=false;
+    moves.reset();drag=null;edit=null;saving=false;
     if(pointer!==undefined&&overlay.hasPointerCapture(pointer))overlay.releasePointerCapture(pointer);
     if(value!==original)preview(null);
     render();
@@ -354,7 +394,7 @@ export function createDecalAdjustment({view,viewport,signal,pickMovement=viewpor
       close();
       return true;
     }catch(cause){
-      saving=false;render();changed();error(cause);
+      gpu?.hide();saving=false;render();changed();error(cause);
       return false;
     }
   }
@@ -372,6 +412,7 @@ export function createDecalAdjustment({view,viewport,signal,pickMovement=viewpor
       if(event.ctrlKey||event.metaKey)tool='rotate';
       else if(event.shiftKey)tool='scale';
     }
+    clearTimeout(idle);moves.reset();
     const start=relative(event,frame);
     const project=frame===model&&viewPlane&&tool==='move'
       ?(x,y,p)=>viewport.projectorPoint(x,y,p,true):frame.point||viewport.projectorPoint;
@@ -390,7 +431,12 @@ export function createDecalAdjustment({view,viewport,signal,pickMovement=viewpor
   }
   function change(patch){
     edit.value={...drag.value,...patch};
-    preview(operation());render();changed();
+    if(!edit.group&&!drag.copy&&drag.frame===model&&!edit.protect&&gpu?.update(edit.value)){
+      clearTimeout(idle);drag.local=true;
+    }else{
+      gpu?.hide();drag.local=false;preview(operation());
+    }
+    render();changed();
   }
   function alignCenter(patch,value){
     if(edit.group||!drag.move&&!follow){edit.hit=null;return true;}
@@ -412,6 +458,7 @@ export function createDecalAdjustment({view,viewport,signal,pickMovement=viewpor
     return true;
   }
 
+  const moves=frameMotion(signal,motion)
   function motion(event){
     if(event.pointerId!==drag?.pointer)return;
     const {tool,start,value,anchor,corner,geometry:{center,facing}}=drag;
@@ -423,7 +470,7 @@ export function createDecalAdjustment({view,viewport,signal,pickMovement=viewpor
       drag.guide=moveGuide(drag.frame.overlay,offset,guides,drag.copy,drag.guide);
       point[0]=start[0]+offset[0];point[1]=start[1]+offset[1];
       if(!offset[0]&&!offset[1]){
-        drag.invalid=false;edit.value=value;edit.hit=drag.hit;
+        gpu?.hide();drag.local=false;drag.invalid=false;edit.value=value;edit.hit=drag.hit;
         preview(value===edit.original?null:operation());render();changed();
         event.preventDefault();event.stopPropagation();return;
       }
@@ -491,11 +538,12 @@ export function createDecalAdjustment({view,viewport,signal,pickMovement=viewpor
   }
   function finish(event){
     if(event.pointerId!==drag?.pointer)return;
-    if(event.type==='pointerup')motion(event);
-    const {value:previous,tool,moved,hit,invalid,copy}=drag;
+    moves.release(event);
+    const {value:previous,tool,moved,hit,invalid,copy,local}=drag;
     drag.guide?.remove();
     drag=null;
     if(event.type!=='pointerup'||invalid){
+      gpu?.hide();
       if(invalid&&event.type==='pointerup')error(Error('贴花中心需落在可编辑的模型表面，已恢复原位'));
       edit.hit=hit;
       edit.value=previous;
@@ -503,7 +551,11 @@ export function createDecalAdjustment({view,viewport,signal,pickMovement=viewpor
     }else if((tool==='outside'&&!moved)||(edit.tool==='move'&&edit.value!==previous)){
       edit.copy=!!(copy||edit.copy);
       void apply();
-    }else if(edit.value!==previous)refine();
+    }else if(edit.value!==previous){
+      if(local){gpu.settle(edit.value);preview(operation());}
+      changed();
+      if(!local)refine();
+    }else if(edit.value!==edit.original)refine();
     event.preventDefault();event.stopPropagation();
   }
   function nudge(event){
@@ -524,13 +576,14 @@ export function createDecalAdjustment({view,viewport,signal,pickMovement=viewpor
   }
   view.addEventListener('viewport-camera',render,{signal});
 
-  return {
+  let api;return api={
     start(origin,projector,image,tool,group=null){
       if(saving)return;
       if(edit?.origin.layerId===origin.layerId&&edit.origin.revision===origin.revision&&edit.origin.selection===origin.selection){
         edit.tool=tool;edit.protect=false;if(tool==='move')edit.cropMode=false;
       }else{
         close(false);
+        if(!group)void gpu?.prepare(origin);
         edit={origin,original:projector,value:projector,aspect:group?.aspect??imageAspect(image),tool,group};
       }
       render();changed();
@@ -600,7 +653,7 @@ export function createDecalAdjustment({view,viewport,signal,pickMovement=viewpor
       render();changed();view.querySelector('canvas')?.focus({preventScroll:true});
     },
     state:()=>({fitted:!!fitted(),protect:!!edit?.protect,radius,zones:edit?.value.guards?.length||0,truncated:!!coverage?.truncated,count:edit?.group?.members.length,scale:edit?edit.value.size/edit.original.size*100:100,rotation:edit?.value.rotation??0,follow,viewPlane,x:edit?.value.center[0]??0,y:edit?.value.center[1]??0,z:edit?.value.center[2]??0,crop:!!edit?.cropMode,bend:edit?.value.bend||[0,0],stretch:edit?.value.stretch||[1,1]}),
-    begin,nudge,
+    begin,nudge,dragging:()=>!!drag,
     beginUV:event=>uv?.geometry&&begin(event,'move',uv),
     dirty:()=>!!edit&&(!!drag||saving||edit.value!==edit.original),
     active:()=>!!edit,

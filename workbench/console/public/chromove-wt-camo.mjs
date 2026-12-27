@@ -56,12 +56,13 @@ export function showCamo(host,invoke,live){
       if(data.report){
         reset();check.hidden=false;
         const r=data.report;
+        if(!r.triangles)line('没有进入重叠检查的面，请检查 UV2 或重新提取旧工程。');
         line(r.triangles+' 个可检查面 · 重叠 '+r.overlaps+' 组 · Reused 缺少有效 UV2 或迷彩绑定 '+r.missing+' 面');
         for(const slot of r.slots){
           if(!slot.eligible){line(slot.name+' · '+(slot.matched?'没有可转换的 Reused 面':'未匹配 UV2')+'，沿用原 UV');continue;}
           const label=document.createElement('label'),box=document.createElement('input');
           box.type='checkbox';box.value=slot.name;
-          label.append(box,slot.name+' · 可转换 '+slot.eligible+'/'+slot.reused+' 面 · UDIM '+slot.tiles.join('、'));
+          label.append(box,slot.name+' · 已匹配 '+slot.matched+' 面 · 可转换 '+slot.eligible+'/'+slot.reused+' 面 · UDIM '+slot.tiles.join('、'));
           report.append(label,document.createElement('br'));publish.hidden=false;
         }
         if(publish.hidden)line('本工程没有需要转换的可用面，可继续使用原 UV。');

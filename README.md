@@ -2,14 +2,32 @@
 
 **直接在 3D 模型上设计涂装。** 转动模型决定构图，沿着曲面画蒙版，在旁边的 2D 贴图上精修边缘。Chromove 从《战争雷霆》涂装制作出发，也适合给车辆、道具和其他三维模型设计表面纹理。
 
-[下载 Windows x64 预发布版](https://github.com/HAREKAZE-467/Chromove/releases/tag/v0.1.7-alpha.1) · [使用说明](docs/windows.md) · [提交 Issue](https://github.com/HAREKAZE-467/Chromove/issues/new) · [从源码构建](docs/build.md) · [English](README.en.md)
+**Windows x64 · 最新版本 [0.2.1](https://github.com/HAREKAZE-467/Chromove/releases/tag/v0.2.1)**　[安装与更新](docs/windows.md) · [更新记录](CHANGELOG.md) · [反馈问题](https://github.com/HAREKAZE-467/Chromove/issues/new) · [构建说明](docs/build.md) · [English](README.en.md)
+
+| 使用情况 | 获取 0.2.1 |
+| --- | --- |
+| 首次安装或仍在使用 0.1.x | [下载 0.2.0 免安装基础包](https://github.com/HAREKAZE-467/Chromove/releases/download/v0.2.0/Chromove-0.2.0-Windows-x64.zip)，解压到新的可写目录，运行 `Chromove.exe`，再检查更新 |
+| 已安装 0.2.0 | 保存工程，打开 **设置 → 检查更新**，下载后选择 **重启并切换** |
+| 网络不稳定 | [下载 0.2.1 离线补丁](https://github.com/HAREKAZE-467/Chromove/releases/download/v0.2.1/chromove-preview-windows-x64.arcpatch)，从 0.2.0 更新面板选择 **导入离线更新** |
+
+GitHub 自动生成的 Source code 压缩包用于查看历史代码。安装工作台请使用上表中的文件。
 
 ![Chromove 随形布色 · 直接在 3D 模型上设计涂装，右侧为 J-35 长门白无垢金属漆版](docs/images/Chromove-J35.png)
 
 
 拿封面这套涂装来说，长门的脸放在哪里，才不会被机身的转折打断？「長門」两个字顺着机翼排开，从斜上方看还能读清吗？这些问题，转动模型、边画边看，往往就有了答案。
 
-**0.1.6 v2 公测更新**　新增战争雷霆模板 ZIP、离线更新和小补丁支持，修复工程目录、更新界面及预览传输问题。0.1.5 和 0.1.6 可在设置中检查更新。旧界面中的 0.1.7-alpha.1 对应本版。重启后请按提示安装并从新目录启动。[查看更新记录](CHANGELOG.md)
+## 0.2.1 更新亮点
+
+在炮塔侧面排一行跨板编号时，可以用**曲面框**圈出承载图案的装甲，拖动手柄调整边界，按 Enter 查看 4K 展开稿。编号和色带可以从图形库直接贴放。需要让出观察孔时，选中贴花按 E 擦除，原图仍保留在素材库。
+
+- **4K 预览**　拖动时先显示 1024 预览，停下后逐级细化到 2048 和 4096。
+- **长幅设计**　整幅导入，分区编辑，回贴为独立图层。
+- **摄影棚**　带分件和轴心的模型可调整炮塔和炮管姿态。船舶场景支持调节艏浪和尾流。
+
+![Chromove 0.2.1 更新页，列出七项变化与操作方法](docs/images/Chromove-0.2.1.png)
+
+更新后首次启动可查看本次变化。按 Esc 关闭，之后可从设置重新打开。新手教程仍可按步骤单独进入。
 
 ## 从 Arachne 到 Chromove
 
@@ -40,14 +58,16 @@ Chromove 基于 [AvroraCL 的 Arachne](https://github.com/AvroraCL/arachne) 继�
 
 ## 第一次使用，先给模型加一个自己的标记
 
-1. 在[发布页](https://github.com/HAREKAZE-467/Chromove/releases/tag/v0.1.7-alpha.1)的 **Assets** 中下载 `Chromove-0.1.6-v2-Windows-x64.zip` 和 `SHA256SUMS.txt`。按[使用说明](docs/windows.md)核对校验值，完整解压到新目录，打开 `Chromove.exe`。
+1. 按页首说明安装并更新到 0.2.1。
 2. 打开示例工程，切到「双视图」。把一张带透明背景的 PNG 拖到模型上。
 3. 拖动框内移动，拖动四角缩放，拖动圆点旋转。按 `Ctrl + T` 进入自由变换，`Enter` 确认，`Esc` 取消。
 4. 转动模型检查侧面，再到 2D 视图放大检查边缘。保存工程副本，需要交付时再导出贴图。
 
-> **Alpha 试用提醒**
->
-> 当前版本为 v0.1.6，Windows x64 便携包未签名。请使用工程副本试用，替换游戏文件前先在独立目录核对结果。部分 UV 接缝仍需手工检查，AI 改图和拆层效果仍在验证。游戏客户端和全新系统安装尚未完成最终验收。
+> 建议先另存旧工程。共享同一原始 UV 像素的面仍会同步变化，导出前请转动模型检查接缝。
+
+## 源码与版本
+
+主分支已补入 0.2.1 的工作台代码。历史标签 v0.2.0 和 v0.2.1 仍指向较早的提交。部分 D2 原生实现仍缺失，源码构建与公版的差异见[构建说明](docs/build.md)。
 
 ## 欢迎提交 Issue
 

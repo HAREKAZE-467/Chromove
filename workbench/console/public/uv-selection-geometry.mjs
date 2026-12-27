@@ -2513,7 +2513,7 @@ export function drawingLayerDefaults(){
 export const editDrawingLayer=request=>projectJSON('edit_drawing_layer',request);
 export function drawingDocumentLimit(){
   requireKernel();
-  return kernel.image_document_limit();
+  return kernel.image_document_limit()===-1?Infinity:kernel.image_document_limit();
 }
 export const validatePenPath=path=>path!==undefined&&projectJSON('validate_pen_path',path);
 export const planImageGradient=request=>projectJSON('plan_image_gradient',request);

@@ -31,8 +31,8 @@ export function listProjectHistory(folder,current,limit=50,readLegacy=()=>curren
 export const restoreProjectHistory=(folder,current,direction,steps=1,updated=null)=>
   history(folder,2,[options(),current,direction,steps,updated]);
 
-export const commitProjectRevision=(folder,expected,after,updated,operation,draft=false,limit=50,weldStart)=>
-  history(folder,4,[{...options(),draft,limit,weldStart},expected,after,updated,operation]);
+export const commitProjectRevision=(folder,expected,after,updated,operation,draft=false,limit=50,weldStart,surfaceReceiptOnly=false)=>
+  history(folder,4,[{...options(),draft,limit,weldStart,surfaceReceiptOnly},expected,after,updated,operation]);
 
 export const moveProjectHistory=(folder,id,expected,direction,steps,updated,limit=50,receipt=false)=>
   history(folder,5,[{...options(),limit},id,expected??null,direction??null,steps,updated],receipt&&expected!=null);

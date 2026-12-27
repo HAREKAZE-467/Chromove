@@ -74,6 +74,7 @@ export async function createStudio(doc,settings,signal,candidate){
   }
   try{
     signal.throwIfAborted();
+    const rig=poseRig(T,model);
     const meshes=[];
     model.traverse(node=>{
       if(node.isLight)node.visible=false;
@@ -93,17 +94,55 @@ export async function createStudio(doc,settings,signal,candidate){
     }
     signal.throwIfAborted();
     model.updateMatrixWorld(true);
-    const box=new T.Box3();
+    const sceneBox=new T.Box3(),bounds=new Map(),subjects=new Map();
+    // Bound individual objects in world space. Framing an object never removes its surroundings.
     model.traverseVisible(n=>{if(n.isMesh){
       if(!n.geometry.boundingBox)n.geometry.computeBoundingBox();
-      box.union(n.geometry.boundingBox.clone().applyMatrix4(n.matrixWorld));
+      const world=n.geometry.boundingBox.clone().applyMatrix4(n.matrixWorld);
+      if(world.isEmpty())return;
+      sceneBox.union(world);
+      const name=n.parent!==model&&n.parent?.name&&n.parent.isGroup?n.parent.name:n.name;
+      if(name&&name.length<=512){
+        if(!bounds.has(name))bounds.set(name,new T.Box3());
+        bounds.get(name).union(world);subjects.set(name,name);
+      }
       for(const m of [n.material].flat())if(m.map)resources.add(m.map);
     }});
-    const radius=box.getSize(new T.Vector3()).length()/2;
-    if(!(radius>0&&Number.isFinite(radius)))throw Error('没有可见模型');
-    const center=box.getCenter(new T.Vector3()),pivot=new T.Group();
-    pivot.scale.setScalar(1/radius);pivot.position.copy(center).multiplyScalar(-1/radius);
-    pivot.add(model);scene.add(pivot);
+    const pivot=new T.Group();pivot.add(model);scene.add(pivot);
+    const seaFrame=[sceneBox.min.y,sceneBox.max.y-sceneBox.min.y,
+      (sceneBox.min.x+sceneBox.max.x)/2,(sceneBox.min.z+sceneBox.max.z)/2,sceneBox.getSize(new T.Vector3()).length()/2];
+    let ocean,amplitude,updateFoam;
+    function water(v,box,radius){
+      if(!v.sea){if(ocean)ocean.visible=false;return;}
+      if(!ocean){
+        const grid=new T.PlaneGeometry(2,2,192,192);
+        grid.rotateX(-Math.PI/2);
+        const p=grid.attributes.position;
+        // Dense wave geometry near the subject, with a coarser horizon.
+        const spread=t=>t*(3+38*t**4);
+        for(let i=0;i<p.count;i++)p.setXYZ(i,spread(p.getX(i)),0,spread(p.getZ(i)));
+        const mat=new T.MeshStandardMaterial({color:0x125064,roughness:.23,metalness:.28,side:T.DoubleSide});
+        updateFoam=foamMaterial(T,mat,sceneBox);resources.add(grid);resources.add(mat);ocean=new T.Mesh(grid,mat);scene.add(ocean);
+      }
+      if(amplitude!==v.wave){
+        amplitude=v.wave;
+        const p=ocean.geometry.attributes.position;
+        for(let i=0;i<p.count;i++){
+          const x=p.getX(i),z=p.getZ(i);
+          p.setY(i,amplitude*.00036*(Math.sin(7*x+3*z)+.55*Math.sin(13*z-4*x)+.29*Math.cos(23*x+17*z)+.16*Math.sin(47*z-19*x)));
+        }
+        p.needsUpdate=true;ocean.geometry.computeVertexNormals();ocean.geometry.computeBoundingSphere();
+      }
+      if(v.seaFrame){
+        const [low,height,x,z,scale]=v.seaFrame,center=box.getCenter(new T.Vector3());
+        ocean.position.set(x-center.x,low+height*v.tide/100-center.y,z-center.z).divideScalar(radius);
+        ocean.scale.setScalar(scale/radius);
+      }else{
+        ocean.scale.setScalar(1);
+        ocean.position.set(0,(box.max.y-box.min.y)*(v.tide/100-.5)/radius,0);
+      }
+      updateFoam(v,v.seaFrame?.[4]||radius);ocean.receiveShadow=v.shadow;ocean.visible=true;
+    }
     renderer=new T.WebGLRenderer({alpha:true,antialias:true,preserveDrawingBuffer:true});
     renderer.setPixelRatio(1);
     renderer.shadowMap.enabled=true;renderer.shadowMap.type=T.PCFShadowMap;
@@ -117,19 +156,33 @@ export async function createStudio(doc,settings,signal,candidate){
     sun.shadow.camera.updateProjectionMatrix();sun.shadow.bias=-.0004;sun.shadow.normalBias=.008;resources.add(sun.shadow);
     const plane=new T.Mesh(new T.PlaneGeometry(12,12),new T.ShadowMaterial({opacity:.48,color:0x15121a}));
     resources.add(plane.geometry);resources.add(plane.material);
-    plane.rotateX(-Math.PI/2);plane.position.y=(box.min.y-center.y)/radius-.002;plane.receiveShadow=true;
+    plane.rotateX(-Math.PI/2);plane.receiveShadow=true;
     scene.add(sun,fill,plane);
     const gl=renderer.getContext();
     // Review only. Use the same world scale on all axes and keep the studio
     // perspective lens untouched for ordinary photographs and export.
-    const half=Math.max(...box.getSize(new T.Vector3()).toArray())*.54/radius;
+    const half=Math.max(...sceneBox.getSize(new T.Vector3()).toArray())*1.08/sceneBox.getSize(new T.Vector3()).length();
     const orthographic=new T.OrthographicCamera(-half,half,half,-half,.01,40);
     function draw(v,size,pass='preview',camera=perspective){
       if(signal.aborted||gl.isContextLost())throw Error('绘制中断，请重试');
+      rig.apply(v.poses);
+      const box=v.subject?bounds.get(v.subject):sceneBox;
+      if(!box)throw Error('原取景物体已移除，请重新选择');
+      const radius=box.getSize(new T.Vector3()).length()/2;
+      if(!(radius>0&&Number.isFinite(radius)))throw Error('没有可见模型');
+      const center=box.getCenter(new T.Vector3());
+      pivot.scale.setScalar(1/radius);pivot.position.copy(center).multiplyScalar(-1/radius);
+      plane.position.y=(box.min.y-center.y)/radius-.002;
+      water(v,box,radius);
       const pitch=radians(v.pitch),yaw=radians(v.yaw),a=radians(v.light);
-      camera.fov=T.MathUtils.radToDeg(2*Math.atan(18/v.lens));camera.near=.01;camera.far=40;
+      camera.fov=T.MathUtils.radToDeg(2*Math.atan(18/v.lens));camera.near=.01;camera.far=Math.max(80,v.distance+sceneBox.getSize(new T.Vector3()).length()/radius);
       camera.position.setFromSphericalCoords(v.distance,Math.PI/2-pitch,yaw);
-      camera.lookAt(0,0,0);camera.rotateZ(radians(v.roll));camera.updateProjectionMatrix();
+      camera.lookAt(0,0,0);camera.rotateZ(radians(v.roll));
+      if(camera.isPerspectiveCamera){
+        if(v.shiftX||v.shiftY)camera.setViewOffset(size,size,-size*(v.shiftX||0)/100,size*(v.shiftY||0)/100,size,size)
+        else camera.clearViewOffset()
+      }
+      camera.updateProjectionMatrix();
       sun.position.set(Math.sin(a)*4,v.rig==='edge'?1.6:4,Math.cos(a)*4);
       sun.intensity=v.intensity;sun.color.set(v.rig==='daylight'?0xffe4c1:v.rig==='edge'?0xc3ddff:0xfff9f1);
       scene.environmentIntensity=v.rig==='soft'?.84:.38;
@@ -139,7 +192,15 @@ export async function createStudio(doc,settings,signal,candidate){
       const shadow=pass==='shadow';
       scene.background=pass==='preview'&&!v.transparent?new T.Color(v.background):null;
       renderer.setClearColor(0x000000,0);
-      plane.visible=shadow||pass==='preview'&&v.shadow;
+      plane.visible=!v.sea&&(shadow||pass==='preview'&&v.shadow);
+      // A water set replaces the floor. Use the existing underlay pass to
+      // keep water and cast shadows editable underneath the clipped subject.
+      if(ocean){
+        ocean.visible=!!v.sea;
+        const mask=pass==='subject'&&v.shadow;
+        ocean.renderOrder=mask?-1000:0;
+        ocean.material.colorWrite=!mask;
+      }
       renderer.setSize(size,size,false);
       if(gl.drawingBufferWidth!==size||gl.drawingBufferHeight!==size)throw Error('显卡无法输出所选尺寸，请降低分辨率重试');
       // ShadowMap uses the camera layer mask too. Keep casters on layer 0
@@ -183,6 +244,9 @@ export async function createStudio(doc,settings,signal,candidate){
       }
       throw Error('三视图超出单次预览大小，请使用单个镜头');
     }
-    return {draw,freeze,dispose,turnaround};
+    return {draw,freeze,dispose,turnaround,subjects,seaFrame,poseChoices:rig.choices};
   }catch(error){dispose();throw error;}
 }
+
+import {foamMaterial} from './studio-foam.mjs';
+import {poseRig} from './studio-poses.mjs';

@@ -1,15 +1,16 @@
 // SPDX-License-Identifier: GPL-3.0-only
-import {formats,templates,layout} from './chromove-board-layout.mjs';
-import {dialog,element} from './chromove-instances.mjs';
+import {formats,templates,layout,boardSize} from './chromove-board-layout.mjs';
+import {element} from './chromove-instances.mjs';
 
-import {presets,designs,stages} from './chromove-poster-presets.mjs';
+import {presets,designs,studioPage} from './chromove-poster-presets.mjs';
 import {compareArt,history as artHistory,posterPrompt} from './chromove-art-direction.mjs';
 import {review,jsonReply,decode,png,surface} from './chromove-review.mjs';
-export function artboards({doc,documentId,save,api,navigate,assignment}){
+import {controlAction} from './area-chrome.mjs';
+export function artboards({doc,documentId,save,api,navigate,assignment,openElementAssistant}){
   const docs=Object.entries(doc.paint.imageDocuments??{});
   if(!docs.length)throw Error('请先新建图像画布，或用摄影棚置入一个模型视图');
-  const {box,body,footer,status,button}=dialog('海报与多画板');
-  box.classList.add('board-studio');stages(box,'boards',navigate);
+  const {box,body,footer,status,button,mount,context}=studioPage('海报与多画板','boards',navigate);
+  box.classList.add('board-studio');
   const preview=element('div',null,body),form=element('div',null,body);
   const names=docs.map(([id,d],i)=>[id,(i+1)+' · '+d.name+'  '+d.width+' × '+d.height]);
   function input(label,type,value){
@@ -28,6 +29,14 @@ export function artboards({doc,documentId,save,api,navigate,assignment}){
   const alignment=input('文字对齐',[['left','左对齐'],['center','居中']]);
   const background=input('背景','color','#202226'),accent=input('强调色','color','#df925c');
   const transparent=input('透明底','checkbox'),independent=input('独立副本','checkbox');
+  const resolution=input('画板尺寸',[['standard','标准'],['4k','4K'],['custom','自定义']]);
+  const customW=input('宽度 px','number',4096),customH=input('高度 px','number',2304);
+  const margin=input('安全边距 %','number',0);
+  Object.assign(margin,{min:0,max:20});
+  for(const e of [customW,customH])Object.assign(e,{min:64,max:4096,step:1});
+  const dimensions=()=>[customW,customH].map(x=>Math.max(64,Math.min(4096,Math.round(+x.value))));
+  const sizing=()=>({resolution:resolution.value,dimensions:dimensions(),safeMargin:Math.max(0,Math.min(20,+margin.value))});
+  const sizeOf=k=>boardSize(sizing(),k);
   const tabs=element('div',null,preview);tabs.className='board-tabs';
   const canvas=element('canvas',null,preview),ctx=canvas.getContext('2d');
   const tip=element('p',null,preview);
@@ -52,7 +61,7 @@ export function artboards({doc,documentId,save,api,navigate,assignment}){
   if(assignment)for(const c of selected)c.checked=c.value==='square';
   const options=()=>({template:template.value,source:source.value,second:second.value,title:title.value.trim(),
     subtitle:subtitle.value.trim(),alignment:alignment.value,fit:fit.value,background:background.value,accent:accent.value,
-    artwork:using(),formats:selected.filter(c=>c.checked).map(c=>c.value),independent:independent.checked,transparent:transparent.checked});
+    ...sizing(),artwork:using(),formats:resolution.value==='custom'?[active]:selected.filter(c=>c.checked).map(c=>c.value),independent:independent.checked,transparent:transparent.checked});
   const signal=new AbortController(),cache=new Map();
   box.addEventListener('close',()=>{signal.abort();for(const image of cache.values())image?.close?.();});
   async function load(id){
@@ -72,15 +81,27 @@ export function artboards({doc,documentId,save,api,navigate,assignment}){
     const o=options(),pair=['product','compare'].includes(o.template);
     second.parentElement.hidden=!pair;fit.parentElement.hidden=o.template==='card';
     for(const node of [background,accent])node.style.backgroundColor=node.value;
-    const [,w,h]=formats[active];
+    const custom=resolution.value==='custom';
+    customW.parentElement.hidden=customH.parentElement.hidden=!custom;
+    tabs.hidden=custom;
+    for(const c of selected){
+      const [title,width,height]=sizeOf(c.value);
+      c.nextElementSibling.textContent=title+' '+width+' × '+height;
+    }
+    const [,w,h]=sizeOf(active);
     for(const c of selected)c.nextElementSibling.setAttribute('aria-pressed',String(c.value===active));
-    canvas.width=w;canvas.height=h;
+    const scale=Math.min(1,1280/Math.max(w,h));
+    canvas.width=Math.round(w*scale);canvas.height=Math.round(h*scale);
     tip.textContent=(o.independent?'另存一份独立源稿，新画板共用该副本。':'双击内嵌图层编辑源稿，所有关联画板同步更新。')+' 标题和裁切框可在图层面板中调整。';
     if(scene)note.textContent=bound()?(using()?'已启用独立背景，实拍主体将在画板中锁定。':'已切回本地排版，背景候选仍保留。'):'当前主图或版式与背景不符，已停用背景。';
     paint(canvas,o);
+    if(o.safeMargin){
+      const g=canvas.getContext('2d'),m=o.safeMargin/100;
+      g.save();g.strokeStyle='rgba(190,225,255,.8)';g.lineWidth=Math.max(w,h)/900;g.setLineDash([12,8]);g.strokeRect(w*m,h*m,w*(1-2*m),h*(1-2*m));g.restore();
+    }
   }
   function paint(canvas,o,guide=false){
-    const [,w,h]=formats[active],ctx=canvas.getContext('2d');
+    const [,w,h]=sizeOf(active),ctx=canvas.getContext('2d');ctx.setTransform(canvas.width/w,0,0,canvas.height/h,0,0);
     const captions={title:o.title,subtitle:o.subtitle,folio:templates[o.template]+'     /     '+w+' × '+h};
     for(const l of layout(o,active)){
       const x=l.x*w,y=l.y*h,W=l.width*w,H=l.height*h;
@@ -104,7 +125,7 @@ export function artboards({doc,documentId,save,api,navigate,assignment}){
     }
   }
   function sample(o,guide=false){
-    const [,w,h]=formats[active],c=surface(w,h);
+    const [,w,h]=sizeOf(active),c=surface(w,h);
     if(guide){c.getContext('2d').fillStyle='#808080';c.getContext('2d').fillRect(0,0,w,h);}
     paint(c,o,guide);return c;
   }
@@ -138,8 +159,12 @@ export function artboards({doc,documentId,save,api,navigate,assignment}){
     if(result){scene.enabled=!!result.choice;draw();status.textContent='已采用'+optionsPair[result.choice].name+'，等待创建画板';}
   });
   button(panel,'评审记录',()=>artHistory(doc));
-  const style=()=>[template.value,background.value,accent.value,alignment.value,fit.value,transparent.checked,independent.checked,options().formats];
-  function applyStyle([type,bg,highlight,align,crop='contain',alpha=false,copy=false,sizes]){
+  const style=()=>[template.value,background.value,accent.value,alignment.value,fit.value,transparent.checked,independent.checked,options().formats,sizing()];
+  function applyStyle([type,bg,highlight,align,crop='contain',alpha=false,copy=false,sizes,size]){
+    if(size){
+      resolution.value=size.resolution;
+      [customW.value,customH.value]=size.dimensions; margin.value=size.safeMargin;
+    }
     if(!Object.hasOwn(templates,type)||![bg,highlight].every(v=>/^#[0-9a-f]{6}$/i.test(v))||
       !['left','center'].includes(align)||!['contain','cover'].includes(crop))throw Error('版式参数无效');
     template.value=type;background.value=bg;accent.value=highlight;alignment.value=align;
@@ -148,7 +173,7 @@ export function artboards({doc,documentId,save,api,navigate,assignment}){
     draw();
   }
   form.prepend(presets(form,'layout','海报预设',designs,style,applyStyle));
-  button(form,'智能排版',()=>{
+  const autoLayout=button(form,'智能排版',()=>{
     const img=cache.get(source.value);
     if(!img)throw Error('请等待主图载入');
     const sample=document.createElement('canvas');sample.width=sample.height=32;
@@ -178,19 +203,31 @@ export function artboards({doc,documentId,save,api,navigate,assignment}){
     status.textContent='已生成候选方案，确认后创建可编辑画板';
   });
   body.oninput=e=>{if(selected.includes(e.target)&&e.target.checked)active=e.target.value;draw();};
-  button(footer,'创建画板',async()=>{
+  const create=async withAssistant=>{
     const o=options();
     if(o.artwork){
       const layer=surface(scene.image.width,scene.image.height);layer.getContext('2d').drawImage(scene.image,0,0);
       o.artwork=png(layer);
     }else delete o.artwork;
+    if(resolution.value==='custom'&&[customW,customH].some(e=>!e.value||!e.checkValidity()))throw Error('宽高须为 64 至 4096 的整数');
+    if(!margin.checkValidity())throw Error('安全边距超出范围');
     if(!o.formats.length||!o.title||!o.subtitle)throw Error('请填写标题、说明并至少勾选一个尺寸');
     body.inert=true;box.querySelector('header button').disabled=true;status.textContent='正在生成可编辑图层…';
     try{
       const result=await save(()=>api('/api/projects/'+doc.id+'/paint/artboards',{revision:doc.revision,...o}));
       box.close();result();
+      if(withAssistant)openElementAssistant();
     }finally{body.inert=false;box.querySelector('header button').disabled=false;}
-  },true);
+  };
+  if(openElementAssistant)button(footer,'创建画板并打开 AI 排版',()=>create(true)).title='创建画板并打开助手，不自动发送图片';
+  const createBoards=button(footer,'创建画板并编辑',()=>create(false),true);
   status.textContent='点击尺寸预览，勾选尺寸创建 · 字体以成稿为准';
-  box.showModal();draw();
+  context(preview,()=>[
+    {label:'预览尺寸',icon:'layout',children:[...tabs.querySelectorAll('button')].map(b=>controlAction(b,b.textContent,'image'))},
+    controlAction(autoLayout,'智能排版','wand'),
+    controlAction(transparent,transparent.checked?'关闭透明底':'透明底','image'),
+    controlAction(independent,independent.checked?'使用关联源稿':'独立副本','copy'),null,
+    controlAction(createBoards,'创建画板并编辑','layers')
+  ]);
+  mount();draw();
 }

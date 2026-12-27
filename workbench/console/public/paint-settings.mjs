@@ -1,4 +1,5 @@
 import {setupUpdates} from './chromove-update.mjs';
+import {currentLanguage,defaultLanguage,saveLanguage,translate} from './workbench-language.mjs';
 import {installStorage} from './chromove-storage.mjs';
 import {DISPLAY_VERSION} from './app-version.mjs';
 import {compositionKey} from './text-input.mjs';
@@ -31,7 +32,8 @@ export function setupPaintSettings({snapshot,apply,canOpen,save=raw=>saveSetting
   const status=$('settings-save-state');
   let draft=null,focusBefore=null,baseline=null,saving=false,opening=false;
   const message=text=>{error.textContent=text;};
-  const defaults={...preferenceDefaults,autoSave:{enabled:true,minutes:5}};
+  const languageControl=$('settings-language');
+  const defaults={...preferenceDefaults,language:defaultLanguage,autoSave:{enabled:true,minutes:5}};
   const importTools=$('settings-import-tools'),optIn=importTools.querySelector('input');
   let legacyTools=null,lastTab='interface';
   let usageRequest;
@@ -81,6 +83,7 @@ export function setupPaintSettings({snapshot,apply,canOpen,save=raw=>saveSetting
   }
   function populate(bundle){
     draft=structuredClone({version:2,preferences:bundle.preferences});
+    draft.preferences.language??=currentLanguage();
     draft.preferences.autoSave??={...defaults.autoSave};
     for(const control of controls){
       writeControl(control,group(draft.preferences,control)[control.dataset.setting]);
@@ -91,13 +94,15 @@ export function setupPaintSettings({snapshot,apply,canOpen,save=raw=>saveSetting
     const next=structuredClone(draft);
     for(const control of controls)group(next.preferences,control)[control.dataset.setting]=
       control.type==='checkbox'?control.checked:(control===minutes||['range','number'].includes(control.type))?Number(control.value):control.value;
+    // Language is a per-device UI setting, outside the native policy schema.
+    delete next.preferences.language;
     return normalizeSettingsBundle(next);
   }
   function changed(){
     updateReadouts();
     if(form.matches(':invalid')){status.textContent='设置值超出范围或未填写';return;}
     try{
-      status.textContent=!storage.dirty()&&JSON.stringify(collect())===JSON.stringify(baseline)?storageLabel:'有未保存的更改';message('');
+      status.textContent=languageControl.value===currentLanguage()&&!storage.dirty()&&JSON.stringify(collect())===JSON.stringify(baseline)?storageLabel:'有未保存的更改';message('');
     }catch(issue){status.textContent='请调整冲突的设置';message(issue.message);}
   }
   for(const control of controls)for(const type of ['input','change'])control.addEventListener(type,changed);
@@ -149,7 +154,10 @@ export function setupPaintSettings({snapshot,apply,canOpen,save=raw=>saveSetting
     try{
       const next=collect();
       try{await storage.commit();}catch(error){showTab('storage');throw error;}
-      const bundle=await save(next);apply(bundle,optIn.checked?legacyTools:null);dialog.close();
+      const bundle=await save(next);
+      apply(bundle,optIn.checked?legacyTools:null);
+      await saveLanguage(languageControl.value);
+      dialog.close();
     }
     catch(error){message(error.message);}
     finally{saving=commit.disabled=cancel.disabled=closeButton.disabled=reset.disabled=draftControls.inert=false;}
@@ -182,7 +190,7 @@ export function setupPaintSettings({snapshot,apply,canOpen,save=raw=>saveSetting
     value.textContent=value.textContent.split(' / ').map(part=>part.startsWith('Mod+')?menuShortcut(part):part).join(' / ');
     name.tabIndex=-1;
   }
-  const synonyms={historyLimit:'撤销 重做 undo history',enabled:'草稿 恢复 自动保存 autosave',minutes:'定时 分钟 自动保存',
+  const synonyms={language:'语言 中文 简体中文 英语 英文 日语 日文 language English 日本語 言語',historyLimit:'撤销 重做 undo history',enabled:'草稿 恢复 自动保存 autosave',minutes:'定时 分钟 自动保存',
     autoDetail:'4K 高清 预览',detailDelay:'停笔 延迟 4K',laptopViews:'数字键 视角 笔记本',invertZoom:'鼠标 滚轮'};
   const entries=[...controls.map(el=>({el,title:el.getAttribute('aria-label')||el.labels[0].textContent.trim(),
     aliases:synonyms[el.dataset.setting]||''})),...shortcuts.map(el=>({el,title:el.textContent,aliases:el.nextElementSibling.textContent}))];
@@ -199,9 +207,9 @@ export function setupPaintSettings({snapshot,apply,canOpen,save=raw=>saveSetting
   search.oninput=()=>{
     const terms=searchTerms(search.value);
     if(!terms.length){clearSearch();return;}
-    const matches=filterSearch(entries,terms,entry=>[entry.title,entry.aliases,entry.el.dataset.group==='bindings'?entry.el.value:'',
+    const matches=filterSearch(entries,terms,entry=>[entry.title,translate(entry.title),entry.aliases,entry.el.dataset.group==='bindings'?entry.el.value:'',
       entry.el.closest('section').querySelector('h2').textContent].join(' '));
-    picker.setItems(matches.map(entry=>({value:String(entries.indexOf(entry)),content:[document.createTextNode(entry.title+' · '+(entry.el.matches('dt')?entry.aliases:entry.el.closest('section').querySelector('h2').textContent))]})),'没有匹配的设置');
+    picker.setItems(matches.map(entry=>({value:String(entries.indexOf(entry)),content:[document.createTextNode(translate(entry.title)+' · '+(entry.el.matches('dt')?entry.aliases:entry.el.closest('section').querySelector('h2').textContent))]})),'没有匹配的设置');
   };
   dialog.addEventListener('keydown',event=>{
     if(compositionKey(event))return;

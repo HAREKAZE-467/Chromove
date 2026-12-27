@@ -86,14 +86,16 @@ export function mountTextureBoard({ctx,bridge,signal,stage,uvFlow,draw,save,canO
     for(const c of cards.values())c.controller?.abort();
     cards.clear();grid.replaceChildren();picker.close();
   }
-  function toggleBoard(){
-    if(busy()||!open&&!canOpen()){ctx.error(Error('请先完成当前编辑'));return;}
-    open=!open;
+  function toggleBoard(){setOpen(!open);}
+  function setOpen(value){
+    if(open===value)return true;
+    if(busy()||!open&&!canOpen()){ctx.error(Error('请先完成当前编辑'));return false;}
+    open=value;
     root.hidden=!open;stage.hidden=open;
     host.classList.toggle('has-texture-board',open);
     toggle.setAttribute('aria-pressed',String(open));
     if(!open)clear();
-    refresh();sync();
+    refresh();sync();return true;
   }
   function configure(){
     if(busy()||!names.length)return;
@@ -323,5 +325,5 @@ export function mountTextureBoard({ctx,bridge,signal,stage,uvFlow,draw,save,canO
     queue=task;
   }
   signal.addEventListener('abort',()=>{sizeObserver.disconnect();clear();toggle.remove();root.remove();host.classList.remove('has-texture-board');},{once:true});
-  return {sync,busy,open:()=>open,visible(value){active=value;if(!value)clear();else sync();}};
+  return {sync,busy,toggle,setOpen,open:()=>open,visible(value){active=value;if(!value)clear();else sync();}};
 }

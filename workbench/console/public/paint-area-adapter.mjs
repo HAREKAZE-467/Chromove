@@ -1,3 +1,4 @@
+import {createSurfaceDraftPreview} from './surface-draft-preview.mjs';
 import {artworkLink} from './chromove-artwork.mjs';
 import {updateTextureUsage} from './texture-resources.mjs';
 import {textureLayout} from './texture-layout.mjs';
@@ -51,11 +52,12 @@ export function setupPaintAreas(hooks){
       if(pending.length)return {ids:pending.flatMap(write=>write.ids),
         saved:Promise.all(pending.map(write=>write.saved)).then(results=>results.every(Boolean))};
     },
-    write:(operations,origin)=>{
+    write:(operations,origin,assertScope)=>{
       const operation=operations.length===1?operations[0]:null;
       const isBake=operation?.op==='image'&&Object.hasOwn(imageCombineLabels,operation.action);
       const isBgStroke=!!origin.strokeRequestId&&operations.every(op=>op.op==='image');
       return write(()=>{
+        assertScope();
         const endpoint='/api/projects/'+origin.id+'/paint/';
         if(isBake){
           const {documentId,action,layerIds,newLayerId}=operation;
@@ -80,6 +82,7 @@ export function setupPaintAreas(hooks){
       return hooks.travelWithLayerSelection(()=>write(()=>hooks.api('/api/projects/'+doc.id+'/paint/'+direction,{revision:doc.revision})));
     },
     draft:op=>{
+      surfaceDraftPreview.edit(op);
       const edit=Array.isArray(op)?op[0]:op,doc=project.document;
       if(!doc)return;
       if(sourcePaint!==doc.paint){
@@ -127,12 +130,15 @@ export function setupPaintAreas(hooks){
     if(artwork)key.push(artwork);
     return {id:doc.id,revision:doc.revision,textureSet:doc.textureSetName,tileBase:doc.pendingTextureSet||undefined,textureLimit:textureLayout(doc,doc.source.material).size,sizedMaterial:textureLayout(doc,doc.source.material).size===512,inspectMask,isolatedLayer,artwork,modeling:!!doc.modeling?.steps?.length,
       projectedDecals:!inspectMask&&doc.paint.layers.some(layer=>layer.projector),
-      nativeMaterial:true,interactive:!target,detail:!target&&textureLayout(doc,doc.source.material).size>512,detailDelay:1200,key:JSON.stringify(key),
+      // Keep cut edges registered to the same atlas used by the game's final bake.
+      exactProjection:!target&&doc.paint.layers.some(l=>l.visible!==false&&l.projector&&
+        (l.maskEnabled||l.mask||l.maskStrokes?.length||l.maskEffects?.length||l.projector.guards?.length||l.projector.bend?.some(Boolean))),
+      nativeMaterial:true,interactive:!target,detail:!target&&textureLayout(doc,doc.source.material).size>512,detailDelay:680,key:JSON.stringify(key),
       reuseKey:!artwork&&renderEdit?.id===doc.id&&renderEdit.to===doc.revision?JSON.stringify([doc.id,renderEdit.from,doc.source.material,inspectMask,isolatedLayer]):undefined};
   }
   const offscreen=()=>({viewport:{showLivePaint(){}},canvas:document.createElement('canvas'),guide:document.createElement('canvas'),renderCanvas:false});
   const sharedPreview=createLiveView({...offscreen(),context:previewContext,
-    onFrame:frame=>project.publishFrame(sizedFrame(frame,sharedPreview)),onStatus:(text,error,detail)=>{if(detail?.phase==='hidden')updateTextureUsage(sharedPreview,null);if(detail)workspace.dataset.previewResolution=String(detail.size||0);project.publishPreviewStatus({...detail,error:!!error,message:detail?.message||text});}
+    onFrame:frame=>project.publishFrame(sizedFrame(frame,sharedPreview)),onStatus:(text,error,detail)=>{if(detail?.phase==='hidden')updateTextureUsage(sharedPreview,null);if(detail&&workspace.dataset.previewResolution!==String(detail.size||0))workspace.dataset.previewResolution=String(detail.size||0);project.publishPreviewStatus({...detail,error:!!error,message:detail?.message||text});}
   });
   project.subscribe(event=>{
     if(event.kind==='imageSelection'&&materialVisible&&!inspection)sharedPreview.refresh();
@@ -190,8 +196,10 @@ export function setupPaintAreas(hooks){
   const imageColors={foreground:()=>imagePalette.pair('paint').foreground,maskInk:()=>maskGray(imagePalette.pair('mask').foreground),colorPair:target=>imagePalette.pair(target),
     setForeground:value=>changeImageColors(()=>imagePalette.set('paint','foreground',value)),setColor:(target,slot,value)=>changeImageColors(()=>imagePalette.set(target,slot,value)),
     colorKey:(key,target)=>changeImageColors(()=>key==='x'?imagePalette.swap(target):imagePalette.reset(target))};
-  const registry=createEditorRegistry({decorate:ctx=>{ctx.root.querySelectorAll('select').forEach(select=>{enhanceSelectMenu(select);if(select.hidden)select.closest('.custom-select').hidden=true;});for(const input of ctx.root.querySelectorAll('input[type=number]')){input.dataset.scrubNumber='';input.dataset.scrubSpeed??=input.max==='1'?'.01':'1';}}});
-  const bridge={imageColors,materialStrokes,readStrokeProject:hooks.readStrokeProject,strokeSaveSettled:hooks.strokeSaveSettled,
+  const registry=createEditorRegistry({decorate:ctx=>{ctx.root.querySelectorAll('select').forEach(select=>{enhanceSelectMenu(select);const wrapper=select.parentElement;
+    if(select.hidden&&wrapper?.classList.contains('custom-select'))wrapper.hidden=true;});for(const input of ctx.root.querySelectorAll('input[type=number]')){input.dataset.scrubNumber='';input.dataset.scrubSpeed??=input.max==='1'?'.01':'1';}}});
+  const surfaceDraftPreview=createSurfaceDraftPreview(project);
+  const bridge={surfaceDraftPreview,surfaceImageEditor:imageEditor,imageColors,materialStrokes,readStrokeProject:hooks.readStrokeProject,strokeSaveSettled:hooks.strokeSaveSettled,
     pickedSurface:()=>preferredViewport?.pickedSurface()||null,
     beginSourcePreview:name=>{
       const previews=visibleEditors.filter(editor=>editor.kind==='viewport'&&editor.isReady())
@@ -202,7 +210,7 @@ export function setupPaintAreas(hooks){
       if(preferredViewport?.inspectModelSurface(name,picked.sourceLabel,picked.objectId))project.notifyView('surfacePick');
     },
     inspectSource:target=>{
-      const view=visibleEditors.includes(preferredViewport)&&preferredViewport.isReady()?preferredViewport:
+      const view=preferredViewport&&visibleEditors.includes(preferredViewport)&&preferredViewport.isReady()?preferredViewport:
         visibleEditors.find(editor=>editor.kind==='viewport'&&editor.isReady());
       return view?.viewport.sourceMaterial(target)||null;
     },
@@ -277,8 +285,43 @@ export function setupPaintAreas(hooks){
     selectSurfaceTarget:hooks.selectSurfaceTarget,
     selectedAsset:hooks.selectedAsset,importModelImages:hooks.importModelImages,
     placeUVImage:hooks.placeUVImage,canvasImageState:hooks.canvasImageState,
-    selectAsset:hooks.selectAsset,editProjectedArt:hooks.editProjectedArt,manageInstances:hooks.manageInstances,finishArtwork:hooks.finishArtwork,syncModelAssets:hooks.syncModelAssets,
-    importShelfImage:hooks.importShelfImage,assetTitle:hooks.assetTitle,
+    selectAsset:hooks.selectAsset,editTextLayer:hooks.editTextLayer,editProjectedArt:hooks.editProjectedArt,manageInstances:hooks.manageInstances,finishArtwork:hooks.finishArtwork,syncModelAssets:hooks.syncModelAssets,
+    openSurfaceDesignImage:hooks.openSurfaceDesignImage,applySurfaceDesign:hooks.applySurfaceDesign,
+    applySurfaceSelectionMask:hooks.applySurfaceSelectionMask,confirmSurfaceAgentLayer:hooks.confirmSurfaceAgentLayer,
+    saveSurfaceComparison:hooks.saveSurfaceComparison,
+    async commitSurfaceReferenceLayer(origin,body){
+      let receipt;
+      await write(async()=>{
+        if(project.document?.id!==origin.id||project.document.revision!==origin.revision)
+          throw Object.assign(Error('工程已变化，请重新打开设计稿再回读'),{status:409});
+        const response=await fetch('/api/projects/'+encodeURIComponent(origin.id)+'/surface-design/reference-restore',{
+          method:'POST',headers:{'Content-Type':'application/json','X-Chromove-Reference':'confirm-layer'},
+          body:JSON.stringify(body),signal:AbortSignal.timeout(75000),
+        });
+        receipt=await response.json();
+        if(!response.ok)throw Object.assign(Error(receipt.error||'新增回读图层失败'),{status:response.status});
+        return receipt.document;
+      });
+      return receipt;
+    },
+    surfaceVisibilityPose(draft){
+      const view=areas.editors().find(e=>e.kind==='viewport')?.viewport?.surfaceDesign;
+      if(!view)throw Error('请先打开双视图并显示原模型');
+      const frozen=view.frozenSnapshot({revision:project.document?.revision,selection:null});
+      if(frozen.modelSha256!==draft.modelSha256)throw Error('当前视口不是稿件登记的原模型');
+      return view.regionOptions();
+    },
+    locateSurfaceVisibilityFace(id){
+      const view=areas.editors().find(e=>e.kind==='viewport')?.viewport?.surfaceDesign;
+      if(view)view.locateRegion([{id}]);
+    },
+    async reopenSurfaceDesign(id){
+      if(!areas.switchWorkspace('material'))throw Error('请先完成当前画布编辑');
+      let view=areas.editors().find(e=>e.kind==='viewport');
+      if(!view){areas.designView('both');view=areas.editors().find(e=>e.kind==='viewport');}
+      if(!view||!await view.reopenSurfaceDesign?.(id))throw Error('请在贴图制作工作区打开设计稿');
+    },
+    saveElementImage:hooks.saveElementImage,placeElement:hooks.placeElement,importShelfImage:hooks.importShelfImage,assetTitle:hooks.assetTitle,
     armModelAsset:(id,twoPoint)=>targetViewport()?.armAsset(id,twoPoint)??false,
     toggleUV:id=>areas.toggleCompanion(id,'uv'),
     toggleModel:id=>areas.toggleCompanion(id,'viewport'),
@@ -377,6 +420,11 @@ export function setupPaintAreas(hooks){
     importNode:async(file,nodeId,origin)=>{
       await write(()=>hooks.api('/api/projects/'+origin.id+'/paint/assets',{revision:origin.revision,nodeId,...(origin.target?{materialId:origin.target.id}:{}),textureSet:origin.textureSet,name:file.name,data:file}));return true;
     },
+    uploadWide:async(blob,name,origin)=>{
+      let uploaded;
+      await write(async()=>{uploaded=await hooks.api('/api/projects/'+origin.id+'/paint/assets',{revision:origin.revision,name,data:blob});return uploaded.document;});
+      return uploaded;
+    },
     importAsset:file=>write(()=>hooks.importAsset(file,file.name)),
     async importBrushImage(file,origin){
       const result=await write(()=>hooks.api('/api/projects/'+origin.id+'/paint/assets',{revision:origin.revision,name:file.name,data:file}));
@@ -431,7 +479,10 @@ export function setupPaintAreas(hooks){
   const activateStatus=setupWorkbenchStatus(workspace,project);
   const areas=createAreaWorkspace({host:workspace,registry,project,initial:hooks.initial,restoreActive:hooks.restoreActive!==false,desktopWorkspace:hooks.desktopWorkspace,
     onSaveState:hooks.saveStateChanged,
-    canChange:()=>!hooks.busy()&&!materialStrokes.size&&!document.querySelector('dialog[open]:not(.candidate-bar)')&&!hooks.imageEditing(),
+    // A mode change initiated inside the welcome dialog must work while that
+    // dialog is open. All other modals and pending edits still take priority.
+    canChange:(fromWelcome=false)=>!hooks.busy()&&!materialStrokes.size&&!document.querySelector(
+      fromWelcome?'dialog[open]:not(.candidate-bar,#welcome-dialog)':'dialog[open]:not(.candidate-bar)')&&!hooks.imageEditing(),
     onVisibleEditors:editors=>{
       visibleEditors=editors;
       const uv=editors.some(e=>e.kind==='uv');
@@ -470,9 +521,11 @@ export function setupPaintAreas(hooks){
     if(surface?.objectId!=null)void view?.selectPickedObject(surface);
     syncWorkspaceButtons();hooks.remember();
   }
-  const buttons=[...document.querySelectorAll('[data-area-mode]')];
-  buttons.forEach((button,index)=>{
+  // Modeling keeps its saved editor layout but is entered from the Model menu.
+  for(const button of document.querySelectorAll('[data-area-mode]'))
     button.onclick=()=>switchWorkspace(button.dataset.areaMode);
+  const buttons=[...document.querySelectorAll('.area-switch [data-area-mode]')];
+  buttons.forEach((button,index)=>{
     button.onkeydown=event=>{
       if(event.altKey||event.ctrlKey||event.metaKey||event.shiftKey)return;
       const target={ArrowLeft:index-1,ArrowRight:index+1,Home:0,End:buttons.length-1}[event.key];
@@ -597,7 +650,7 @@ export function setupPaintAreas(hooks){
       void project.travel(direction).catch(error=>hooks.error(error.message));
       return true;
     },
-    materialSelectionChanged(){project.selectedLayer(hooks.layerId(),undefined,{force:true});},
+    materialSelectionChanged(){project.noteMaterialIntent();project.selectedLayer(hooks.layerId(),undefined,{force:true});},
     brushSettings:()=>brushEditor()?.getBrushSettings()||null,
     importToolSettings(tools){
       if(tools.brush)brushEditor()?.setBrushSettings?.(tools.brush);
@@ -619,6 +672,7 @@ export function setupPaintAreas(hooks){
     hasDecalDraft:()=>areas.editors().some(editor=>editor.hasDecalDraft?.()),
     adjustSelectedDecal(){return targetViewport()?.startDecalAdjustment('free')??false;},
     reproject(layerId){const target=targetViewport();if(!target)throw Error('请先打开三维视口');target.reproject(layerId);},
+    reopenSurfaceDesign:bridge.reopenSurfaceDesign,
     openImage(documentId,layerId=null){if(documentId&&!areas.switchWorkspace('drawing'))return;areas.openEditor('image');if(documentId)project.selectImage({documentId,layerId,target:'pixels'});project.setEditorDomain('image');},
     async followCli(target,current,automatic){
       if(!current()||!areas.switchWorkspace(target.area))return false;

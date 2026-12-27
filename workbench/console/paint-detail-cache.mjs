@@ -58,7 +58,7 @@ export function createDetailCache({maxBytes=48*1024*1024,maxFrames=8,disk}={}){
     async read(config,options,compose){
       options.signal?.throwIfAborted();
       const tool=fileVersion(paintToolsExecutable());
-      const key=createHash('sha256').update(JSON.stringify([tool,config])).digest('hex');
+      const key=createHash('sha256').update(JSON.stringify(options.savedFrame?[tool,options.savedProject,config]:[tool,config])).digest('hex');
       const active=pending.get(key);
       const saved=active?await subscribe(key,active,options.signal):frames.get(key);
       if(saved){
@@ -75,7 +75,8 @@ export function createDetailCache({maxBytes=48*1024*1024,maxFrames=8,disk}={}){
       const job={controller:new AbortController(),waiters:new Set()};
       pending.set(key,job);
       const request=subscribe(key,job,options.signal);
-      void render(key,job,config,options,compose);
+      const previous=options.savedFrame&&maxFrames===1?frames.values().next().value:undefined;
+      void render(key,job,config,options.savedFrame?{...options,priorFrame:previous,toolVersion:tool}:options,compose);
       const pixels=await request;
       options.signal?.throwIfAborted();
       options.onCache?.(job.disk?'hit':'miss');

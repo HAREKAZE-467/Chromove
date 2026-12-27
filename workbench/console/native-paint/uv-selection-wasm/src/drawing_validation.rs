@@ -1,6 +1,6 @@
 //! Check drawing snapshots without sending stroke data through WebAssembly.
 use super::document::{valid_document_dimensions, valid_document_frame};
-use super::document_command::{valid_name, LIMIT};
+use super::document_command::valid_name;
 use super::document_dimensions::GRID;
 use super::drawing_blend_mode::drawing_blend_mode;
 use super::drawing_stroke::asset_id;
@@ -330,9 +330,7 @@ fn validate_selections(selections: &Value, assets: &Map<String, Value>) -> Resul
 }
 
 fn validate(input: Input) -> Result<(), String> {
-    if input.documents.len() > LIMIT {
-        return Err("工程最多包含 16 个图像文档".into());
-    }
+
     for (id, doc) in &input.documents {
         if !identifier(id)
             || !exact(
@@ -412,3 +410,4 @@ pub(super) fn process(bytes: &[u8]) -> Value {
         Err(error) => json!({"error": error}),
     }
 }
+

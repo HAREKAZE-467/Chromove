@@ -98,20 +98,36 @@ export function createNativeChannel(mode) {
   }
   // Independent async channel for assistant plans. A slow plan must not block HTTP.
   let queue=Promise.resolve();
-  function request(command,payload,timeoutMs){
+  function request(command,payload,timeoutMs,{detailed=false,signal,cancelActive=false}={}){
     const task=queue.then(async()=>{
+      signal?.throwIfAborted();
       const current=getWorker(),id=++sequence;
       current.worker.ref();
+      const cancel=()=>{
+        if(current!==state)return;
+        Atomics.store(current.signal,0,2);
+        Atomics.notify(current.signal,0,1);
+        stopProjectStorageWorker();
+      };
+      if(cancelActive)signal?.addEventListener('abort',cancel,{once:true});
       try{
+        signal?.throwIfAborted();
         Atomics.store(current.signal,0,0);
         current.worker.postMessage({id,folder:command,payload});
         const wait=Atomics.waitAsync(current.signal,0,0,timeoutMs);
         const result=wait.async?await wait.value:wait.value;
         const msg=receiveMessageOnPort(current.port)?.message;
-        if(result!=='timed-out'&&msg?.id===id&&msg.ok)return Buffer.from(msg.output);
+        if(result!=='timed-out'&&msg?.id===id&&msg.ok){
+          signal?.throwIfAborted();
+          const data=Buffer.from(msg.output);
+          return detailed?{ok:true,data}:data;
+        }
         if(current===state)stopProjectStorageWorker();
-        return null;
-      }finally{current.worker.unref();}
+        signal?.throwIfAborted();
+        if(!detailed)return null;
+        const reason=result==='timed-out'?'timeout':msg?.id===id&&msg.reason==='result-too-large'?'result-too-large':'transport';
+        return {ok:false,reason};
+      }finally{if(cancelActive)signal?.removeEventListener('abort',cancel);current.worker.unref();}
     });
     queue=task.catch(()=>{});
     return task;

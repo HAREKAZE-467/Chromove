@@ -1,6 +1,6 @@
 import {existsSync} from 'node:fs';
 import {spawnSync} from 'node:child_process';
-import {APP_VERSION} from './public/app-version.mjs';
+import {APP_VERSION,NATIVE_VERSION} from './public/app-version.mjs';
 import path from 'node:path';
 
 // Version 2 understands isolated channel layers and grayscale plane exports.
@@ -35,7 +35,7 @@ export function checkWorkbenchRuntime(){
   if(check.status===0){
     try{result=JSON.parse(check.stdout);}catch{}
   }
-  if(result?.version!==APP_VERSION||result.api!==WORKBENCH_API){
+  if(result?.version!==NATIVE_VERSION||result.api!==WORKBENCH_API){
     const reason=check.error?.message||check.stderr?.trim().split('\n').at(-1);
     const detail=result?.version?'Rust '+result.version+'，接口 '+result.api:
       reason?.includes('绘制库')?reason:'无法核对 Rust 组件版本';
@@ -43,3 +43,4 @@ export function checkWorkbenchRuntime(){
   }
   return result;
 }
+

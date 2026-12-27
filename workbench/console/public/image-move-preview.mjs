@@ -490,7 +490,14 @@ export function createMovePreview(onReady,onLoss){
         surface.style.clipPath='';
         floating.children[1]?.remove();
       }else if(pair.canvas.parentElement!==floating)floating.append(pair.canvas);
-      return [{original:view.original,destination:view.damage,empty:view.empty,floating:true,x:x-ox,y:y-oy,pair}];
+      const region={original:view.original,destination:view.damage,empty:view.empty,floating:true,x:x-ox,y:y-oy,pair};
+      // Keep DOM references out of serialized move receipts.
+      Object.defineProperties(region,{
+        plane:{value:surface},continuing:{value:continuing},
+        patchWidth:{value:surface.width,writable:true},patchHeight:{value:surface.height,writable:true},
+        immutable:{value:surface===view.part.surface}
+      });
+      return [region];
     }
     if(single){
       const view=moving[0],{part,front,empty,visible}=view;
@@ -512,7 +519,7 @@ export function createMovePreview(onReady,onLoss){
           // Replace the backdrop instead of blending its alpha twice.
           floating.classList.toggle('document-move-pair',!empty);
           floating.style.clipPath=empty?'':'inset('+[(t-oy)*py,100-(r-ox)*px,100-(b-oy)*py,(l-ox)*px].join('% ')+'%)';
-          regions[0].gpu=true;
+          regions[0].gpu=true;regions[0].patchWidth=r-l;regions[0].patchHeight=b-t;
           return regions;
         }
       }

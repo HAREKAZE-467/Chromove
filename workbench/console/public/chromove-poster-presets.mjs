@@ -70,23 +70,93 @@ export function presets(parent,key,label,builtins,read,apply){
   list();
   return bar;
 }
-export function stages(box,current,navigate,hasCanvas=true){
-  if(!navigate)return;
-  const nav=element('nav');nav.className='poster-stages';nav.setAttribute('aria-label','海报制作');
-  box.querySelector('header').after(nav);
-  const launch=document.getElementById('poster-workspace');
-  launch.setAttribute('aria-pressed','true');
-  box.addEventListener('close',()=>{if(!document.querySelector('.poster-stages')||!document.querySelector('dialog[open] .poster-stages'))launch.setAttribute('aria-pressed','false');});
-  for(const [id,name] of [['render','模型渲染'],['process','智能处理'],['boards','海报排版'],['export','导出']]){
+
+// A real grid sibling of the retained editor, with independent focus and lifecycle.
+import {createContextActions,controlAction} from './area-chrome.mjs';
+export function studioPage(title,current,navigate,hasCanvas=true){
+  const workspace=document.getElementById('workspace'),launch=document.getElementById('poster-workspace');
+  const box=element('main');box.id='photo-workspace';box.dataset.stage=current;
+  box.setAttribute('aria-label',title);box.tabIndex=-1;
+  const header=element('header',null,box),nav=element('nav',null,header);
+  nav.className='poster-stages';nav.setAttribute('aria-label','摄影与海报');
+  const body=element('section',null,box),footer=element('footer',null,box);
+  const status=element('output',null,footer);status.setAttribute('role','status');
+  const lifetime=new AbortController(),{signal}=lifetime;
+  let pending=false;
+  function button(parent,label,fn,primary=false){
+    const b=element('button',label,parent);b.type='button';if(primary)b.className='design-action';
+    b.onclick=async()=>{
+      if(pending)return;
+      pending=true;b.disabled=true;status.textContent='';
+      try{await fn();}catch(error){status.textContent=error.message;}
+      finally{pending=false;b.disabled=false;}
+    };
+    return b;
+  }
+  function exit(){
+    if(pending||body.inert){status.textContent='正在处理，请稍候';return false;}
+    box.close();return true;
+  }
+  for(const [id,name] of [['model','建模布景'],['render','摄影棚'],['editor','海报编辑'],['boards','多画板'],['process','调色'],['export','导出']]){
     const b=element('button',name,nav);b.type='button';b.dataset.poster=id;
     b.setAttribute('aria-pressed',String(current===id));
+    if(id==='model')b.title='进入建模模式，添加或调整场景物件后再切回摄影棚';
+    if(id==='editor')b.title='使用素材编辑器分层设计海报';
     b.onclick=()=>{
-      if(box.querySelector('section').inert||current===id||box.querySelector('footer button:disabled'))return;
-      if(!hasCanvas){
-        box.querySelector('footer output').textContent='请先点击「置入并处理」或「置入画布」保存当前渲染图';
-        return;
+      if(current===id)return;
+      if(!hasCanvas&&['boards','process','export'].includes(id)){
+        status.textContent='请先拍摄到画布或在素材编辑器中新建画布';return;
       }
-      box.close();navigate(id);
+      if(exit())navigate(id);
     };
   }
+  const back=element('button','返回',header);back.type='button';back.title='返回上一个工作区 · Esc';back.onclick=exit;
+  box.close=()=>{
+    if(!box.open)return;
+    box.open=false;lifetime.abort();box.remove();
+    launch.setAttribute('aria-pressed','false');
+    box.dispatchEvent(new Event('close'));
+    document.getElementById('u-work')?.focus({preventScroll:true});
+  };
+  function mount(){
+    document.getElementById(box.id)?.close();
+    box.open=true;workspace.before(box);
+    launch.setAttribute('aria-pressed','true');
+    box.focus({preventScroll:true});
+    box.addEventListener('keydown',event=>event.stopPropagation(),{signal});
+    document.addEventListener('click',event=>{
+      const b=event.target.closest?.('button');
+      if(!b||b.closest('#photo-workspace,dialog'))return;
+      if(b===launch){event.stopImmediatePropagation();launch.closest('[popover]')?.hidePopover();return;}
+      if(b.id==='cm-open-artwork'){
+        event.stopImmediatePropagation();
+        if(exit())navigate('editor');
+        return;
+      }
+      if(b.matches('[data-area-mode],#cm-open-artwork,#studio-views button,.paint-menu-content button:not([aria-haspopup=menu]),#studio-export')&&!exit()){
+        event.preventDefault();event.stopImmediatePropagation();
+      }
+    },{capture:true,signal});
+    window.addEventListener('keydown',event=>{
+      if(event.defaultPrevented||event.isComposing||document.querySelector('dialog[open],:popover-open:not(.paint-tooltip),.paint-menu[open],.custom-select-menu'))return;
+      if(event.target.closest?.('input,textarea,select,[contenteditable=true]')&&event.key!=='Escape')return;
+      if(event.key==='Escape'){
+        if(event.target.matches?.('input,textarea,select')){event.target.blur();box.focus();}else exit();
+        event.preventDefault();event.stopImmediatePropagation();return;
+      }
+      if((event.metaKey||event.ctrlKey)&&event.key.toLowerCase()==='s')return;
+      if(box.contains(event.target)||event.target===document.body)event.stopImmediatePropagation();
+    },{capture:true,signal});
+  }
+  function context(pane,items,ready=()=>true){
+    const menu=createContextActions(title,error=>status.textContent=error.message);
+    pane.addEventListener('contextmenu',event=>{
+      if(event.defaultPrevented||event.target.closest('button,input,textarea,select,[contenteditable]'))return;
+      event.preventDefault();event.stopPropagation();
+      if(pending||body.inert||!ready())return;
+      menu.open(event,title,[...items(),null,controlAction(back,'返回','return','Esc')]);
+    },{signal});
+    signal.addEventListener('abort',()=>menu.dispose(),{once:true});
+  }
+  return {box,body,footer,status,button,mount,context};
 }

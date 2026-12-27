@@ -113,7 +113,10 @@ export async function preparePaintGeometry(doc,options={}){
 }
 export async function prepareModelGeometry(doc,{signal,frozen=false}={}){
   if(signal?.aborted)return waitForGeometry(Promise.resolve(),signal);
-  const ready=await waitForGeometry(modelGeometry(doc),signal);
+  const ready=await waitForGeometry(modelGeometry(doc),signal).catch(e=>{
+    if(signal?.aborted)throw e;
+    throw Error(e.message+' · 几何缓存 '+(location(doc)?.folder??'未登记'),{cause:e});
+  });
   if(signal?.aborted)return waitForGeometry(Promise.resolve(),signal);
   if(ready.status==='ready')return ready;
   const {key}=ready;

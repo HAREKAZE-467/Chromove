@@ -1,13 +1,13 @@
 // SPDX-License-Identifier: GPL-3.0-only
 export const wrap=x=>x-Math.floor(x);
-export const planes=['color','roughness','height'];
+export const planes=['color','roughness','height','metallic','ao'];
 export function surface(width,height=width){
   const canvas=document.createElement('canvas');canvas.width=width;canvas.height=height;
   return canvas.getContext('2d',{willReadFrequently:true});
 }
 export function renderTile(size,sources,strokes){
   const layers=planes.map((key,i)=>{
-    const g=surface(size);g.fillStyle=['#716461','#999999','#808080'][i];g.fillRect(0,0,size,size);
+    const g=surface(size);g.fillStyle=['#716461','#999999','#808080','#000000','#ffffff'][i];g.fillRect(0,0,size,size);
     if(sources[key])g.drawImage(sources[key],0,0,size,size);
     return g;
   });
@@ -68,7 +68,7 @@ export function normalMap(height){
 }
 export function previewLight(canvas,layers,normal,sphere,angle,offset){
   const width=canvas.width,g=canvas.getContext('2d'),s=layers[0].canvas.width;
-  const [color,rough,n]=[layers[0],layers[1],normal].map(c=>c.getImageData(0,0,s,s).data);
+  const [color,rough,n,metal,ao]=[layers[0],layers[1],normal,layers[3],layers[4]].map(c=>c.getImageData(0,0,s,s).data);
   const image=g.createImageData(width,width),out=image.data;
   const lx=.82*Math.cos(angle),ly=.82*Math.sin(angle),lz=.572;
   for(let y=0;y<width;y++)for(let x=0;x<width;x++){
@@ -83,7 +83,11 @@ export function previewLight(canvas,layers,normal,sphere,angle,offset){
     const diffuse=Math.max(0,X*lx+Y*ly+Z*lz),r=rough[j]/255;
     const spec=(1-r)*Math.pow(Math.max(0,2*diffuse*Z-lz),4+60*(1-r));
     const k=(y*width+x)*4;
-    for(let c=0;c<3;c++)out[k+c]=color[j+c]*(.27+.83*diffuse)+spec*170;
+    const metallic=metal[j]/255,ambient=ao[j]/255;
+    for(let c=0;c<3;c++){
+      const base=color[j+c];
+      out[k+c]=base*(.27*ambient+.83*diffuse*(1-.8*metallic))+spec*(170*(1-metallic)+base*metallic);
+    }
     out[k+3]=255;
   }
   g.putImageData(image,0,0);

@@ -36,7 +36,7 @@ export async function creativeFetch(url,init){
 export function installConnections(tree,page,images){
   const $=id=>tree.getElementById(id);
   const pick=$('model-picker'),effort=$('effort-picker');
-  const levels={none:'关闭',minimal:'最小',low:'低',medium:'中',high:'高',xhigh:'很高',max:'最高',ultra:'超高',persistent:'持续'};
+  const levels={low:'低',medium:'中',high:'高',xhigh:'超高'};
   const refresh=()=>{
     $('connection').textContent=(current?.id==='codex'?'Codex':current?.id||'连接')+' ▾';
     const rows=current?.models||[];
@@ -74,12 +74,15 @@ export function installConnections(tree,page,images){
   function applyModel(changed){
     if(changed&&pick.value)sessionStorage.setItem('chromove-recent-model',pick.value);
     const row=current?.models.find(m=>m.model===pick.value);
-    effort.hidden=pick.hidden||!row?.levels.length;
-    effort.replaceChildren(new Option('默认强度',''),...(row?.levels||[]).map(v=>new Option(levels[v]||v,v)));
+    const available=Object.keys(levels).filter(k=>row?.levels?.includes(k));
+    effort.replaceChildren(...available.map(k=>new Option(levels[k],k)));
+    effort.hidden=pick.hidden||!available.length;
+    if(current)current.effort=undefined;
     if(current&&row){
       current.selected=row.model;
       $('dialog-model').textContent='Codex · '+row.name;
-      effort.value=row.effort||'';
+      // Never submit a guessed default if the provider returns a different level.
+      effort.value=available.includes(row.effort)?row.effort:'';
       effort.onchange();
     }
     $('model-features').textContent=current?.id==='codex'?
@@ -88,7 +91,7 @@ export function installConnections(tree,page,images){
     $('agent-capabilities').textContent=current?.id==='codex'?
       current.models.length+' 个模型 · '+(row?.vision?'可附图':'仅文字')+' · '+(current.imageGeneration?'服务支持生图':'生图未确认'):'';
   };
-  effort.onchange=()=>{if(current)current.effort=effort.value;};
+  effort.onchange=()=>{if(current)current.effort=Object.hasOwn(levels,effort.value)?effort.value:undefined;};
   events.addEventListener('update',refresh);refresh();
   $('connection').onclick=()=>{page('prefs');$('agents').open=true;};
   $('attachment').onchange=()=>{

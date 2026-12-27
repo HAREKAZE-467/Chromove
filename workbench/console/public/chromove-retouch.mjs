@@ -55,7 +55,7 @@ export function retouchKey(e,selection){
   else if(mod&&key==='d')e.shiftKey?selection.reselect():selection.clear();
   else if(mod&&key==='i'&&e.shiftKey)selection.invert();
   else if(!mod&&key==='m')selection.choose('rect');
-  else if(!mod&&key==='l')selection.choose('lasso');
+  else if(!mod&&key==='l')selection.choose(e.shiftKey?'polygon':'lasso');
   else if((mod&&key==='t'||!mod&&key==='v')&&selection.hasSelection()){
     if(selection.choose())selection.start();
   }

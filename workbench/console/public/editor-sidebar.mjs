@@ -14,7 +14,16 @@ export function createEditorSidebar({stage,id,label,tabLabel,entries,settings,to
   handle.setAttribute('aria-controls',panel.id);handle.setAttribute('aria-label','展开'+label);
   handle.onclick=toggle;tabs.className='model-sidebar-tabs';tabs.setAttribute('role','tablist');
   tabs.setAttribute('aria-label',tabLabel);tabs.setAttribute('aria-orientation','vertical');
-  panel.append(tabs);
+  const rail=element('div'),fold=element('button');
+  rail.className='model-sidebar-rail';
+  fold.type='button';fold.className='model-sidebar-fold';
+  fold.title='收起'+label+' · N';
+  fold.setAttribute('aria-label','收起'+label);
+  fold.setAttribute('aria-keyshortcuts','N');
+  fold.innerHTML='<svg viewBox="0 0 12 12" width="13" height="13" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M4.25 2.5 7.75 6l-3.5 3.5"/></svg>';
+  fold.onclick=toggle;
+  rail.append(fold,tabs);
+  panel.append(rail);
   for(const [key,label] of entries){
     const button=element('button',label),body=element('section');
     button.type='button';button.id=panel.id+'-tab-'+key;body.id=panel.id+'-'+key;

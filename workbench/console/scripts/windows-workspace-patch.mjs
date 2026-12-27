@@ -5,6 +5,8 @@ import fs from 'node:fs/promises';
 import path from 'node:path';
 import {randomUUID} from 'node:crypto';
 import {pathToFileURL} from 'node:url';
+import {checkRelease} from './check-release.mjs';
+import {APP_VERSION} from '../public/app-version.mjs';
 import {generateUpdate,signingKey} from './update-release.mjs';
 import {compare,ensure,readJson} from '../update-format.mjs';
 
@@ -29,7 +31,9 @@ export async function publishPatch({resources,workspace,output,key,updateKey,cha
 if(process.argv[1]&&import.meta.url===pathToFileURL(process.argv[1]).href){
   const [resources,workspace,output]=process.argv.slice(2);
   ensure(resources&&workspace&&output,'用法：node scripts/windows-workspace-patch.mjs <原版 resources> <目标 workspace> <输出目录>');
+  const metadata=await fs.readFile(path.join(workspace,'workbench/console/public/app-version.mjs'),'utf8');
+  ensure(metadata.match(/^export const APP_VERSION='([^']+)';\r?$/m)?.[1]===APP_VERSION,'目标工作区与发版源码版本不一致');
   const signed=await signingKey(process.env.CHROMOVE_UPDATE_KEY);
-  const m=await publishPatch({resources,workspace,output,...signed,channel:process.env.CHROMOVE_UPDATE_CHANNEL,notes:process.env.CHROMOVE_UPDATE_NOTES});
+  const m=await publishPatch({resources,workspace,output,...signed,channel:process.env.CHROMOVE_UPDATE_CHANNEL,notes:checkRelease().summary});
   console.log('Signed cumulative patch',m.baseVersion,'->',m.version,'changed',m.files.filter(f=>f.packed).length,'bytes',m.length);
 }

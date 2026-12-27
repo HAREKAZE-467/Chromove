@@ -10,6 +10,42 @@ import {createViewportAdaptiveSampler} from './viewport-adaptive-sampler.mjs';
 import {createViewportDenoiser} from './viewport-oidn.mjs';
 import {viewportTraceFrame,viewportTraceScale,viewportTracePause} from './uv-selection-geometry.mjs';
 
+// Three's compileAsync keeps polling renderer.properties even after the
+// viewport is gone. Scope polling to this preview, including its draft pass.
+function bindPreviewCompiles(engine,renderer){
+  const pending=new Set();
+  function compile(mesh){
+    const materials=renderer.compile(mesh);
+    const parallel=renderer.extensions.has('KHR_parallel_shader_compile');
+    return new Promise(resolve=>{
+      let timer;
+      function finish(){
+        clearTimeout(timer);
+        pending.delete(finish);
+        resolve(mesh);
+      }
+      function poll(){
+        for(const material of materials){
+          if(!renderer.properties.has(material))continue;
+          const program=renderer.properties.get(material).currentProgram;
+          if(program&&!program.isReady()){
+            timer=setTimeout(poll,10);
+            return;
+          }
+        }
+        finish();
+      }
+      pending.add(finish);
+      if(parallel)poll();
+      else timer=setTimeout(finish,10);
+    });
+  }
+  for(const pass of [engine._pathTracer,engine._lowResPathTracer]){
+    pass.compileMaterial=()=>compile(pass._fsQuad._mesh);
+  }
+  return ()=>{for(const cancel of pending)cancel();};
+}
+
 const off={phase:'off',text:'',retry:false};
 
 export function createViewportPathTracer({renderer,host,request,accumulate=request,onStatus}){
@@ -40,7 +76,10 @@ export function createViewportPathTracer({renderer,host,request,accumulate=reque
     onStatus(status);
   }
 
+  let cancelCompiles=null,previewStart=null;
   function release(){
+    clearTimeout(previewStart);previewStart=null;
+    cancelCompiles?.();cancelCompiles=null;
     ai?.dispose();ai=null;
     adaptiveSampler?.dispose();
     engine?._colorBackground?.dispose();
@@ -76,6 +115,7 @@ export function createViewportPathTracer({renderer,host,request,accumulate=reque
     void createPathTracingEngine(renderer).then(({engine:prepared,library:backend})=>{
       if(disposed||!options.enabled){prepared.dispose();return;}
       engine=prepared;
+      cancelCompiles=bindPreviewCompiles(engine,renderer);
       library=backend;
       engine.tiles.set(2,2);
       // One untiled, quarter-size sample follows each new camera pose. Keep it
@@ -273,6 +313,14 @@ export function createViewportPathTracer({renderer,host,request,accumulate=reque
         return;
       }
       if(retry){release();failed=false;}
+      // Don't submit an expensive GPU build while the user is cycling modes.
+      // Leaving the preview cancels this timer before the driver sees any work.
+      if(!previous.enabled&&!retry){
+        previewStart=setTimeout(()=>{
+          previewStart=null;
+          if(!disposed&&options.enabled)request();
+        },500);
+      }
       if(retry||previous.enabled!==next.enabled||previous.paused!==next.paused||previous.suspended!==next.suspended||
          JSON.stringify(previous.project)!==JSON.stringify(next.project)||
          JSON.stringify(previous.restrictions)!==JSON.stringify(next.restrictions))request();
@@ -298,6 +346,7 @@ export function createViewportPathTracer({renderer,host,request,accumulate=reque
         publish('waiting','路径追踪 · 编辑中');
         return false;
       }
+      if(previewStart!==null){publish('loading','路径追踪 · 正在准备');return false;}
       if(!engine){prepare();return false;}
       try{
         const size=renderer.getDrawingBufferSize(drawingSize);

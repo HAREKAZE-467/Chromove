@@ -16,7 +16,7 @@ export function viewKey(doc,settings,materialKey){
         layers.filter(l=>!l.reference).map(({name,locked,...appearance})=>appearance)];
     }):null;
   // The canvas is not an input unless it is used as a material map.
-  return createHash('sha256').update(JSON.stringify({version:2,settings,modeling,workingSpace:painted?paint.workingColorSpace:null,
+  return createHash('sha256').update(JSON.stringify({version:settings.sea?3:2,settings,modeling,workingSpace:painted?paint.workingColorSpace:null,
     glb:source.files?.[source.reviewSource],uv:source.uvSha256,materials,
     overrides:painted?paint.sourceMaterials:null,uvTransfers:painted?paint.uvTransfers:null,
     visibility:paint.renderVisibility},stable)).digest('hex');
@@ -57,10 +57,14 @@ export function planView(doc,{documentId,layerId,settings,key},main,shadow,backg
     }
   }else if(previous?.backgroundId)change(previous.backgroundId);
   if(shadow){
-    const sid=previous?.shadowId||randomUUID();
+    const sid=previous?.shadowId||randomUUID(),passName=settings.sea?'海面与投影':'投影';
     result.shadowId=sid;result.shadowAsset=shadow;
-    if(previous?.shadowId)change(sid,shadow);
-    else command('addLayer',{layerId:sid,kind:'image',patch:{name:'投影',asset:shadow,...pose},
+    if(previous?.shadowId){
+      change(sid,shadow);
+      const previousName=layers.find(l=>l.id===sid)?.name;
+      if(['投影','海面与投影'].includes(previousName)&&previousName!==passName)command('updateLayer',{layerId:sid,patch:{name:passName}});
+    }
+    else command('addLayer',{layerId:sid,kind:'image',patch:{name:passName,asset:shadow,...pose},
       ...(anchor?{index:layers.indexOf(anchor)+Number(!!background)-Number(!!previous.backgroundId),...(anchor.parentId?{parentId:anchor.parentId}:{})}:{})});
   }else if(previous?.shadowId)change(previous.shadowId);
   if(previous)change(body,main);

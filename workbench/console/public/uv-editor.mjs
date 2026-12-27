@@ -510,7 +510,13 @@ export function createUVEditor({ctx,bridge,stage,canvas,toolbar,footer,hints,sig
     if(transform){cancel();return;}
     const id=pick(uv(local(e)));
     if(id>=0&&!selected.has(id))setSelection([id]);
-    context.open(e,'UV　'+selected.size+' 已选',[...editItems(),null,...selectionItems()]);
+    const edits=editItems();
+    const direct=edits.filter(a=>a&&['G','R','S','Shift W'].includes(a.shortcut));
+    const extra=edits.filter(a=>!direct.includes(a));
+    context.open(e,'UV　'+selected.size+' 已选',[
+      ...direct,null,{label:'选择',icon:'marquee',children:selectionItems()},
+      {label:'UV 工具',icon:'uv',children:extra},null,command('适合屏幕',fit,'Home',true,'fit')
+    ]);
   },{signal});
   function keydown(event){
     const key=event.key.toLowerCase(),mod=event.ctrlKey||event.metaKey;

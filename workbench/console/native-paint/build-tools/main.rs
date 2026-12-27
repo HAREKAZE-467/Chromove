@@ -65,11 +65,20 @@ impl Build {
             "arachne-paint-tools"
         };
         let cli = if cfg!(windows) { "arachne.exe" } else { "arachne" };
+        let mut outputs = vec![library.as_str(), tools, cli];
+        if cfg!(windows) {
+            let manifest = self.source.with_file_name("d3-uv-mask").join("Cargo.toml");
+            let mut d3 = Command::new(env::var_os("CARGO").unwrap_or_else(|| "cargo".into()));
+            d3.args(["build", "--locked", "--release", "--manifest-path"])
+                .arg(manifest).arg("--target-dir").arg(&self.target);
+            run(&mut d3)?;
+            outputs.extend(["chromove-hd-preview.exe", "d3-uv-mask.exe"]);
+        }
         let staging = Staging::new(destination)?;
-        for name in [library.as_str(), tools, cli] {
+        for name in &outputs {
             fs::copy(release.join(name), staging.0.join(name))?;
         }
-        for name in [library.as_str(), tools, cli] {
+        for name in outputs {
             fs::rename(staging.0.join(name), destination.join(name))?;
         }
         println!("{}", destination.join(library).display());

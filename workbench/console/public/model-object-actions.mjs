@@ -102,7 +102,11 @@ export function createObjectActions({read,project,bridge,view,menu,setMode,focus
   function group(label,icon,children,shortcut=''){
     return {label,icon,children,shortcut,enabled:children.some(item=>item.enabled)};
   }
-  function items(){
+  function items(compact=false){
+    if(compact&&read().mode==='object'){
+      const [copy,join,assign,...rest]=items();
+      return [copy,assign,group('物体与变换','transform',[join,...rest])];
+    }
     return read().mode==='edit'?[copyItem(),group('分离','meshObject',separate(),'P'),knife(),
       ...(read().selectedElement==='face'?[]:[slide(),dissolve()]),
       ...(read().selectedElement==='edge'?edgeItems():read().selectedElement==='face'?[

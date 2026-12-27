@@ -1,3 +1,4 @@
+import {restoreImageTiles} from './d323-delta.mjs';
 import {requestMaterial,requestSavedPreview,requestMaterialDetail} from './material-preview-requests.mjs';
 import {createImageOpacityPreview} from './image-opacity-preview.mjs';
 import {matchesLayerPatch} from './image-layout.mjs';
@@ -78,7 +79,7 @@ function frameIdentity({id,revision,documentId,inspectMask,colorSpace,imageGeome
   return {id,revision,documentId,inspectMask,colorSpace,imageGeometry,size};
 }
 
-export function createLiveView({viewport,canvas,guide,context:readContext,localBrush,opacityPreview=false,onStatus,onFrame=()=>{},renderCanvas=true,rgba=false,retryDelays=defaultRetryDelays}){
+export function createLiveView({viewport,canvas,guide,context:readContext,onSurfaceMove,localBrush,opacityPreview=false,onStatus,onFrame=()=>{},renderCanvas=true,rgba=false,retryDelays=defaultRetryDelays}){
   // The image editor draws CPU-generated patches. Prefer a CPU-backed canvas
   // so each putImageData doesn't queue an upload on software GPU renderers.
   const ctx=canvas.getContext('2d',{alpha:rgba,...(rgba?{colorSpace:preferredDisplaySpace(),willReadFrequently:true}:{})});
@@ -223,7 +224,7 @@ export function createLiveView({viewport,canvas,guide,context:readContext,localB
     return tile;
   }
 
-  function draw(){
+  function draw(areas,sourceFrame){
     const state=context();
     if(!state||frame?.request.key!==state.key)return;
     if(!renderCanvas){status();return;}
@@ -245,10 +246,14 @@ export function createLiveView({viewport,canvas,guide,context:readContext,localB
     }
     if(intent?.localOpacity)return;
     opacity?.hide();
-    if(drawn?.pixels===pixels&&drawn.channel===channel&&drawn.solo===solo&&drawn.preview3D===preview3D&&
+    if(!areas&&drawn?.pixels===pixels&&drawn.channel===channel&&drawn.solo===solo&&drawn.preview3D===preview3D&&
        (!patched||intent?.operation&&intent.key===request.key))return;
     const [width,height]=previewDimensions(request.imageGeometry,size);
     const space=request.inspectMask?null:request.colorSpace,displaySpace=imageDisplaySpace(space,canvasSpace);
+    const partial=areas&&sourceFrame===baseFrame&&!patched&&drawn?.pixels===sourceFrame.pixels&&
+      imageUsesPixels&&imageSpace===displaySpace&&canvas.width===width&&canvas.height===height&&
+      drawn.channel===channel&&drawn.solo===solo&&drawn.colorSpace===space&&(!channel||channel==='color')&&
+      !needsDisplayRGB(space,state.gamutWarning,displaySpace);
     if(canvas.width!==width)canvas.width=width;
     if(canvas.height!==height)canvas.height=height;
     if(rgba&&channel&&channel!=='color'){
@@ -262,7 +267,9 @@ export function createLiveView({viewport,canvas,guide,context:readContext,localB
         image=ctx.createImageData(width,height,{colorSpace:displaySpace});
       renderChannel(pixels,size,channel,image.data);
     }
-    ctx.putImageData(image,0,0);
+    if(partial){
+      for(const rect of areas)ctx.putImageData(image,0,0,...rect);
+    }else ctx.putImageData(image,0,0);
     patched=null;
     if(!rgba)drawGuide(state.id,pixels,size);
     if(preview3D){
@@ -313,6 +320,9 @@ export function createLiveView({viewport,canvas,guide,context:readContext,localB
       const body=JSON.stringify(rgba?{revision,...draft,documentId:request.documentId,inspectMask:request.inspectMask,resolution,window,...(window&&request.nativeCanvas?{windowOnly:true}:{}),...(request.imageGeometry?{documentView:true}:{})}:{revision,...draft,artwork:!operation?context()?.artwork:undefined,textureSet:request.textureSet,tileBase:request.tileBase,inspectMask,isolatedLayer,uvGuide:true,resolution:size,format:'pbr8'});
       const url='/api/projects/'+id+'/paint/'+(rgba?'image-live':'live');
       const init={method:'POST',headers:{'Content-Type':'application/json'},signal:request.controller.signal,body};
+      const prior=rgba&&size===detailSize&&!operation&&!window&&!inspectMask&&!localInk&&
+        baseFrame?.tag&&baseFrame.request.id===id&&baseFrame.request.documentId===request.documentId?baseFrame:null;
+      if(prior)init.headers['X-Chromove-Base']=prior.tag;
       const send=size===detailSize?requestMaterialDetail:rgba?fetch:
         size===512&&!operation&&!window?requestSavedPreview:requestMaterial;
       const response=await transport(()=>send(url,init,operation?2:request.backgroundSlot?0:1));
@@ -369,6 +379,7 @@ export function createLiveView({viewport,canvas,guide,context:readContext,localB
           const space=request.inspectMask?null:request.colorSpace;
           const tile=patchImage(next,side,space,context().gamutWarning,imageSpace);
           const [source,destination,length,rows,sourceStride,destinationStride]=liveTileRows(window,[ox,oy,width,height]);
+          delete baseFrame.tag;
           const updateDisplay=image.data.buffer!==baseFrame.pixels.buffer;
           for(let row=0,start=source,offset=destination;row<rows;row++,start+=sourceStride,offset+=destinationStride){
             baseFrame.pixels.set(next.subarray(start,start+length),offset);
@@ -393,15 +404,30 @@ export function createLiveView({viewport,canvas,guide,context:readContext,localB
         return;
       }
       const [width,height]=rgba?previewDimensions(request.imageGeometry,size):[size,size];
+      const delta=rgba&&response.headers.get('X-Chromove-Delta');
+      const areas=delta?[]:null;
+      if(delta){
+        if(!isCurrent())return;
+        if(!prior||baseFrame!==prior||!prior.tag){
+          if(baseFrame)delete baseFrame.tag;
+          request.controller.abort();requestFrame(context(),null,detailSize);return;
+        }
+        next=restoreImageTiles(next,delta,prior,width,height,areas);
+      }
       if(!validLiveFrameBytes(next.length,retainedSize??width,retainedSize??height,rgba))throw Error('实时贴图尺寸无效');
       if(!isCurrent())return;
       if(size===detailSize)detailFailure=null;
-      const candidate={request,pixels:next,...(retainedSize?{retainedSize}:{})},previousFrame=frame,previousDrawn=drawn;onFrame(visibleFrame(candidate));
+      const deltaSource=areas&&prior?.tag?{from:prior.tag,areas}:null;
+      const candidate={request,pixels:next,deltaSource,frameTag:response.headers.get('X-Chromove-Frame'),...(retainedSize?{retainedSize}:{})},previousFrame=frame,previousDrawn=drawn;onFrame(visibleFrame(candidate));
       if(!isCurrent())return;
       frame=candidate;
-      try{draw();}catch(error){frame=previousFrame;drawn=previousDrawn;throw error;}
+      try{draw(areas,prior);}catch(error){frame=previousFrame;drawn=previousDrawn;throw error;}
       if(!operation){
         baseFrame=candidate;
+        if(rgba&&size===detailSize&&!inspectMask&&!window){
+          const tag=response.headers.get('X-Chromove-Frame');
+          if(tag)baseFrame.tag=tag;
+        }
         warmMovePixels(context());
         warmOpacity(context());
         if(size===detailSize){
@@ -411,6 +437,13 @@ export function createLiveView({viewport,canvas,guide,context:readContext,localB
       }
     }catch(error){
       if(error.name==='AbortError'||request.controller.signal.aborted||intent!==request||context()?.key!==key)return;
+      if(!rgba&&request.nativeMaterial&&[1024,2048].includes(size)&&error.status!==409){
+        // A material extension not understood by the HD worker must still
+        // render using the installed compositor. Never reinterpret its layers.
+        if(!operation||refinableDraft(operation)||[operation].flat().every(o=>o.op==='stroke')){
+          requestFrame(context(),operation,detailSize);return;
+        }
+      }
       if(retryTransient(request,error))return;
       if(size===detailSize&&!operation){
         detailFailure={key,message:error.message};
@@ -450,6 +483,7 @@ export function createLiveView({viewport,canvas,guide,context:readContext,localB
     });
     if(moved){
       moveDirty={source:state.moveSource,regions:moved};
+      if(onSurfaceMove&&state.channel==='color'&&!state.inspectMask&&!state.gamutWarning)onSurfaceMove(state,operation,canvas,moved);
       lanes.retireFast();if(reenter)status();return true;
     }
     return false;
@@ -481,6 +515,13 @@ export function createLiveView({viewport,canvas,guide,context:readContext,localB
     }
   }
 
+  function nativeProjection(state,op,size){
+    return state.nativeMaterial&&!rgba&&state.interactive&&size!==detailSize&&projectionDraft(op)
+  }
+  function sameProjectors(a,b){
+    const x=[a].flat(),y=[b].flat()
+    return x.length===y.length&&x.every((op,i)=>op.id===y[i].id)
+  }
   function requestFrame(state,operation,size,savedWindow,movePreparation){
     clearTimeout(brushConfirmation);brushConfirmation=null;
     cancelRetry();fastFailure=null;
@@ -492,13 +533,24 @@ export function createLiveView({viewport,canvas,guide,context:readContext,localB
     // every pointer move and refine the latest operation only after a pause.
     const path=rgba&&pathDraft(operation);
     const pathSize=path&&size!==detailSize?Math.max(512,fastSize(state)):undefined;
-    const plan=planFrame(pathSize?{...state,nativeCanvas:false}:state,strokes,size??pathSize??projectionSize,savedWindow);
-    const {target,continued,windowKind}=plan;
+    const plannedSize=state.nativeMaterial&&size===2048?512:size;
+    const plan=planFrame(pathSize?{...state,nativeCanvas:false}:state,strokes,plannedSize??pathSize??projectionSize,savedWindow);
+    const {target,windowKind}=plan;
+    // One in-flight render plus the newest pending pointer sample for the same target.
+    const fastProjection=nativeProjection(state,operation,size)
+    const continued=plan.continued||!!(fastProjection&&intent?.key===state.key&&intent.size<=1024&&
+      projectionDraft(intent.operation)&&sameProjectors(operation,intent.operation));
     // Interactive material views refine the saved revision only after input
     // settles. Explicit detail, exports and isolated views retain full fidelity.
     const native=state.nativeMaterial&&!rgba&&(!operation||projectionDraft(operation)||
       strokes.every(op=>op?.op==='stroke'));
-    size=native?(state.textureLimit===512||(state.interactive&&size!==detailSize&&!projectionDraft(operation))?512:detailSize):plan.size;
+    // The legacy frame planner tracks draft identity. Only active PBR material
+    // views use the dedicated HD worker. Small masters keep their native size.
+    if(native){
+      const fast=Math.min(state.textureLimit||detailSize,1024);
+      size=state.textureLimit<=512?512:(!state.interactive||size===detailSize)?detailSize:
+        size===2048?Math.min(state.textureLimit||detailSize,2048):fast;
+    }else size=plan.size;
     if(!continued||size===detailSize||path){
       clearTimeout(detailTimer);
       detailTimer=null;
@@ -614,12 +666,14 @@ export function createLiveView({viewport,canvas,guide,context:readContext,localB
     cancelPending();
     moveDirty=null;
     intent={...state,operation:null,size:detailSize,group:lanes.group()};
+    delete baseFrame.tag;
     frame=baseFrame={request:intent,pixels:baseFrame.pixels};
     onFrame(frame);status();
     return true;
   }
 
   function requestSaved(state){
+    if(!rgba&&state.exactProjection&&state.textureLimit>512)return requestFrame(state,null,detailSize);
     const shown=frame?.request,edit=shown?.operation,before=baseFrame?.request;
     // Keep the GPU result visible until the authoritative full-size image
     // arrives. A reduced draft here would visibly blur a confirmed transform.
@@ -653,14 +707,16 @@ export function createLiveView({viewport,canvas,guide,context:readContext,localB
     if(detailTimer!==null||!state?.detail||intent?.key!==state.key||intent.operation||intent.size===detailSize||
        detailFailure?.key===state.key||baseFrame?.request.key===state.key&&baseFrame.request.size>=detailSize)return;
     // Do not cancel a cold surface build merely because the idle timer elapsed.
-    if(state.interactive&&baseFrame?.request.key!==state.key)return;
+    if(state.interactive&&(baseFrame?.request.key!==state.key||baseFrame.request.size<intent.size))return;
+    if(state.nativeMaterial&&state.textureLimit<=intent.size)return;
+    const intermediate=state.nativeMaterial&&!state.backgroundSlot&&intent.size===1024&&state.textureLimit>=2048;
     // Count idle time from the committed revision while its fast frame loads.
     const group=intent.group;
     detailTimer=setTimeout(()=>{
       detailTimer=null;
       const latest=context();
-      if(latest?.key===state.key&&latest.detail&&intent?.group===group)requestFrame(latest,null,detailSize);
-    },state.detailDelay??900);
+      if(latest?.key===state.key&&latest.detail&&intent?.group===group)requestFrame(latest,null,intermediate?2048:detailSize);
+    },intermediate?240:state.detailDelay??900);
   }
 
   function suspend(){

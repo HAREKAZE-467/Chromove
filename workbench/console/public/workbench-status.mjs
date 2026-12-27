@@ -6,7 +6,7 @@ import {sameDeliveryCamera} from './paint-delivery-options.mjs';
 const fields={hints:'操作提示',project:'工程名称',selection:'选择统计',triangles:'三角面数',resources:'贴图资源占用',version:'版本号'};
 const storageKey='arachne-status-hidden-v1';
 const mouse={左键:'left',中键:'middle',右键:'right',滚轮:'wheel'};
-const navigation=[['中键','旋转'],['Shift+中键','平移'],['滚轮','缩放']];
+const navigation=[['中键','旋转'],['Shift+中键','切正交'],['Alt+中键','平移'],['滚轮','缩放']];
 const pan=[['中键','平移'],['滚轮','缩放']];
 const layerHints=[['左键','选择图层'],['拖动','调整顺序'],['右键','图层菜单']];
 const hints={

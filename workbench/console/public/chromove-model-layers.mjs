@@ -1,17 +1,28 @@
 // SPDX-License-Identifier: GPL-3.0-only
+import {validPoses} from './studio-poses.mjs';
 export const defaults=Object.freeze({
-  yaw:32,pitch:22,roll:0,lens:52,distance:5.5,light:-35,intensity:2.1,rig:'soft',
+  yaw:32,pitch:22,roll:0,lens:52,shiftX:0,shiftY:0,distance:5.5,light:-35,intensity:2.1,rig:'soft',
   finish:'paint',transparent:true,background:'#e1dcd4',shadow:true,size:1024
 });
 export function viewSettings(input){
   const s={...defaults,...input};
-  if(!input||Object.keys(input).some(k=>!Object.hasOwn(defaults,k))||
+  if(!input||Object.keys(input).some(k=>!Object.hasOwn(defaults,k)&&!['subject','sea','tide','wave','seaFrame','poses','bow','foam','wake','reverseWake'].includes(k))||
     !['soft','daylight','edge'].includes(s.rig)||!['paint','source','clay'].includes(s.finish)||
     ![512,1024,2048,4096].includes(s.size)||typeof s.transparent!=='boolean'||typeof s.shadow!=='boolean'||
     typeof s.background!=='string'||!/^#[0-9a-f]{6}$/i.test(s.background))throw Error('模型视图参数无效');
-  for(const [k,min,max] of [['yaw',-180,180],['pitch',-89,89],['roll',-180,180],['lens',18,125],
-    ['distance',2,15],['light',-180,180],['intensity',0,6]])
+  for(const [k,min,max] of [['yaw',-180,180],['pitch',-89,89],['roll',-180,180],['lens',10,600],['shiftX',-100,100],['shiftY',-100,100],
+    ['distance',2,60],['light',-180,180],['intensity',0,6]])
     if(!Number.isFinite(s[k])||s[k]<min||s[k]>max)throw Error('镜头或灯光参数超出范围');
+  if('subject' in s&&(typeof s.subject!=='string'||!s.subject.length||s.subject.length>512))throw Error('取景物体无效');
+  if(['sea','tide','wave'].some(k=>k in s)&&
+    (s.sea!==true||![s.tide,s.wave].every(n=>Number.isInteger(n)&&n>=0&&n<=100)))throw Error('海面设置无效');
+  if('seaFrame' in s){
+    const a=s.seaFrame;
+    if(!s.sea||!Array.isArray(a)||a.length!==5||!a.every(Number.isFinite)||a[1]<0||a[4]<=0)throw Error('海面基准无效');
+  }
+  if(['bow','foam','wake'].some(k=>k in s&&(!s.sea||!Number.isInteger(s[k])||s[k]<0||s[k]>100))||
+     ('reverseWake'in s&&(!s.sea||typeof s.reverseWake!=='boolean')))throw Error('航迹设置无效');
+  if('poses' in s&&!validPoses(s.poses))throw Error('部件姿态无效');
   return s;
 }
 export function viewFor(paint,documentId,id){

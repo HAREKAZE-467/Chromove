@@ -1,4 +1,6 @@
 // SPDX-License-Identifier: GPL-3.0-only
+import {createContextActions} from './area-chrome.mjs';
+import {frameMotion} from './frame-motion.mjs';
 import {createDecalAdjustment} from './chromove-decal-adjustment.mjs';
 
 const stop=e=>{e.preventDefault();e.stopImmediatePropagation();};
@@ -54,7 +56,7 @@ export function startSurfaceTransform({stage,canvas,model,name,item,asset,origin
     else if(e.key.startsWith('Arrow')&&nudge?.(e))stop(e);
   });
   listen(window,'pointerdown',e=>{
-    if(e.button!==0||grip||e.target.closest?.('.decal-transform-frame [data-decal-handle]'))return;
+    if(e.button!==0||grip||e.target.closest?.('.decal-transform-frame [data-decal-handle],.cm-transform-shortcuts'))return;
     stop(e);void apply();
   });
   listen(window,'blur',()=>{if(!closing)cancel();});
@@ -121,7 +123,8 @@ export function startSurfaceTransform({stage,canvas,model,name,item,asset,origin
   }
   function update(next){
     value=next;changed=true;draw();
-    if(!updateFrame)updateFrame=requestAnimationFrame(()=>{updateFrame=0;preview({...value});});
+    if(grip){cancelAnimationFrame(updateFrame);updateFrame=0;preview({...value})}
+    else if(!updateFrame)updateFrame=requestAnimationFrame(()=>{updateFrame=0;preview({...value});});
   }
   function move(start,vector){
     const {a,b,origin}=start.frame;
@@ -137,6 +140,17 @@ export function startSurfaceTransform({stage,canvas,model,name,item,asset,origin
     }
     update({...start.value,x:clamp(x,0,1),y:clamp(y,0,1)});
   }
+  const shortcuts=createContextActions('自由变换',error,'cm-transform-shortcuts')
+  signal.addEventListener('abort',()=>shortcuts.dispose(),{once:true})
+  listen(stage,'contextmenu',e=>{
+    if(grip||closing||!e.target.closest?.('.decal-transform-frame,canvas'))return
+    stop(e)
+    const items=['水平翻转','垂直翻转'].map((label,i)=>({label,icon:'mirrorView',run:()=>{
+      const uvScale=[...(value.uvScale??item.uvScale??[1,1])]
+      uvScale[i]*=-1;update({...value,uvScale})
+    }}))
+    shortcuts.open(e,'自由变换',[...items,null,{label:'确认变换',shortcut:'Enter',run:apply},{label:'取消变换',shortcut:'Esc',run:cancel}])
+  })
   listen(overlay,'pointerdown',e=>{
     const tool=e.target.dataset.decalHandle;
     if(!tool||grip||e.button!==0)return;
@@ -144,8 +158,11 @@ export function startSurfaceTransform({stage,canvas,model,name,item,asset,origin
     grip={tool,id:e.pointerId,value,frame,point:point(e)};
   });
   listen(overlay,'pointermove',e=>{
+    if(grip?.id!==e.pointerId)return
+    stop(e);motion.push(e)
+  })
+  const motion=frameMotion(signal,e=>{
     if(grip?.id!==e.pointerId)return;
-    stop(e);
     const p=point(e),{tool,value:initial,frame:{origin,a,b}}=grip;
     if(tool==='move'){move(grip,delta(p,grip.point));return;}
     const toLocal=q=>{
@@ -160,7 +177,7 @@ export function startSurfaceTransform({stage,canvas,model,name,item,asset,origin
       update({...initial,rotation:(((e.shiftKey?Math.round(turn/15)*15:turn)%360+540)%360)-180});
     }
   });
-  listen(overlay,'pointerup',e=>{if(grip?.id===e.pointerId){stop(e);grip=null;draw(true);}});
+  listen(overlay,'pointerup',e=>{if(grip?.id===e.pointerId){stop(e);motion.release(e);grip=null;draw(true);}});
   listen(overlay,'pointercancel',end);
   listen(overlay,'lostpointercapture',()=>{if(grip)end();});
   listen(stage,'viewport-camera',()=>draw(true));

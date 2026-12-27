@@ -73,7 +73,7 @@ export function createSceneContextMenu({host,project,ctx,renderFlags,changeRende
     const present=()=>show(event,()=>{
       position(event.clientX,event.clientY);
       menu.querySelector('button:enabled')?.focus();
-    });
+    },()=>position(event.clientX,event.clientY));
     event.preventDefault();event.stopPropagation();close();const scene=project.scene;if(!scene||scene.dragging)return;
     const origin={id:project.document.id,revision:project.document.revision};
 

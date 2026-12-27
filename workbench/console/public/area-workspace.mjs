@@ -79,15 +79,19 @@ function enableHeaderScrolling(tools){
   const overflow=()=>tools.scrollWidth>tools.clientWidth;
   const indicate=()=>{
     // Keep both buttons in the layout while scrolling so tools never jump.
-    const hidden=tools.scrollWidth<=tools.clientWidth+1;
+    const w=tools.scrollWidth,c=tools.clientWidth,x=tools.scrollLeft
+    const hidden=w<=c+1,first=x<=1,last=w-c-x<=1
     if(left.hidden!==hidden)left.hidden=right.hidden=hidden;
-    left.disabled=tools.scrollLeft<=1;
-    right.disabled=tools.scrollWidth-tools.clientWidth-tools.scrollLeft<=1;
-    tools.toggleAttribute('data-more-left',!left.disabled);
-    tools.toggleAttribute('data-more-right',!right.disabled);
+    if(left.disabled!==first)left.disabled=first;
+    if(right.disabled!==last)right.disabled=last;
+    tools.toggleAttribute('data-more-left',!first);
+    tools.toggleAttribute('data-more-right',!last);
   };
   const resize=new ResizeObserver(indicate);resize.observe(tools);
-  const changes=new MutationObserver(indicate);
+  let scheduled=0
+  const changes=new MutationObserver(()=>{
+    if(!scheduled)scheduled=requestAnimationFrame(()=>{scheduled=0;if(tools.isConnected)indicate()})
+  });
   changes.observe(tools,{childList:true,subtree:true,characterData:true,attributes:true,attributeFilter:['hidden']});
   tools.addEventListener('scroll',indicate,{passive:true});
   tools.addEventListener('focusin',event=>{
@@ -119,7 +123,7 @@ function enableHeaderScrolling(tools){
     if(tools.hasPointerCapture(event.pointerId))tools.releasePointerCapture(event.pointerId);
   }
   for(const type of ['pointerup','pointercancel','lostpointercapture'])tools.addEventListener(type,end);
-  return ()=>{resize.disconnect();changes.disconnect();};
+  return ()=>{cancelAnimationFrame(scheduled);resize.disconnect();changes.disconnect();};
 }
 export function createAreaWorkspace({host,registry,project,initial='material',restoreActive=true,desktopWorkspace=null,canChange=()=>true,onActivate=()=>{},onWorkspace=()=>{},onVisibleEditors=()=>{},onSaveState=()=>{}}){
   const key='arachne-area-workspaces-v1',views=new Map(),layouts={};let name=initial,active=null,gesture=null,maximized=null,timer=null,disposed=false,hoverPoint=null,localSaveError=null;
@@ -260,7 +264,7 @@ export function createAreaWorkspace({host,registry,project,initial='material',re
     view.instance.activate?.(event);onActivate(view.instance,id);save();
   }
   function showError(error){notice.textContent=error?.message||String(error);}
-  const canAdjust=()=>canChange()&&!gesture&&![...views.values()].some(v=>v.instance.isEditing?.());
+  const canAdjust=(fromWelcome=false)=>canChange(fromWelcome===true)&&!gesture&&![...views.values()].some(v=>v.instance.isEditing?.());
   function mutate(fn){
     if(!canAdjust()){showError('请完成当前编辑或保存，再调整区域');return false;}
     try{capture();layouts[name]=fn(layouts[name]);maximized=null;render();save();return true;}catch(error){showError(error);return false;}
@@ -529,7 +533,7 @@ export function createAreaWorkspace({host,registry,project,initial='material',re
   }
   const abort=new AbortController(),signal=abort.signal;
   document.addEventListener('before-interface-change',event=>{
-    if(!canAdjust()){
+    if(!canAdjust(event.detail?.fromWelcome)){
       event.preventDefault();
       showError('请先完成当前编辑或保存，再切换界面');
     }
@@ -570,12 +574,22 @@ export function createAreaWorkspace({host,registry,project,initial='material',re
     if(!views.has(target)||!canAdjust())return;
     event.preventDefault();event.stopPropagation();if(!event.repeat)maximize(target);
   },{capture:true,signal});
+  // Run only after editor tools, temporary interactions and overlays had first refusal.
+  window.addEventListener('keydown',event=>{
+    if(name!=='drawing'||event.key!=='Escape'||event.defaultPrevented||event.repeat||compositionKey(event)||
+       event.ctrlKey||event.metaKey||event.altKey||event.shiftKey||
+       event.composedPath().some(el=>el?.matches?.('input,textarea,select,[contenteditable=true],[role=textbox],dialog,.paint-menu[open]')||el?.shadowRoot)||
+       document.querySelector('dialog[open],.custom-select-menu,.paint-menu[open],.area-toolbar-menu[open],.area-menu[open],:popover-open:not(.paint-tooltip)'))return;
+    const link=document.getElementById('cm-open-artwork');
+    if(!link||link.disabled)return;
+    event.preventDefault();link.click();
+  },{signal});
   window.addEventListener('blur',cancelGesture,{signal});window.addEventListener('pagehide',persist,{signal});
   host.addEventListener('contextmenu',event=>{if(event.target.closest('.area-header')){event.preventDefault();openChromeMenu(event.target.closest('.editor-area').querySelector('.area-menu'),{x:event.clientX,y:event.clientY});}},{signal});
   render();
   return {
     sync(){for(const view of views.values())view.instance.sync?.();},
-    switchWorkspace(next){if(!Object.hasOwn(layouts,next)||next===name)return true;if(!canChange()||[...views.values()].some(v=>v.instance.isEditing?.()))return false;cancelGesture();persist();for(const id of [...views.keys()])disposeView(id);name=next;active=null;maximized=null;focusMode=false;render();onWorkspace(next);save();return true;},
+    switchWorkspace(next){if(!Object.hasOwn(layouts,next)||next===name)return true;if(!canChange()||[...views.values()].some(v=>v.instance.isEditing?.()))return false;cancelGesture();persist();for(const id of [...views.keys()])disposeView(id);if(next==='drawing')host.dataset.drawingFrom=name;name=next;active=null;maximized=null;focusMode=false;render();onWorkspace(next);save();return true;},
     toggleCompanion(id,type){
       if(hiddenByMode[name].has(type)&&leaves(layouts[name]).some(a=>a.editor===type)){
         if(!canAdjust())return false;

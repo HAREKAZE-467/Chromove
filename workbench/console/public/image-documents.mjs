@@ -186,7 +186,7 @@ function validateStrokeGeometry(stroke,mask,checkStroke,checkedUVTransform){
 
 export function validateImageDocuments(paint,{checkStroke,checkedUVTransform,unpackStrokeBlock,checkPending=true}){
   const documents=paint.imageDocuments??{};
-  if(!record(documents)||Object.keys(documents).length>imageDocumentLimit)throw Error('工程最多包含 16 个图像文档');
+  if(!record(documents)||Object.keys(documents).length>imageDocumentLimit)throw Error('图像文档集合无效');
   const working=checkedProjectColorSpace(paint.workingColorSpace);
   embeddedDependencies(documents,Object.values(documents).flatMap(doc=>Array.isArray(doc?.layers)?doc.layers:[]));
   validateDrawingMetadata(paint,documents);

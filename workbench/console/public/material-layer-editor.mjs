@@ -3,6 +3,7 @@ import {enhanceSelectMenu,syncSelectMenu} from './paint-select.mjs';
 import {layerLockOwner,layerParent,materialLayerRows} from './paint-layer-tree.mjs';
 import {workspaceIcons,optionIcons} from './workspace-icons.mjs';
 import {compositionKey} from './text-input.mjs';
+import {linkedSurfaceDesign} from './surface-design-layer-link.mjs';
 
 function element(tag,className,text){
   const node=document.createElement(tag);
@@ -169,7 +170,13 @@ export function createMaterialLayerEditor(ctx,bridge){
       else project.selectLayer(id);
     },'editor-layer-name');
     label.append(icon,name);
-    label.ondblclick=()=>beginRename(id);
+    label.ondblclick=event=>{
+      if(event.shiftKey||event.ctrlKey||event.altKey||event.metaKey||bridge.busy()||rename)return;
+      const design=linkedSurfaceDesign(project.document,id);
+      if(!design||!bridge.reopenSurfaceDesign){beginRename(id);return;}
+      event.preventDefault();event.stopPropagation();
+      void bridge.reopenSurfaceDesign(design.id).catch(ctx.error);
+    };
     const lock=element('span','material-tree-lock');
     lock.innerHTML=workspaceIcons.lock;
     lock.setAttribute('role','img');
@@ -201,6 +208,10 @@ export function createMaterialLayerEditor(ctx,bridge){
     view.locked=!!lockOwner;
     if(lockOwner){lock.title=lockOwner.id===layer.id?'已锁定':'由「'+lockOwner.name+'」锁定';lock.setAttribute('aria-label',lock.title);}
     if(name.textContent!==layer.name)name.textContent=layer.name;
+    const design=linkedSurfaceDesign(project.document,layer.id);
+    view.label.title=design?'双击重开设计稿 · '+design.name+'（F2 重命名图层）':'双击名称重命名';
+    if(design)row.dataset.surfaceDesignOutput=design.id;
+    else delete row.dataset.surfaceDesignOutput;
     const kind=layer.kind==='group'?'folder':layer.kind==='paint'?'brush':layer.kind==='decal'?'image':layer.materialId?'material':'fillLayer';
     if(icon.dataset.icon!==kind){icon.dataset.icon=kind;icon.innerHTML=workspaceIcons[kind];}
   }
@@ -251,7 +262,7 @@ export function createMaterialLayerEditor(ctx,bridge){
     }
     const collapsed=collapsedByProject.get(doc.id),filtering=!!search.value.trim();
     if(revealedDrop!==project.layerId)revealedDrop=null;
-    const structure=JSON.stringify([doc.revision,search.value,[...collapsed],revealedDrop]);
+    const structure=JSON.stringify([doc.revision,doc.source.material,search.value,[...collapsed],revealedDrop]);
     const rebuilt=structure!==structureKey;
     if(rebuilt){structureKey=structure;syncRows(doc,collapsed,filtering);}
     const active=project.layerId,selected=new Set(bridge.layerSelection?.()||[active]),busy=bridge.busy();
@@ -287,6 +298,7 @@ export function createMaterialLayerEditor(ctx,bridge){
     ctx.title.textContent=doc.name;
   }
   const unsubscribe=project.subscribe(event=>{
+    if(event.kind==='frame')return;
     if(event.kind==='selection')selectionGeneration++;
     sync();
   });

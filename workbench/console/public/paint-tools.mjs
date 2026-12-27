@@ -95,7 +95,7 @@ export function createSurfaceTools({viewport,host,uvHost,context,preview,commit,
   }
 
   function hideSurfaceCursors(){
-    hover=null;brushCursor.hidden=mirrorCursor.hidden=true;
+    hover=null;if(!brushCursor.hidden)brushCursor.hidden=true;if(!mirrorCursor.hidden)mirrorCursor.hidden=true;
   }
   function setUVCursorVisible(visible){
     uvCursor.hidden=!visible;
@@ -250,7 +250,7 @@ export function createSurfaceTools({viewport,host,uvHost,context,preview,commit,
        uvHost.dataset.selectionTool&&uvHost.dataset.selectionTool!=='none')$('surface-orbit').setAttribute('aria-pressed','false');
     $('surface-paint').disabled=!writable||layer.kind!=='paint'&&!state.maskTarget;
     const erasing=brushMode()&&$('brush-erase').checked;
-    $('uv-eraser-tool').disabled=!writable||!state.maskTarget&&(layer.kind!=='paint'||drawingBrush&&!!layer.alphaLocked);
+    $('uv-eraser-tool').disabled=!writable||state.blockErase||!state.maskTarget&&!state.canMaskErase&&(layer.kind!=='paint'||drawingBrush&&!!layer.alphaLocked);
     $('uv-eraser-tool').setAttribute('aria-pressed',String(erasing));
     if((uvEnabled||state.imageTool)&&erasing)for(const id of ['surface-paint','surface-mask'])$(id).setAttribute('aria-pressed','false');
     $('surface-sample').hidden=(!sampleAnyLayer&&layer?.kind!=='paint')||state.maskTarget;

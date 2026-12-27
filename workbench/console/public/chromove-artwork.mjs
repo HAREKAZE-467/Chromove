@@ -1,3 +1,4 @@
+import {translate as uiLabel} from './workbench-language.mjs';
 // SPDX-License-Identifier: GPL-3.0-only
 import {submitArtwork} from './chromove-master.mjs';
 import {instanceDialog} from './chromove-instances.mjs';
@@ -136,9 +137,9 @@ export function createArtworkTools({read,system,eligible,run,api,pngData,selectA
             const operations=clone?
               [{op:'image',action:'duplicate',documentId:source.documentId,newDocumentId:documentId}]:
               [{op:'image',action:'create',documentId,patch:{name,colorSpace:'srgb',width,height}},
-               {op:'image',action:'addLayer',documentId,layerId:crypto.randomUUID(),kind:'image',
+               {op:'image',action:'addLayer',documentId,layerId,kind:'image',
                 patch:{asset,name:original.name,x:.5,y:.5,scale:side/4096}},
-               {op:'image',action:'addLayer',documentId,layerId,kind:'pixel'}];
+               {op:'image',action:'addLayer',documentId,layerId:crypto.randomUUID(),kind:'pixel'}];
             const result=await api(endpoint(doc.id)+'/commands',{revision:doc.revision,operations});
             if(clone)layerId=result.paint.imageDocuments[documentId].layers.at(-1)?.id;
             link.documentId=documentId;
@@ -161,7 +162,7 @@ export function createArtworkTools({read,system,eligible,run,api,pngData,selectA
       editor.openImage(link.documentId);
       if(editor.areas.name!=='drawing')throw Error('副本已保留，请结束当前操作再打开');
       const image=read().paint.imageDocuments[link.documentId];
-      editor.project.selectImage({documentId:link.documentId,layerId:layerId||image.layers.at(-1)?.id||null,target:'pixels'},undefined,{force:true,reveal:true});
+      editor.project.selectImage({documentId:link.documentId,layerId:layerId||(image.layers.length===2&&image.layers[0].kind==='image'&&image.layers[1].kind==='pixel'&&!image.layers[1].raster&&!image.layers[1].strokes?.length?image.layers[0]:image.layers.at(-1))?.id||null,target:'pixels'},undefined,{force:true,reveal:true});
       if(paired)editor.showArtworkModel?.();
     });
   }
@@ -221,7 +222,7 @@ export function createArtworkTools({read,system,eligible,run,api,pngData,selectA
         method:'POST',headers:{'Content-Type':'application/json'},
         body:JSON.stringify({revision,documentId,outputSpace:image.colorSpace==='linear'?'linear':'srgb'})})),mode==='apply',output);
       if(ok)output.textContent='已保存到项目库';
-      else if(output.textContent==='正在合成…')output.textContent='请等待当前保存完成';
+      else if(['正在合成…',uiLabel('正在合成…')].includes(output.textContent))output.textContent='请等待当前保存完成';
     }catch(error){output.textContent=error.message;output.title=error.message;}
   }
   function quick(asset,layer){
@@ -349,7 +350,7 @@ function quickEditor(bitmap,link,publish){
         const result=document.createElement('canvas');result.width=w;result.height=h;draw(result,false);
         return bitmapBlob(result);
       },apply,output);
-      if(ok)dialog.close();else if(output.textContent==='正在保存…')output.textContent='请等待当前保存完成';
+      if(ok)dialog.close();else if(['正在保存…',uiLabel('正在保存…')].includes(output.textContent))output.textContent='请等待当前保存完成';
     }catch(error){output.textContent=error.message;}
     finally{dialog.inert=false;saving=false;}
   }
