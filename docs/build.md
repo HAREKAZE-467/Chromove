@@ -1,4 +1,8 @@
-# 构建与发布 Chromove 0.2.1
+# 构建与发布 Chromove 0.2.2
+
+0.2.2 在 [f6a8aa6](https://github.com/HAREKAZE-467/Chromove/commit/f6a8aa6b9f0b911e7f0afafe90403187703b14a0) 的基础上更新工作台。可从[操作指南](../workbench/console/VISUAL.md)查看视觉观察和候选编辑的入口。桌面包继续使用原版 0.2.0 宿主及 0.2.1 已验证的原生组件。签名清单中的 baseVersion 与 baseBuildId 标识宿主，version 与 buildId 标识工作台。
+
+验证累计补丁时使用两个独立更新目录。一个从 0.2.0 直接更新，另一个先安装正式 0.2.1，再安装同一个 0.2.2 累计补丁。两条路径都要核对签名、文件摘要、原生服务版本、重启后的更新设置及回退目标。最后在桌面端切换中文、英文、日文，检查首次启动的更新页和七步教程。
 
 ## 源码范围与历史版本
 
@@ -8,7 +12,7 @@
 - 可编译部分包含既有 Rust 绘制内核、HD 预览程序入口、恢复的 UV 选择与 D3 屏幕选区模块。D3 提供选区辅助计算。完整 D2 原生表面绑定和写回实现仍缺失。本机编译的原生库和重新生成的 WASM 尚未证实与公版完全等价，尤其是绑定、回贴和旧工程兼容。测试时请使用示例或工程副本。
 - 需要正式桌面功能的用户可按[安装与更新](windows.md)使用公版。源码树不包含已签名的 Windows 插件、更新私钥、个人素材库或用户工程。
 
-## 已验证范围
+## 0.2.1 源码补录时的验证范围
 
 在 Windows x64 上使用 Node 24 与 MSVC 工具链完成了源码构建和示例初始化。隔离配置中可打开工作台、七项更新说明和新生成的 GLB 示例，1024 与 2048 的实时预览均能返回完整帧。D3 的 19 项测试、签名增量升级及桌面升级回归均通过。未以源码树重发公版。
 
@@ -88,6 +92,7 @@ npm run package:win
 
 ```powershell
 npm run verify:release
+node --test workbench/console/tests/chromove-visual-analysis.test.mjs
 node workbench/console/tests/chromove-hd-preview.mjs
 node --test workbench/console/tests/chromove-updates.test.mjs workbench/console/tests/chromove-desktop-upgrade.test.mjs
 cargo test --locked --manifest-path workbench/console/d3-uv-mask/Cargo.toml

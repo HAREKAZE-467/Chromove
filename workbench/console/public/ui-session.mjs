@@ -41,6 +41,12 @@ export function connectFlow(context,ticket){
   async function handle(req){
     if(controller)throw Error('正在回放');
     const state=host.snapshot();
+    if(req.action==='observe'){
+      if(record||context.editing())throw Error('Finish editing before capture');
+      controller=new AbortController();sync();
+      try{return {passed:true,...await context.observe(req.options,controller.signal)}}
+      finally{controller=null;sync()}
+    }
     if(req.action==='query')return {passed:true,...state,controls:host.query(req.prefix)};
     if(req.action==='stop'){
       if(!record)throw Error('没有录制中的操作');

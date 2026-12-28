@@ -5995,11 +5995,33 @@ finishLaunch();
 const requestedArea=preferences.startupArea==='last'?rememberedWorkbench.workArea:preferences.startupArea;
 if(!areaSystem&&doc&&Object.hasOwn(areaViews,requestedArea))selectWorkArea(requestedArea);
 areaSystem?.sync();
+const visualHooks={
+  read:()=>doc&&projectDocument(doc),refresh,
+  viewport:()=>visibleDeliveryCamera()?deliveryViewport():null,
+  busy:()=>writingProject()||checkpointSaving||hasActiveEdits()||areaSystem?.strokeSaveStatus().some(item=>item.pending),
+  selection:()=>[...selection],slot:()=>doc?.source.material,
+  drawing:()=>areaSystem?.areas.name==='drawing'?areaSystem.project.imageContext?.documentId:null
+};
+const visualEntry=$('visual-open');
+const translateVisual=()=>{visualEntry.textContent=({en:'Visual inspection',ja:'ビジュアルチェック'})[document.documentElement.lang]||'视觉检查'};
+translateVisual();
+new MutationObserver(translateVisual).observe(document.documentElement,{attributes:true,attributeFilter:['lang']});
+let visualObserver;
+async function observeVisual(q,signal){
+  visualObserver??=(await import('./visual-observe.mjs')).observer(visualHooks);
+  return visualObserver(q,signal);
+}
+visualEntry.onclick=async()=>{
+  $('window-menu').open=false;
+  try{(await import('./visual-panel.mjs')).openVisual(visualHooks,observeVisual)}
+  catch(e){workbenchStatus.textContent=e.message}
+};
+if(launchParams.has('visual')&&doc)window.chromoveVisual=observeVisual;
 if(agentTicket&&areaSystem&&doc?.id===launchParams.get('project')){
   const generation=projectGeneration;
   try{
     const {connectFlow}=await import('./ui-session.mjs');
-    if(generation===projectGeneration)uiFlow=connectFlow({areas:areaSystem.areas,read:()=>projectDocument(doc),
+    if(generation===projectGeneration)uiFlow=connectFlow({observe:observeVisual,areas:areaSystem.areas,read:()=>projectDocument(doc),
       busy:()=>writingProject()||checkpointSaving||areaSystem.strokeSaveStatus().some(item=>item.pending),
       layerSelection:()=>[...selection],previewPending:areaSystem.previewPending,editing:hasActiveEdits,
       queue:()=>lightRunQueue,project:areaSystem.project},agentTicket);

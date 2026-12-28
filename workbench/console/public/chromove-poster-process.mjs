@@ -42,6 +42,7 @@ export function processPicture({doc,documentId,save,api,navigate,openElementAssi
     ctx.drawImage(image,0,0);return to;
   }
   function draw(){controls.forEach(fn=>fn());if(small)paint(canvas,small);}
+  d.box.visualFrame=()=>base&&small&&{canvas,project:doc.id,revision:doc.revision,view:'process',documentId:src.value};
   function output(){if(!base)throw Error('请先等待画布读取完成');return paint(surface(1),base);}
   async function read(){
     request?.abort();const c=request=new AbortController();base=small=null;

@@ -3,6 +3,8 @@ import * as T from 'three';
 import {RoomEnvironment} from 'three/addons/environments/RoomEnvironment.js';
 import {createViewportModelLoader} from './viewport-model-loader.mjs';
 import {applySurfaceMarks,applySourceFactors,fillLivePaintTextures,updateLivePaintTextures} from './viewport-materials.mjs';
+import {pbrBands} from './visual-capture-stream.mjs';
+import {packLiveTextures} from './uv-selection-geometry.mjs';
 import {activePaintChannels} from './paint-channels.mjs';
 
 const radians=T.MathUtils.degToRad;
@@ -11,6 +13,7 @@ async function fetchBytes(doc,path,body,signal){
     headers:{'Content-Type':'application/json'},body:JSON.stringify({revision:doc.revision,...body})});
   if(response.status===204)throw Error('工程已变化，请关闭摄影棚重新打开');
   if(!response.ok)throw Error((await response.json()).error||'读取模型失败');
+  if(response.headers.get('X-Paint-Revision')!==String(doc.revision))throw Error('studio_revision_changed');
   return response.arrayBuffer();
 }
 function texture(space,size){
@@ -19,7 +22,7 @@ function texture(space,size){
   map.minFilter=T.LinearMipmapLinearFilter;map.anisotropy=4;
   return map;
 }
-async function applyPaint(model,doc,size,signal,resources,candidate){
+async function applyPaint(model,doc,size,signal,resources,candidate,observe){
   const {paint}=doc,byName=new Map();
   model.traverse(node=>{
     if(!node.isMesh)return;
@@ -36,11 +39,18 @@ async function applyPaint(model,doc,size,signal,resources,candidate){
     if(!materials?.size)throw Error('模型材质无法对应 · '+name);
     const channels=activePaintChannels(stack);
     const preview=candidate&&stack.layers.some(l=>l.id===candidate.id&&l.image===candidate.image);
-    const pixels=new Uint8Array(await fetchBytes(doc,'live',{textureSet:name,resolution:size,format:'pbr8',studio:true,
-      ...(preview?{candidate}:{} )},signal));
     const {maps}=updateLivePaintTextures(null,size,channels,space=>texture(space,size));
-    fillLivePaintTextures(pixels,size,maps);
     for(const t of Object.values(maps)){resources.add(t);t.needsUpdate=true;}
+    if(observe){
+      await pbrBands(doc,{textureSet:name,resolution:size,studio:true},signal,(pixels,row,height)=>{
+        const slice=name=>maps[name]?.image.data.subarray(row*size*4,(row+height)*size*4);
+        packLiveTextures(pixels,15,slice('color'),slice('scalar'),slice('detail'),slice('normal'),slice('emission'));
+      });
+    }else{
+      const pixels=new Uint8Array(await fetchBytes(doc,'live',{textureSet:name,resolution:size,format:'pbr8',studio:true,
+        ...(preview?{candidate}:{} )},signal));
+      fillLivePaintTextures(pixels,size,maps);
+    }
     for(const m of materials){
       m.color.set(0xffffff);m.map=maps.color;
       if(m.isMeshStandardMaterial){
@@ -64,6 +74,8 @@ export async function createStudio(doc,settings,signal,candidate){
     return url;
   });
   const bytes=await fetchBytes(doc,'model-glb',{},signal);
+  // Hash exactly the posed source handed to GLTFLoader, including saved mesh edits.
+  const modelSha256=settings.observe?Array.from(new Uint8Array(await crypto.subtle.digest('SHA-256',bytes)),b=>b.toString(16).padStart(2,'0')).join(''):undefined;
   const {scene:model}=await loader.parseAsync(bytes,'');
   const resources=new Set(),scene=new T.Scene(),perspective=new T.PerspectiveCamera();
   let renderer,environment;
@@ -87,7 +99,7 @@ export async function createStudio(doc,settings,signal,candidate){
         for(const t of Object.values(m))if(t?.isTexture)resources.add(t);
       }
     });
-    if(settings.finish==='paint')await applyPaint(model,doc,settings.size,signal,resources,candidate);
+    if(settings.finish==='paint')await applyPaint(model,doc,settings.size,signal,resources,candidate,settings.observe);
     if(settings.finish==='clay'){
       const clay=new T.MeshStandardMaterial({color:0xdad6cd,roughness:.64,side:T.DoubleSide});
       resources.add(clay);for(const node of meshes)node.material=clay;
@@ -163,6 +175,13 @@ export async function createStudio(doc,settings,signal,candidate){
     // perspective lens untouched for ordinary photographs and export.
     const half=Math.max(...sceneBox.getSize(new T.Vector3()).toArray())*1.08/sceneBox.getSize(new T.Vector3()).length();
     const orthographic=new T.OrthographicCamera(-half,half,half,-half,.01,40);
+    function light(v){
+      const a=radians(v.light);
+      sun.position.set(Math.sin(a)*4,v.rig==='edge'?1.6:4,Math.cos(a)*4);
+      sun.intensity=v.intensity;sun.color.set(v.rig==='daylight'?0xffe4c1:v.rig==='edge'?0xc3ddff:0xfff9f1);
+      scene.environmentIntensity=v.rig==='soft'?.84:.38;
+      fill.intensity=v.rig==='edge'?.2:.62;
+    }
     function draw(v,size,pass='preview',camera=perspective){
       if(signal.aborted||gl.isContextLost())throw Error('绘制中断，请重试');
       rig.apply(v.poses);
@@ -174,7 +193,7 @@ export async function createStudio(doc,settings,signal,candidate){
       pivot.scale.setScalar(1/radius);pivot.position.copy(center).multiplyScalar(-1/radius);
       plane.position.y=(box.min.y-center.y)/radius-.002;
       water(v,box,radius);
-      const pitch=radians(v.pitch),yaw=radians(v.yaw),a=radians(v.light);
+      const pitch=radians(v.pitch),yaw=radians(v.yaw);
       camera.fov=T.MathUtils.radToDeg(2*Math.atan(18/v.lens));camera.near=.01;camera.far=Math.max(80,v.distance+sceneBox.getSize(new T.Vector3()).length()/radius);
       camera.position.setFromSphericalCoords(v.distance,Math.PI/2-pitch,yaw);
       camera.lookAt(0,0,0);camera.rotateZ(radians(v.roll));
@@ -183,10 +202,7 @@ export async function createStudio(doc,settings,signal,candidate){
         else camera.clearViewOffset()
       }
       camera.updateProjectionMatrix();
-      sun.position.set(Math.sin(a)*4,v.rig==='edge'?1.6:4,Math.cos(a)*4);
-      sun.intensity=v.intensity;sun.color.set(v.rig==='daylight'?0xffe4c1:v.rig==='edge'?0xc3ddff:0xfff9f1);
-      scene.environmentIntensity=v.rig==='soft'?.84:.38;
-      fill.intensity=v.rig==='edge'?.2:.62;
+      light(v);
       // Background belongs below both transparent passes. Shadows are never
       // composited into the subject, even when they overlap its silhouette.
       const shadow=pass==='shadow';
@@ -243,6 +259,21 @@ export async function createStudio(doc,settings,signal,candidate){
         if(image.length<600000)return image;
       }
       throw Error('三视图超出单次预览大小，请使用单个镜头');
+    }
+    // Dedicated inspection sessions keep the GLB in the registered world frame.
+    // Reuse the studio textures, pose rig, PMREM and renderer for every view.
+    if(settings.observe){
+      sun.castShadow=false;renderer.shadowMap.enabled=false;
+      plane.visible=false;renderer.setClearColor(0,0);
+      return {model,modelSha256,dispose,rig,render(camera,lighting,width,height){
+        signal.throwIfAborted();
+        light(lighting);renderer.toneMappingExposure=lighting.exposure;
+        if(renderer.domElement.width!==width||renderer.domElement.height!==height)renderer.setSize(width,height,false);
+        if(gl.isContextLost()||gl.drawingBufferWidth!==width||gl.drawingBufferHeight!==height)throw Error('visual_buffer_unavailable');
+        renderer.render(scene,camera);
+        if(gl.isContextLost())throw Error('visual_context_lost');
+        return renderer.domElement;
+      }};
     }
     return {draw,freeze,dispose,turnaround,subjects,seaFrame,poseChoices:rig.choices};
   }catch(error){dispose();throw error;}

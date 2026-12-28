@@ -438,6 +438,11 @@ const server=http.createServer(async(req,res)=>{
       }
       send(res,200,await desktopAction(url.pathname.slice('/api/desktop-upgrade/'.length)));return;
     }
+    const aiOff=process.env.CHROMOVE_AI_OFF==='1';
+    if(aiOff&&(/^\/api\/automation\/(creative|images|agents|dialog)$/.test(url.pathname)||
+      url.pathname.endsWith('/paint/agent-plan'))){
+      send(res,403,{code:'ai_disabled'});return;
+    }
     const incoming=/^\/api\/projects\/([\w-]{1,100})\/(paint|part-edit)(?:\/([^/]+))?/.exec(url.pathname);
     const controlled=['chromove-assistant','arachne-cli'].includes(req.headers['x-arachne-client']);
     if(req.method==='POST'&&incoming&&controlled&&
@@ -606,7 +611,8 @@ const server=http.createServer(async(req,res)=>{
         id:params.get('replaceLayer'),slot:params.get('replaceSlot'),channel:params.get('replaceChannel')}:null;
       send(res,201,await receiveMaterialFiles(req,materialUpload[1],options,params.get('pattern')==='1',stroke,params.get('ddsSlot'),replacement));return;
     }
-    if(['POST','PUT','PATCH','DELETE'].includes(req.method)&&!String(req.headers['content-type']).startsWith('application/json')){send(res,415,{error:'写操作需要JSON'});return;}
+    if(['POST','PUT','PATCH','DELETE'].includes(req.method)&&
+      !(req.method==='POST'&&/^\/api\/projects\/[\w-]{1,100}\/visual$/.test(url.pathname)&&req.headers['content-type']==='application/octet-stream')&&!String(req.headers['content-type']).startsWith('application/json')){send(res,415,{error:'写操作需要JSON'});return;}
     const parts=url.pathname.split('/').filter(Boolean).map(decodeURIComponent);
     if(parts.some(p=>p==='..'||p==='.'||p.includes('/')||p.includes('\\')||p.includes('\0')))throw Error('路径无效');
     if(parts[0]!=='api'){
@@ -704,7 +710,7 @@ const server=http.createServer(async(req,res)=>{
       send(res,200,{ok:true,version:NATIVE_VERSION,productVersion:APP_VERSION,packageVersion:PACKAGE_VERSION,nativeRuntime,product:'Arachne',localOnly:true,...(process.env.ARACHNE_BUILD_ID?{buildId:process.env.ARACHNE_BUILD_ID}:{})});return;}
     if(url.pathname==='/api/automation/capabilities'&&req.method==='GET'){
       res.setHeader('Cache-Control','no-store');
-      send(res,200,{imageModels:imageFixtureEnabled});return;
+      send(res,200,{imageModels:!aiOff&&imageFixtureEnabled,aiDisabled:aiOff});return;
     }
     if(['/api/automation/usage','/api/automation/credentials'].includes(url.pathname)&&req.method==='POST'){
       if(req.headers.origin!=='http://'+req.headers.host||
@@ -804,6 +810,38 @@ const server=http.createServer(async(req,res)=>{
         send(res,200,{issues,registrations});
       }catch(e){send(res,e.status??422,{code:e.taskCode??'registry_unavailable'});}
       return;
+    }
+    const visual=url.pathname.match(/^\/api\/projects\/([\w-]{1,100})\/visual(?:\/(round|[a-f0-9-]{36}))?$/);
+    if(visual){
+      const [,id,key]=visual,scope=process.env.CHROMOVE_DECAL_PROJECT;
+      const gui=req.headers.origin==='http://'+req.headers.host;
+      const cli=!req.headers.origin&&req.headers['x-arachne-client']==='arachne-cli';
+      if((scope&&scope!==id)||(!gui&&!cli&&req.headers['sec-fetch-site']!=='same-origin')){
+        send(res,403,{error:'Local project only'});return;
+      }
+      if(key!=='round'){
+        const {evidence}=await import('./visual-evidence.mjs');
+        await evidence({id,key,req,res,url,send});return;
+      }
+      if(req.method!=='POST'||(!cli&&!(gui&&req.headers['x-chromove-workspace']==='visual'))){
+        send(res,403,{error:'Local workbench only'});return;
+      }
+      const q=await body(req,98304);
+      if(q.action!=='status'){
+        if(aiOff&&(cli||q.action==='apply')){send(res,403,{error:'ai_disabled'});return}
+        await cliMaterialQueue;
+        if((journal.held(id)&&(cli||['apply','start'].includes(q.action)))||replayActive(id)||taskCenter.reserved(id)||pendingMaterialWrites.has(id)){
+          send(res,409,{error:'Project reserved'});return;
+        }
+      }
+      const {visualRound}=await import('./visual-round.mjs');
+      const abort=new AbortController();
+      res.once('close',()=>{if(!res.writableFinished)abort.abort()});
+      const result=await visualRound(id,q,{signal:abort.signal,canCommit:()=>
+        !replayActive(id)&&!taskCenter.reserved(id)&&!pendingMaterialWrites.has(id)&&
+        !(journal.held(id)&&(cli||['apply','start'].includes(q.action)))});
+      if(q.action!=='status')journal.record(id,{source:cli?'外部 Agent':'Chromove',revision:result.revision,phase:'commit',label:'Visual · '+q.action});
+      send(res,200,result);return;
     }
     const briefRoute=url.pathname.match(/^\/api\/projects\/([\w-]{1,100})\/brief$/);
     if(briefRoute&&req.method==='POST'){

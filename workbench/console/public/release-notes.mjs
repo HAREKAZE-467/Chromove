@@ -3,6 +3,11 @@ import {DISPLAY_VERSION} from './app-version.mjs';
 export const releaseVersion=DISPLAY_VERSION.replace(/-dev$/,'');
 export const guideKey='chromove.whats-new.'+releaseVersion;
 const releases={
+ '0.2.2':[
+  ['preview','视觉检查','打开「视图 → 视觉检查」，观察模型、画布和贴图。选择载具方向和机位，批量拍摄或放大局部。','Visual inspection','Open View → Visual inspection to review models, canvases and textures. Choose a heading and cameras for a contact sheet or detail view.','ビジュアルチェック','「表示 → ビジュアルチェック」でモデル、キャンバス、テクスチャを確認。向きと視点を選び、一覧や細部を撮影できます。'],
+  ['surface','同机位对照','设为基准后改稿，再按相同参数复拍。查看明度、细节分布和差异位置。所有检查可离线使用。','Matched comparisons','Set a reference and reshoot after editing. Check luminance, detail distribution and where pixels changed, even offline.','同じ視点で比較','基準を設定し、編集後に再撮影。明るさ、細部の分布、変更箇所をオフラインでも確認できます。'],
+  ['update','可接手的候选方案','在视觉检查中限定可写范围。可暂停、接手、保留或整轮撤销。视觉 AI 需要单独授权，手动创作不需要连接。','Editable candidates','Limit the editing area in Visual inspection. Pause, take over, keep or undo the round. Vision AI requires permission. Manual work remains offline.','編集できる候補','ビジュアルチェックで編集範囲を指定。一時停止、引き継ぎ、採用、一括取り消しができます。画像を AI に送るには許可が必要です。手動操作には接続不要です。']
+ ],
  '0.2.1':[
   [
     "surface",
@@ -74,6 +79,7 @@ export function releaseFor(version,lang='zh-CN'){
  return (Object.hasOwn(releases,version)?releases[version]:[]).map(row=>({icon:row[0],title:row[i],text:row[i+1]}));
 }
 const details={
+ '0.2.2':{intro:'适用于 0.2.0 和 0.2.1。保存工程后从设置检查更新，或在更新面板导入离线 .arcpatch，重启生效。',tips:'局部检查不改变输出尺寸。视觉建议仅供参考。请在接受候选前核对共享 UV 和重要表面。'},
  '0.2.1':{
   intro:'已安装 0.2.0 的用户可从「设置 → 检查更新」获取增量补丁。请先保存工程，更新后重启。离线安装时，在同一面板选择「导入离线更新」，打开 .arcpatch 文件。',
   tips:'展开稿中，单击可显示轮廓，Shift 单击可切换结构线。共享同一个原 UV 像素的多个面仍会同步变化。拖动中的预览与停笔后的 4K 结果可能略有差异。\n\n更新说明与教程支持中文、英语和日语。按 Esc 关闭，之后可从设置重新打开。'

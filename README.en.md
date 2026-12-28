@@ -2,13 +2,13 @@
 
 **Design liveries directly on 3D models.** Rotate the model to judge the composition, paint masks along its contours, and refine edges in the 2D texture view. Chromove started with War Thunder liveries and also supports surface design for vehicles, props, and other 3D assets.
 
-**Windows x64 · Latest release [0.2.1](https://github.com/HAREKAZE-467/Chromove/releases/tag/v0.2.1)** · [中文](README.md) · [Changelog](CHANGELOG.md) · [Report an issue](https://github.com/HAREKAZE-467/Chromove/issues/new)
+**Windows x64 · [0.2.2 release page](https://github.com/HAREKAZE-467/Chromove/releases/tag/v0.2.2)** · [中文](README.md) · [Changelog](CHANGELOG.md) · [Report an issue](https://github.com/HAREKAZE-467/Chromove/issues/new)
 
-| Starting point | How to get 0.2.1 |
+| Starting point | Install the base and cumulative update |
 | --- | --- |
 | New install or 0.1.x | [Download the portable 0.2.0 base](https://github.com/HAREKAZE-467/Chromove/releases/download/v0.2.0/Chromove-0.2.0-Windows-x64.zip), extract it to a new writable folder, run `Chromove.exe`, then check for updates. |
-| Already on 0.2.0 | Save your project. Open **Settings → Check for updates**, download the patch and restart. |
-| Offline update | [Download the signed 0.2.1 patch](https://github.com/HAREKAZE-467/Chromove/releases/download/v0.2.1/chromove-preview-windows-x64.arcpatch). Import the .arcpatch file from the update panel in 0.2.0. |
+| Already on 0.2.0 or 0.2.1 | Save your project. Open **Settings → Check for updates**, download the patch and restart. |
+| Offline update | Download the signed .arcpatch file from [Releases](https://github.com/HAREKAZE-467/Chromove/releases). Import it from the update panel. |
 
 Use the files above to install the app. GitHub’s automatic source archives contain historical repository snapshots.
 
@@ -17,6 +17,12 @@ Use the files above to install the app. GitHub’s automatic source archives con
 *Cover artwork · J-35, Nagato in Shiromuku, metallic finish*
 
 Where should Nagato’s face sit so a change in the surface angle won’t distort it? Can you still read the lettering along the wing from an oblique view? With the model as your canvas, you can check both as you work.
+
+## 0.2.2 · Compare views and try edits in a separate candidate
+
+Place a number on a side panel and check the result from the player's usual angle. If an attachment hides a digit, move the lettering and take another picture from the same camera. Brightness and detail measurements help locate areas worth inspecting. You decide which edits to keep.
+
+Manual capture and comparison work locally. To involve a visual agent, specify the editable area first. Try the changes in a separate candidate and retain the editable layers and before-and-after views. See the [visual workflow guide](workbench/console/VISUAL.md) for commands, permissions and limitations.
 
 ## What's new in 0.2.1
 
@@ -57,7 +63,7 @@ Manual editing requires no AI account. You can connect your own provider or use 
 
 ## Try your first decal
 
-1. Install and update to 0.2.1 using the instructions above.
+1. Install the base package and check for updates using the instructions above.
 2. Open the sample project, switch to the dual view, and drag a transparent PNG onto the model.
 3. Drag inside the frame to move the decal, drag a corner to resize, or drag the round handle to rotate. Press `Ctrl + T` for Free Transform, `Enter` to confirm, or `Esc` to cancel.
 4. Rotate the model and check the edges in 2D. Save a project copy before exporting textures.
@@ -66,7 +72,7 @@ Manual editing requires no AI account. You can connect your own provider or use 
 
 ## Source availability
 
-The main branch now includes the 0.2.1 workbench code. Tags v0.2.0 and v0.2.1 still point to an earlier commit. Some native D2 sources are missing, so local builds can differ from the distributed binaries. See [build notes](docs/build.md).
+The 0.2.2 source builds on the 0.2.1 workbench sources restored on main. Tags v0.2.0 and v0.2.1 still point to an earlier commit. Some native D2 sources are missing, so local builds can differ from the distributed binaries. See [build notes](docs/build.md).
 
 ## Feedback and feature requests
 

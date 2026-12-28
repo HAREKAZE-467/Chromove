@@ -126,7 +126,7 @@ export function studioPage(title,current,navigate,hasCanvas=true){
     box.addEventListener('keydown',event=>event.stopPropagation(),{signal});
     document.addEventListener('click',event=>{
       const b=event.target.closest?.('button');
-      if(!b||b.closest('#photo-workspace,dialog'))return;
+      if(!b||b.id==='visual-open'||b.closest('#photo-workspace,dialog'))return;
       if(b===launch){event.stopImmediatePropagation();launch.closest('[popover]')?.hidePopover();return;}
       if(b.id==='cm-open-artwork'){
         event.stopImmediatePropagation();

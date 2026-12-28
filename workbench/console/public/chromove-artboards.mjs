@@ -77,6 +77,11 @@ export function artboards({doc,documentId,save,api,navigate,assignment,openEleme
       cache.set(id,im);draw();
     }catch(e){if(!signal.signal.aborted)status.textContent=e.message;}
   }
+  box.visualFrame=()=>{
+    const o=options();
+    if(body.inert||!cache.get(o.source)||(['product','compare'].includes(o.template)&&!cache.get(o.second)))return;
+    return {canvas,project:doc.id,revision:doc.revision,view:'boards',documentId:o.source};
+  };
   function draw(){
     const o=options(),pair=['product','compare'].includes(o.template);
     second.parentElement.hidden=!pair;fit.parentElement.hidden=o.template==='card';

@@ -1,5 +1,12 @@
 # 版本记录
 
+## [Chromove 0.2.2](workbench/console/notices/0.2.2.md) · Windows x64 累计更新
+
+- 保存同机位观察记录，查看多个视角和局部细节，对照改稿前后的实际画面。
+- 在本机查看明度、对比度和细节分布。设计师可独立使用观察工具，按需让视觉 Agent 复核构图。
+- 在限定范围内保存独立候选和分层修改，支持暂停、接管和整轮撤销。详见[操作指南](workbench/console/VISUAL.md)。
+- 保留 0.2.0 桌面宿主，0.2.0 和 0.2.1 可使用同一累计补丁。
+
 ## [Chromove 0.2.1](https://github.com/HAREKAZE-467/Chromove/releases/tag/v0.2.1) · Windows x64 增量更新
 
 - 在表面选择中使用曲面框，拖动手柄并按 Enter 预览 4K 展开稿。长幅图可分区编辑并贴为新图层。

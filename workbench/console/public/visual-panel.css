@@ -1,0 +1,48 @@
+/* SPDX-License-Identifier: GPL-3.0-only */
+#visual-review {
+  position:fixed;inset:0;margin:auto;padding:0;
+  width:min(1030px,95vw);height:min(690px,90vh);
+  color-scheme:dark;background:#1d2025;color:#e0e5ea;
+  border:1px solid #40454f;border-radius:12px;
+  box-shadow:0 20px 80px #000a;line-height:1.5;font-size:13px;
+}
+#visual-review::backdrop{background:#05070a86}
+#visual-review[open]{display:grid;grid-template-rows:auto 1fr auto}
+#visual-review *{box-sizing:border-box}
+#visual-review :is(header,footer,.vr-bar){display:flex;align-items:center;gap:8px;flex-wrap:wrap}
+#visual-review :is(header,footer){padding:11px 16px;min-height:45px}
+#visual-review header{border-bottom:1px solid #393f46}
+#visual-review header strong{font-size:15px}
+#visual-review footer{border-top:1px solid #393f46;color:#b0bfcb}
+#visual-review .vr-push{margin-left:auto}
+#visual-review .vr-body{display:grid;grid-template-columns:minmax(0,1fr) 295px;min-height:0}
+#visual-review .vr-canvas{display:grid;grid-template-rows:minmax(0,1fr) auto;min-height:0;background:#121418}
+#visual-review .vr-stage{display:flex;align-items:center;justify-content:center;min-height:0}
+#visual-review .vr-stage img{display:block;max-width:100%;max-height:100%;cursor:crosshair}
+#visual-review [hidden]{display:none!important}
+#visual-review .vr-strip{padding:12px;display:flex;gap:8px;overflow-x:auto;background:#191c21}
+#visual-review .vr-strip:empty{display:none}
+#visual-review .vr-strip button{height:auto;min-width:98px;max-width:140px;overflow:hidden;text-overflow:ellipsis;font-size:11px}
+#visual-review .vr-strip img{display:block;margin:auto;width:64px;height:46px;object-fit:contain}
+#visual-review aside{overflow:auto;padding:16px;border-left:1px solid #393f46}
+#visual-review :is(input:not([type=checkbox]),select,textarea,button,a) {
+  font:inherit;font-size:12px;background:#2c3139;border:1px solid #444b55;color:#e4eaf3;
+  padding:5px 9px;border-radius:6px;min-height:30px;height:auto;text-decoration:none;
+}
+#visual-review :is(button,a,summary){cursor:pointer}
+#visual-review :is(button:hover,a:hover,button[aria-pressed=true]){border-color:#73abc9;color:#bde5ff}
+#visual-review :is(input:not([type=checkbox]),select,textarea){width:100%;min-width:0;background:#16191d}
+#visual-review :disabled{opacity:.42;cursor:default}
+#visual-review .vr-action{background:#98d5f7;color:#102432;font-weight:600;border-color:transparent}
+#visual-review .vr-action:hover{background:#c0e7ff;color:#102432}
+#visual-review .vr-grid{display:grid;grid-template-columns:1fr 1fr;gap:9px}
+#visual-review label{display:block;color:#b2beca;font-size:12px;margin:0 0 9px}
+#visual-review label>:is(select,textarea,input:not([type=checkbox])){margin-top:4px}
+#visual-review :is(details,.vr-read){border-top:1px solid #373d45;margin-top:14px;padding-top:12px}
+#visual-review summary{font-weight:600;margin-bottom:8px}
+#visual-review :is(.vr-read,small,output){color:#a8b4c2;font-size:12px;white-space:pre-wrap;overflow-wrap:anywhere}
+#visual-review .vr-read{font-variant-numeric:tabular-nums}
+#visual-review .vr-palette{height:12px;display:flex;gap:3px;margin:10px 0}
+#visual-review .vr-palette span{border-radius:3px;min-width:8px}
+#visual-review output{flex:1;max-height:62px;overflow:auto}
+@media(max-width:740px){#visual-review .vr-body{grid-template-columns:minmax(0,1fr) 225px}}

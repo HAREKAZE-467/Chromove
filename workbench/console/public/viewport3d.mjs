@@ -1528,6 +1528,36 @@ export function createViewport({host,axisRoot,onAxisAlign,onStatus=()=>{},onMate
   });
   return {
     surfaceDesign:surfaceDesignView,
+    observationCamera(){
+      if(!active||!camera||!model||!manifest||axisMotion||host.dataset.state!=='ready'||host.clientHeight<2||host.clientWidth<2)return null;
+      return {project:doc.id,revision:doc.revision,modelSha256:manifest.modelSha256,
+        camera:{...cameraState(),aspect:host.clientWidth/host.clientHeight},forward:topUp.toArray()};
+    },
+    // Current raster pass only. A camera-only studio re-render is a separate
+    // operation and must never be labelled as a copy of the visible viewport.
+    observationFrame(){
+      const state=this.observationCamera();
+      if(!state||previewModel||dragProjection.active()||sourcePreview||pathTracer?.enabled()||
+        renderer.getContext().isContextLost()||elementGizmo?.isDragging())return null;
+      const {revision}=doc;
+      if(!['solid','wire'].includes(displayMode)){
+        if(livePaint?paintFrame?.revision!==revision||paintFrame.draft:manifest.textureRevision!==revision)return null;
+        if(inspectionChannel||maskPreview||host.dataset.materialInspection)return null;
+        for(const slot of Object.keys(doc.paint.textureSets??{})){
+          const item=slotTextures.get(slot);
+          if(!item||item.revision!==revision||item.draft)return null;
+        }
+        for(const [slot,record] of Object.entries(doc.paint.sourceMaterials??{}))
+          if(record.mark&&materials.has(slot)&&markedMaps.get(slot)?.key!==record.mark.coverage)return null;
+      }
+      updateDepthRange();
+      renderObserved();
+      const canvas=renderer.domElement;
+      if(!canvas.width||!canvas.height||renderer.getContext().isContextLost())return null;
+      return {...state,canvas,textureSize:livePaint?.color.image.width,
+        lighting:{display:displaySettings,custom:doc.paint.renderLighting,exposure:renderer.toneMappingExposure,
+          mode:displayMode,unlit,overlays:showOverlays}};
+    },
     viewMoving:()=>!!axisMotion,
     slotPreviewPending:()=>[...slotTextures.values()].some(entry=>entry.view.pendingFrame()),
     udimSurface(){

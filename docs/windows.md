@@ -1,4 +1,6 @@
-# Windows x64 安装与更新 · 0.2.1
+# Windows x64 安装与更新 · 0.2.2
+
+0.2.2 是 0.2.0 桌面宿主上的累计补丁。公开下载以[发布列表](https://github.com/HAREKAZE-467/Chromove/releases)为准。初次使用视觉试稿时，建议先在工程副本中操作。
 
 ### 首次安装或从 0.1.x 升级
 
@@ -10,13 +12,13 @@ Get-Content -LiteralPath .\SHA256SUMS.txt
 ```
 
 2. 核对 ZIP 对应的 SHA-256。保存工程并退出旧版，将 ZIP 完整解压到新目录，运行 Chromove.exe。需要时从设置选回原工作目录。
-3. 按下一节更新至 0.2.1。首次安装需要先完成基础包安装。
+3. 按下一节更新至 0.2.2。可直接跳过 0.2.1。
 
-### 已安装 0.2.0
+### 已安装 0.2.0 或 0.2.1
 
-保存工程，在「设置 → 检查更新」下载补丁，点击「重启并切换」。重启后确认工作台显示 0.2.1。按 Esc 关闭更新页，之后可从设置重新打开。
+保存工程，在「设置 → 检查更新」下载补丁，点击「重启并切换」。重启后确认工作台显示 0.2.2。按 Esc 关闭更新页，之后可从设置重新打开。
 
-若在线下载失败，重试或[下载离线补丁](https://github.com/HAREKAZE-467/Chromove/releases/download/v0.2.1/chromove-preview-windows-x64.arcpatch)。在 0.2.0 更新面板选择「导入离线更新」，打开 .arcpatch 文件。程序会校验签名。手动核对文件时使用 [0.2.1 的校验表](https://github.com/HAREKAZE-467/Chromove/releases/download/v0.2.1/SHA256SUMS.txt)。
+离线更新时，从同一版本的附件获取 `chromove-preview-windows-x64.arcpatch` 和 `SHA256SUMS.txt`，使用上面的 PowerShell 命令替换文件名后核对。选择「导入离线更新」，打开补丁。程序会校验签名。需要回退时先保存工作，再从更新面板选择回退并重启。回退会锁定版本，恢复更新前需解锁。
 
 ### 开始设计
 

@@ -436,6 +436,9 @@ function validateMaterialStack(doc,{checkPending}){
   return order;
 }
 export {validate as validateProjectPaint};
+// Keep the same layer validators and native glyph staging for candidate edits.
+// These helpers operate on a private draft. Only its caller publishes a revision.
+export {applyOperations as applyDraftOperations,withRenderedText,ensurePaintAsset};
 const lockedError=owner=>Object.assign(Error('「'+owner.name+'」已锁定'),{status:423});
 function requireUnlocked(layers,...items){
   for(const item of items){
@@ -1742,6 +1745,29 @@ async function elementStyle(doc,input,fonts,folder){
  }
  const style=checkedText({...textDefaults,...input,font:id,weight:entry.weight},{...registry,[id]:entry});
  return {style,primary};
+}
+// Batch candidates need the same registered typefaces as the element editor.
+// Hold new font files in the private asset stage until the owner commits.
+export async function withDraftFonts(doc,tasks,finish){
+  if(!tasks.some(task=>task.style))return finish(()=>{});
+  return withPaintAssetStage(doc,async stage=>{
+    const fonts=new Map(),prepared=path.join(stage,'prepared');
+    await fsp.mkdir(prepared);
+    for(const task of tasks){
+      if(!task.style)continue;
+      const {style,primary}=await elementStyle(doc,task.style,fonts,prepared);
+      task.style=style;task.primary=primary;
+    }
+    return finish(next=>{
+      for(const [id,entry] of fonts){
+        if(next.paint.textFonts?.[id])continue;
+        if(!publishProjectFont(projectDir(next.id),{
+          staging:path.basename(stage),id,source:entry.file,destination:entry.file,existing:false
+        }))throw Error('工程字体登记无效');
+        (next.paint.textFonts??={})[id]=entry;
+      }
+    });
+  });
 }
 async function writeElement(doc,revision,placement){
   return withPaintAssetStage(doc,async stage=>{

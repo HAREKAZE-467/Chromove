@@ -195,9 +195,12 @@ export function photoStudio({doc,selected,documentId,api,save,navigate,assignmen
       engine=result;engineKey=key;return result;
     }finally{loadPromise=null;}
   }
+  let observed;
+  box.visualFrame=()=>!paintFrame&&!writing&&!drag&&observed?.version===version&&observed;
   function render(e,settings){
     const c=e.draw(settings,canvas.width);
     g.clearRect(0,0,canvas.width,canvas.height);g.drawImage(c,0,0);
+    observed={version,canvas,project:doc.id,revision:origin,view:'studio',camera:structuredClone(settings),poses:settings.poses,modelSha256:e.modelSha256};
   }
   async function preview(){
     const ticket=++version,settings=viewSettings(v);
