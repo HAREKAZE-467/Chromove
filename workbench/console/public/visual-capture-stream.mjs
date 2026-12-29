@@ -13,9 +13,18 @@ export async function frameReply(doc,path,body,signal){
   }
   return response;
 }
-export async function pbrBands(doc,body,signal,consume){
+// Only the read-only material route may retry an interrupted request.
+export async function openPbr(doc,body,signal){
+  try{
+    return await frameReply(doc,'live',{...body,format:'pbr8'},signal);
+  }catch(error){
+    if(signal.aborted||!(error instanceof TypeError))throw error;
+    return frameReply(doc,'live',{...body,format:'pbr8'},signal);
+  }
+}
+export async function pbrBands(doc,body,signal,consume,prepared){
   const size=body.resolution,height=65536/size;
-  const response=await frameReply(doc,'live',{...body,format:'pbr8'},signal);
+  const response=prepared??await openPbr(doc,body,signal);
   const reader=response.body.getReader(),band=new Uint8Array(65536*15);
   let row=0,used=0,yieldAt=performance.now()+25;
   try{

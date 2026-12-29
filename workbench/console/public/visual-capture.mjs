@@ -187,7 +187,7 @@ async function viewportFrame(doc,viewport,size,signal,emit){
     await new Promise(resolve=>setTimeout(resolve,60));
   }
 }
-async function run(doc,options,{signal=new AbortController().signal,read,viewport,onFrame,binary}){
+async function run(doc,options,{signal=new AbortController().signal,read,viewport,onFrame,binary,skin,reuse,timing,warnings}){
   const {kind='model',size=1024,vehicle='generic'}=options;
   check(sizes.includes(size)&&Object.hasOwn(viewSets,vehicle));
   check(['model','uv','canvas','channel','layer','viewport','studio'].includes(kind));
@@ -200,7 +200,9 @@ async function run(doc,options,{signal=new AbortController().signal,read,viewpor
   };
   async function emit(c,detail){
     const meta={project,revision,kind,time:new Date().toISOString(),width:c.width,height:c.height,...detail};
+    const start=performance.now();
     const png=await encode(c,signal,binary&&onFrame);
+    if(timing)timing.encode+=performance.now()-start;
     await verify();
     if(onFrame){await onFrame({png,meta});results.push(meta);}
     else results.push({png,meta});
@@ -238,7 +240,20 @@ async function run(doc,options,{signal=new AbortController().signal,read,viewpor
   const fits=n=>maps*n*n*4<=512*1024*1024;
   const textureSize=options.textureSize??sizes.findLast(n=>n<=size&&fits(n));
   check(sizes.includes(textureSize)&&fits(textureSize),'visual_texture_budget');
-  const studio=await createStudio(doc,{finish:'paint',size:textureSize,observe:true},signal);
+  // One renderer, pose rig and material set in the service-owned page.
+  // Interactive tabs and readback from disk always use independent studios.
+  const start=performance.now();
+  const cache=reuse&&!skin&&reuse.input?reuse:null;
+  const sceneKey=cache&&cache.input+'/'+textureSize;
+  if(cache&&(cache.key!==sceneKey||options.bypass)){
+    cache.studio?.dispose();cache.studio=null;
+  }
+  const studio=cache?.studio??await createStudio(doc,{finish:'paint',size:textureSize,observe:true,skin,timing,reuse:cache,bypass:options.bypass},signal);
+  if(timing){
+    timing.scene=Math.round(performance.now()-start);
+    timing.sceneHit=!!cache?.studio;
+  }
+  if(cache){cache.studio=studio;cache.key=sceneKey}
   let alive=true;
   try{
     if(options.points?.length||views.some(v=>v?.points?.length))
@@ -246,7 +261,7 @@ async function run(doc,options,{signal=new AbortController().signal,read,viewpor
     const {modelSha256}=studio;
     const axes=heading(doc,modelSha256,current,options);
     let scene,lastPose;
-    for(const item of views){
+    for(const [index,item] of views.entries()){
       signal.throwIfAborted();
       const config=typeof item==='string'?{view:item}:item;
       const settings={...options,...config,vehicle,size,...axes};
@@ -257,18 +272,31 @@ async function run(doc,options,{signal=new AbortController().signal,read,viewpor
         studio.rig.apply(poses);
         scene=measure(studio.model);lastPose=key;
       }
-      const {camera,width,height,record}=frameScene(scene,{...settings,view,crop},current);
-      const src=studio.render(camera,lighting,width,height);
-      const output=frameCanvas(src,transparent);
+      let camera,record,src,output;
+      const begin=performance.now();
       try{
-        await emit(output,{modelSha256,vehicle,...axes,view:config.name??view,subject,poses,crop,transparent,textureSize,
+        const frame=frameScene(scene,{...settings,view,crop},current);
+        ({camera,record}=frame);
+        src=studio.render(camera,lighting,frame.width,frame.height);
+        output=frameCanvas(src,transparent);
+      }catch(e){
+        if(!warnings||!['visual_empty_frame','visual_edge_on','visual_subject_outside'].includes(e.message))throw e;
+        const alternatives=['front-left','front-right','player'].filter(v=>v!==view);
+        warnings.push({index,view:config.name??view,reason:e.message,alternatives});
+        continue;
+      }finally{if(timing)timing.render+=performance.now()-begin}
+      try{
+        await emit(output,{viewIndex:index,modelSha256,vehicle,...axes,view:config.name??view,subject,poses,crop,transparent,textureSize,
           lighting,camera:record,points:await probe(scene,camera,points,doc,signal),
           bounds:[scene.world.min.toArray(),scene.world.max.toArray()],
           subjects:limitedList(scene.subjects.keys()),subjectCount:scene.subjects.size,
           poseChoices:limitedList(studio.rig.choices.keys()),poseCount:studio.rig.choices.size});
       }finally{if(output!==src)release(output);}
     }
-  }finally{alive=false;studio.dispose();}
+  }catch(e){
+    if(cache)cache.studio=null;
+    throw e;
+  }finally{alive=false;if(!cache?.studio)studio.dispose();}
   return results;
 }
 
@@ -279,7 +307,7 @@ const pending=new Map();
 export function captureVisual(doc,options={},context={}){
   const key=JSON.stringify([doc.id,doc.revision,options]);
   const prior=pending.get(key);
-  if(prior&&['signal','viewport','read','onFrame','binary'].every(k=>prior.context[k]===context[k]))return prior.job;
+  if(prior&&['signal','viewport','read','onFrame','binary','skin'].every(k=>prior.context[k]===context[k]))return prior.job;
   const job=tail.then(()=>run(doc,options,context));
   const clean=()=>{if(pending.get(key)?.job===job)pending.delete(key);};
   tail=job.then(clean,clean);pending.set(key,{job,context});

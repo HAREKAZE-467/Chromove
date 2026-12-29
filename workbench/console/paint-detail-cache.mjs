@@ -58,7 +58,13 @@ export function createDetailCache({maxBytes=48*1024*1024,maxFrames=8,disk}={}){
     async read(config,options,compose){
       options.signal?.throwIfAborted();
       const tool=fileVersion(paintToolsExecutable());
-      const key=createHash('sha256').update(JSON.stringify(options.savedFrame?[tool,options.savedProject,config]:[tool,config])).digest('hex');
+      // A saved studio stack is pure compositor input. After the server
+      // checked the revision, unchanged slots can survive edits to other
+      // slots. Retain every actual dependency and revalidate input files.
+      const scope=options.observationProject
+        ?[tool,'studio-v1',options.observationProject,{...config,revision:undefined}]
+        :options.savedFrame?[tool,options.savedProject,config]:[tool,config];
+      const key=createHash('sha256').update(JSON.stringify(scope)).digest('hex');
       const active=pending.get(key);
       const saved=active?await subscribe(key,active,options.signal):frames.get(key);
       if(saved){

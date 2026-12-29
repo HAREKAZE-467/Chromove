@@ -12,7 +12,7 @@ function levels(w,h){
     w=Math.max(1,w>>1);h=Math.max(1,h>>1);
   }
 }
-function layout(bytes){
+export function layout(bytes){
   if(bytes.byteLength<128)throw Error('DDS 文件不完整');
   const view=new DataView(bytes.buffer,bytes.byteOffset,bytes.byteLength);
   const get=i=>view.getUint32(i,true);
@@ -33,9 +33,9 @@ function expand565(v){
   const r=v>>11,g=(v>>5)&63,b=v&31;
   return [(r<<3)|(r>>2),(g<<2)|(g>>4),(b<<3)|(b>>2)];
 }
-function decodeBlocks(bytes,w,h,out){
+function decodeBlocks(bytes,w,h,out,start=128){
   const v=new DataView(bytes.buffer,bytes.byteOffset,bytes.byteLength);
-  let k=128;
+  let k=start;
   for(let y=0;y<h;y+=4)for(let x=0;x<w;x+=4,k+=16){
     const a=bytes[k],b=bytes[k+1],alpha=[a,b],steps=a>b?7:5;
     for(let j=1;j<steps;j++)alpha.push(Math.floor(((steps-j)*a+j*b)/steps));
@@ -53,14 +53,17 @@ function decodeBlocks(bytes,w,h,out){
     }
   }
 }
+export function readLevel(bytes,info,{offset,w,h,length}){
+  const out=new Uint8Array(w*h*4);
+  if(info.bc3)decodeBlocks(bytes,w,h,out,offset);
+  else if(info.bgra)swap(bytes.subarray(offset,offset+length),out);
+  else out.set(bytes.subarray(offset,offset+length));
+  return out;
+}
 export function referenceDDS(bytes,w,h){
   const info=layout(bytes);
   if(info.w!==w||info.h!==h)throw Error('原 _n 必须与所选贴图组尺寸一致');
-  const out=new Uint8Array(w*h*4);
-  if(info.bc3)decodeBlocks(bytes,w,h,out);
-  else if(info.bgra)swap(bytes.subarray(128,128+out.length),out);
-  else out.set(bytes.subarray(128,128+out.length));
-  return out;
+  return readLevel(bytes,info,{w,h,offset:128,length:w*h*4});
 }
 function swap(input,out){
   for(let i=0;i<input.length;i+=4){

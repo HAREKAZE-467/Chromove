@@ -1,3 +1,5 @@
+import {boardTitle,openBoard} from './design-board.mjs';
+import {impactTitle,openImpact} from './surface-impact.mjs';
 import {spatialTool} from './spatial51-ui.mjs';
 import {cleanupControls} from './surface-cleanup-controls.mjs';
 import {surfacePalette} from './floating-panel.mjs';
@@ -72,6 +74,18 @@ export function mountSurfaceDesignSelection({view,stage,signal,project,viewport,
   cancelCompute.hidden=true;
   const boardCancel=action('取消整块预览',()=>cancelBoard('已取消整块预览，原选区没有变化'));
   boardConfirm.hidden=boardCancel.hidden=true;
+  const impact=action(impactTitle(),()=>{
+    if(!draft())return;
+    openImpact({project,draft,signal,focus:receivers=>{
+      if(active&&viewport().current(token))viewport().show(selection,receivers.map(f=>({id:f.id,triangles:seedTriangle})));
+    }});
+  });
+  impact.dataset.impact='';
+  const continuous=action(boardTitle(),()=>{
+    const selection=draft();
+    if(selection)openBoard(project.document,{selection});
+  });
+  continuous.dataset.continuous='';
   const save=action('保存选区',()=>void saveSelection());
   save.title='只记录选中的范围，方便以后再次载入。';
   name.placeholder='选区名称（可选）';
@@ -178,7 +192,7 @@ export function mountSurfaceDesignSelection({view,stage,signal,project,viewport,
   operation.addEventListener('change',()=>{if(active&&spatial.pending)redraw()},{signal});
   const palette=surfacePalette({stage,panel,signal,controls:{
     spatial:spatial.root,tool,smart,feature,clearFeatures,snapping,through,editOutline,scope,operation,precision,angle,distance,
-    finish,boardConfirm,boardCancel,cancelCompute,name,save,saved,clear,master,primary,secondary,fill,
+    finish,boardConfirm,boardCancel,cancelCompute,name,save,impact,continuous,saved,clear,master,primary,secondary,fill,
     shrink,expand,mask,close,status,smartHost,cleanup:cleaner.root,regions:regions.node,toggle}});
   panel.style.maxHeight='calc(100% - 16px)';
   panel.style.overflowY='auto';
@@ -253,7 +267,7 @@ export function mountSurfaceDesignSelection({view,stage,signal,project,viewport,
     cancelCompute.hidden=!selectionWork;
     for(const control of [tool,scope,feature,snapping,through,operation,precision,angle,distance,name,saved])control.disabled=pending||busy;
     clear.disabled=!selection.length||busy||pending;
-    save.disabled=!selection.length||!token?.modelSha256||busy||saving||pending;
+    continuous.disabled=impact.disabled=save.disabled=!selection.length||!token?.modelSha256||busy||saving||pending;
     master.disabled=fill.disabled=shrink.disabled=expand.disabled=!selection.length||busy||!onCreate||pending;
     mask.disabled=!selection.length||busy||saving||!onMask||pending;
     mode==='point'||!points.length?svg.style.display='none':drawPolygon();
@@ -948,7 +962,7 @@ export function mountSurfaceDesignSelection({view,stage,signal,project,viewport,
     const picked=selection.length>0,hidden=viewport().cleanup?.count;
     return [
       ...(picked&&!erase.hidden?[shortcut('擦除选区','eraser',erase,'Delete')]:[]),
-      ...(picked?[shortcut('UV 再展开 · 4K','fit',master),shortcut('按选区填色','fillLayer',fill),
+      ...(picked?[shortcut(impact.textContent,'fit',impact),shortcut('UV 再展开 · 4K','fit',master),shortcut('按选区填色','fillLayer',fill),
         shortcut('保存选区','save',save),shortcut('清除选区','close',clear),null]:[]),
       {label:'选择方式',icon:'polygonLasso',children:[['polygon','多边形'],['point','点选'],['rectangle','矩形'],['spatial','空间框'],['curveBox','曲面框']].map(([key,label])=>({
         label,icon:key==='point'?'selectable':key==='polygon'?'polygonLasso':'marquee',enabled:key!==tool.value,run:()=>{if(active&&!busy){tool.value=key;tool.onchange();}}

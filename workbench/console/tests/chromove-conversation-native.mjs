@@ -29,7 +29,7 @@ require('node:readline').createInterface({input:process.stdin}).on('line',line=>
   if(method==='initialize')answer({userAgent:'codex-fixture/0.172.0'});
   if(method==='account/read')answer({account:{type:'chatgpt'}});
   if(method==='thread/start'){
-    studio=params.dynamicTools?.some(t=>t.name==='chromove_build');
+    studio=params.dynamicTools?.some(t=>t.name==='chromove_call');
     answer({thread:{id:threadId,ephemeral:true},model:'test-model',modelProvider:'openai',approvalPolicy:'never',sandbox:{type:'readOnly'}});
   }
   if(method==='mcpServerStatus/list')answer({data:[],nextCursor:null});

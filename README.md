@@ -2,13 +2,17 @@
 
 **直接在 3D 模型上设计涂装。** 转动模型决定构图，沿着曲面画蒙版，在旁边的 2D 贴图上精修边缘。Chromove 从《战争雷霆》涂装制作出发，也适合给车辆、道具和其他三维模型设计表面纹理。
 
-**Windows x64 · [0.2.2 发布页](https://github.com/HAREKAZE-467/Chromove/releases/tag/v0.2.2)**　[安装与更新](docs/windows.md) · [更新记录](CHANGELOG.md) · [反馈问题](https://github.com/HAREKAZE-467/Chromove/issues/new) · [构建说明](docs/build.md) · [English](README.en.md)
+**Windows x64 · [下载 0.2.3 累计更新](https://github.com/HAREKAZE-467/Chromove/releases/tag/v0.2.3)**　[安装与更新](docs/windows.md) · [更新记录](CHANGELOG.md) · [反馈问题](https://github.com/HAREKAZE-467/Chromove/issues/new) · [构建说明](docs/build.md) · [English](README.en.md)
+
+[Rust CLI](workbench/console/VISUAL.md) 支持直接运行已知动作。需要接续工程时，可在已更新的安装目录执行 `./Chromove-CLI.cmd ai connect`。使用 `ai pipe` 连续操作，按需检索工具和查看实际画面。
+
+[连续创作与整轮观察](workbench/console/VISUAL.md)支持批量调整和一次撤销。按需返回同一修订的多角度画面，拍摄失败时可以单独补拍。
 
 | 使用情况 | 安装基础包与累计更新 |
 | --- | --- |
 | 首次安装或仍在使用 0.1.x | [下载 0.2.0 免安装基础包](https://github.com/HAREKAZE-467/Chromove/releases/download/v0.2.0/Chromove-0.2.0-Windows-x64.zip)，解压到新的可写目录，运行 `Chromove.exe`，再检查更新 |
-| 已安装 0.2.0 或 0.2.1 | 保存工程，打开 **设置 → 检查更新**，下载后选择 **重启并切换** |
-| 网络不稳定 | 从[版本列表](https://github.com/HAREKAZE-467/Chromove/releases)下载目标版本的 .arcpatch，在更新面板选择 **导入离线更新** |
+| 已安装 0.2.0、0.2.1 或 0.2.2 | 保存工程，打开 **设置 → 检查更新**，下载后选择 **重启并切换** |
+| 网络不稳定 | [下载 0.2.3 签名补丁](https://github.com/HAREKAZE-467/Chromove/releases/download/v0.2.3/chromove-preview-windows-x64.arcpatch)，在更新面板选择 **导入离线更新** |
 
 GitHub 自动生成的 Source code 压缩包用于查看历史代码。安装工作台请使用上表中的文件。
 
@@ -16,6 +20,12 @@ GitHub 自动生成的 Source code 压缩包用于查看历史代码。安装工
 
 
 拿封面这套涂装来说，长门的脸放在哪里，才不会被机身的转折打断？「長門」两个字顺着机翼排开，从斜上方看还能读清吗？这些问题，转动模型、边画边看，往往就有了答案。
+
+## 0.2.3 跨板改稿与成品检查
+
+[CLI 与助手](workbench/console/VISUAL.md) 支持直接编辑、标准输入和连续会话。需要看效果时可以复用当前画面。素材选区与剪贴板留在工作台会话中。
+
+先用[表面工具](docs/surface-impact.md)检查共享 UV，再通过母版调整跨板编号。打开游戏涂装导出的「成品回读」对照磁盘文件。在导出工程的「资源与迁移」中查看缺件，选择随工程带走的观察图。[查看回读和迁移教程](docs/review.md)。
 
 ## 0.2.2 多角度复拍与候选设计
 
@@ -73,7 +83,7 @@ Chromove 基于 [AvroraCL 的 Arachne](https://github.com/AvroraCL/arachne) 继�
 
 ## 源码与版本
 
-0.2.2 源码基于主分支的 0.2.1 补录提交。历史标签 v0.2.0 和 v0.2.1 仍指向较早的提交。部分 D2 原生实现仍缺失，源码构建与公版的差异见[构建说明](docs/build.md)。
+0.2.3 源码在 0.2.2 的基础上更新，包含 Rust CLI 和工作台模块。历史标签 v0.2.0 和 v0.2.1 仍指向较早的提交。部分 D2 原生实现仍缺失，源码构建与公版的差异见[构建说明](docs/build.md)。
 
 ## 欢迎提交 Issue
 

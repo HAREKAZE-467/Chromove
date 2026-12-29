@@ -6151,6 +6151,8 @@ export const labels={"拍摄并打开 AI 排版":["Capture and open AI layout","
     "Current",
     "現在"
   ],
+  "此面板未能加载，其他区域仍可使用。": ["This panel couldn't load. Other panels are still available.", "このパネルを読み込めませんでした。他のパネルは引き続き使用できます。"],
+  "重新加载面板": ["Reload panel", "パネルを再読み込み"],
   "重试保存布局": [
     "Retry saving layout",
     "配置の保存を再試行"

@@ -1,3 +1,6 @@
+import {restoreTitle,restoreDialog} from './surface-restore.mjs';
+import {boardTitle,openBoard,materialTitle,materialDialog} from './design-board.mjs';
+import {lockTitle,editProtection,protectionMessage} from './layer-protection.mjs';
 import {guideKey} from './release-notes.mjs';
 import {textSource} from './decal-text-source.mjs';
 import {isSurfaceSelectionScope} from './surface-selection-scope.mjs';
@@ -23,6 +26,7 @@ import {connectPaintSettings,policyRevisionKey} from './paint-desktop-settings.m
 import {setupProjectFiles} from './paint-project-files.mjs';
 import {installAssistant} from './chromove-assistant.mjs';
 import {submitArtwork,checkMaster} from './chromove-master.mjs';
+import {installDependencies} from './project-dependencies.mjs';
 import {installSkinExport} from './chromove-wt-export.mjs';
 import {textureExportPresets} from './texture-export-presets.mjs';
 import {compareMaterialMask} from './material-mask-compare.mjs';
@@ -2993,6 +2997,12 @@ function materialLayerActions(item,rename=startLayerRename,view=layerPlacementVi
       ()=>openMarking({layer:single}),editable&&!target.blocked));
     actions.push(name(isolatedLayerId===single.id?'退出图层独显':'独显图层','eye',()=>toggleLayerIsolation(single),true,menuShortcut('Alt+点击眼睛')));
     const owner=lockOwner(single),inheritedLock=!!owner&&owner!==single;
+    if(single.kind==='fill')actions.push(name(restoreTitle(),'return',()=>restoreDialog(projectDocument(doc),doc.source.material,single.id,refresh)));
+    const board=projectDocument(doc).paint.designSystem?.boards?.find(b=>b.outputs.some(o=>o.id===single.id));
+    if(board)actions.push(name(boardTitle(),'fit',()=>openBoard(projectDocument(doc),{board,layerId:single.id})));
+    else if(['fill','decal'].includes(single.kind)&&single.channels?.color)
+      actions.push(name(materialTitle(),'material',()=>materialDialog(projectDocument(doc),doc.source.material,single)));
+    actions.push(name(lockTitle(),'lock',()=>editProtection(doc,single,refresh)));
     actions.push(edit(single.locked?'解锁图层':'锁定图层',single.locked?'unlock':'lock',
       ()=>command([{op:'update',id:single.id,patch:{locked:!single.locked}}]),!inheritedLock));
   }
@@ -3437,6 +3447,7 @@ function syncTransfer(){
   $('export-project').disabled=preparingMigration||$('create-paint-backup').disabled;
   $('export-project').textContent=preparingMigration?'正在准备迁移包…':personal?'生成个人迁移包':'导出分享文件';
 }
+const migrationEvidence=installDependencies(()=>projectDocument(doc));
 async function exportProject(){
   if(!$('transfer-personal').checked)return $('create-paint-backup').click();
   if(preparingMigration||busy||!doc)return;
@@ -3456,7 +3467,7 @@ async function exportProject(){
       if(!['queued','running'].includes(current.status))throw Error(current.error||'工程文件未生成');
       await new Promise(resolve=>setTimeout(resolve,500));
     }
-    const result=await api(url+'/migration',{revision});
+    const result=await api(url+'/migration',{revision,evidenceIds:migrationEvidence(doc)});
     if(doc?.id!==id)return;
     download.href=result.url;download.dataset.project=id;
     download.download=name.replace(/[\\/:*?"<>|]+/g,'-')+'-迁移-r'+revision+'.zip';
@@ -3495,6 +3506,13 @@ async function readbackDDS(files,origin){
   });
   if(!done)throw failure||Error('请结束当前操作再回贴');
 }
+const skinCheck=document.createElement('button');
+skinCheck.type='button';skinCheck.id='skin-readback';
+const updateCheckTitle=()=>skinCheck.textContent=({en:'Inspect skin',ja:'成品を確認'})[document.documentElement.lang.split('-')[0]]||'成品回读';
+updateCheckTitle();
+$('delivery-dialog').addEventListener('delivery-task',updateCheckTitle);
+skinCheck.onclick=async()=>{if(doc)(await import('./skin-review.mjs')).reviewSkin(projectDocument(doc))};
+$('wt-skin').querySelector('.wt-row').prepend(skinCheck);
 const syncSkinExport=installSkinExport($('wt-skin'),()=>({
   readbackDDS,
   doc:doc&&projectDocument(doc),id:doc?.id,revision:doc?.revision,main:doc&&projectDocument(doc).source.material,ready:doc&&current(),
@@ -3621,6 +3639,9 @@ const workbenchStatus=$('status');
 new MutationObserver(()=>{workbenchStatus.title=workbenchStatus.textContent;})
   .observe(workbenchStatus,{childList:true,characterData:true,subtree:true});
 const cliFollow=createCliFollow({
+  aiContext:()=>({layer:selection.size===1?layer()?.id:null,slot:doc?.source.material,
+    pending:!!(busy||writingProject()||savingImageStroke||checkpointSaving||hasPendingProjectWrites()||hasActiveEdits()||
+      areaSystem?.strokeSaveStatus().some(item=>item.pending||item.failure))}),
   observe:()=>assistant.preferences,
   onConnect(id){assistant.connect(id);},
   onTask(){void assistant.refresh();},
@@ -3764,7 +3785,7 @@ async function runNow(action,errorOutput=null,{backgroundStroke=false,lightweigh
   catch(error){
     uiFlow?.onCommandError(error);
     if(error.status===409||error.partial)await refresh();
-    if(errorOutput!==false)(errorOutput||$(!doc?'welcome-error':$('delivery-dialog').open?'delivery-error':'status')).textContent=error.message;
+    if(errorOutput!==false)(errorOutput||$(!doc?'welcome-error':$('delivery-dialog').open?'delivery-error':'status')).textContent=protectionMessage(error.message);
     return false;
   }
   finally{
@@ -4834,12 +4855,16 @@ $('export-glb').onclick=()=>run(async()=>{
   const previewId=current()?.id;
   if(previewId)await post('export-glb',{confirmed:true,previewId,requestId:crypto.randomUUID()});
 },$('delivery-error'));
-$('delivery').onclick=()=>run(async()=>{
-  if(!approvedPreviewId||approvedPreviewId!==current()?.id||!approvedRenderSettings)return;
-  await post('export',{confirmed:true,previewId:approvedPreviewId,texturePreset:texturePresetControl.value,
-    requestId:crypto.randomUUID(),settings:approvedRenderSettings});
-  approvedPreviewId=null;
-});
+$('delivery').onclick=async()=>{
+  let jobId;
+  await run(async()=>{
+    if(!approvedPreviewId||approvedPreviewId!==current()?.id||!approvedRenderSettings)return;
+    const job=await post('export',{confirmed:true,previewId:approvedPreviewId,texturePreset:texturePresetControl.value,
+      requestId:crypto.randomUUID(),settings:approvedRenderSettings});
+    jobId=job?.id;approvedPreviewId=null;
+  });
+  return {jobId};
+};
 $('approved').onchange=()=>{
   approvedPreviewId=null;approvedRenderSettings=null;
   if($('approved').checked)try{
@@ -5499,20 +5524,27 @@ const assistant=installAssistant({
   },
   area:()=>areaSystem?.areas.name??workArea,
   async execute(id,revision,{route,body}){
-    if(!['mesh-edit','model','commands','undo','redo','assets','model-view','artboards','elements'].includes(route))throw Error('未知操作');
+    if(route==='assistant-query'){
+      if(doc?.id!==id||doc.revision!==revision)throw Error('工程已变化');
+      return api('/api/projects/'+id+'/assistant-action',{revision,...body},undefined,true);
+    }
+    if(!['assistant-edit','batch','mesh-edit','model','commands','undo','redo','assets','model-view','artboards','elements'].includes(route))throw Error('未知操作');
     const error={textContent:''};
     let receipt,rejection;
     const ok=await run(async()=>{
       if(doc?.id!==id||doc.revision!==revision)throw Error('工程已变化');
-      const output=await api('/api/projects/'+id+'/paint/'+route,{revision,...body},undefined,true).catch(e=>{
+      const output=await api(route==='assistant-edit'?'/api/projects/'+id+'/assistant-action':'/api/projects/'+id+'/paint/'+(route==='batch'?'commands?receipt=batch':route),{revision,...body},undefined,true).catch(e=>{
         if(e.status===409)rejection='conflict';
         if(e.status===400||e.status===422)rejection='rejected';
         throw e;
       });
-      receipt=output.document??output;
+      receipt=route==='batch'||route==='assistant-edit'?await api('/api/projects/'+id):output.document??output;
+      if((route==='batch'||route==='assistant-edit')&&receipt.revision!==output.revision)throw Error('revision_changed');
+      if(route==='assistant-edit'&&output.failed)rejection={skipped:output.skipped};
       return receipt;
     },error);
     if(!ok)throw Object.assign(Error(error.textContent||'操作未完成，请核对工程'),{code:rejection});
+    if(rejection)return {id,revision:receipt.revision,failed:true,skipped:rejection.skipped};
     return receipt;
   },
   poster:assignment=>openStudio(null,false,false,assignment),
@@ -5995,6 +6027,7 @@ finishLaunch();
 const requestedArea=preferences.startupArea==='last'?rememberedWorkbench.workArea:preferences.startupArea;
 if(!areaSystem&&doc&&Object.hasOwn(areaViews,requestedArea))selectWorkArea(requestedArea);
 areaSystem?.sync();
+window.addEventListener('chromove-impact-saved',()=>void run(()=>refresh()));
 const visualHooks={
   read:()=>doc&&projectDocument(doc),refresh,
   viewport:()=>visibleDeliveryCamera()?deliveryViewport():null,

@@ -316,3 +316,25 @@ test('viewports restore a camera only for its project and keep recent views acro
   assert.equal(reopened.read('broken'),undefined);
   assert.equal(reopened.read('bad\ud800'),undefined);
 });
+
+test('failed decoration releases the editor before a workspace retry',()=>{
+  let fail=true,released=0;
+  const registry=createEditorRegistry({decorate(){if(fail)throw Error('decoration failed');}});
+  registry.register('viewport',()=>({dispose(){released++;}}));
+  assert.throws(()=>registry.create('viewport',{}),/decoration failed/);
+  assert.equal(registry.size,0);
+  assert.equal(released,1);
+  fail=false;
+  registry.create('viewport',{});
+  registry.dispose();
+  assert.equal(released,2);
+});
+
+test('a failing editor teardown does not leave a stale registered instance',()=>{
+  const registry=createEditorRegistry();
+  registry.register('viewport',()=>({dispose(){throw Error('cleanup failed');}}));
+  const editor=registry.create('viewport',{});
+  assert.throws(()=>editor.dispose(),/cleanup failed/);
+  assert.equal(registry.size,0);
+  assert.doesNotThrow(()=>editor.dispose());
+});

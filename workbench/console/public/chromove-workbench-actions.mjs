@@ -4,16 +4,7 @@ import {viewSettings} from './chromove-model-layers.mjs';
 
 import {catalog,plan} from './element-catalog.mjs';
 import {findElements,resolveHandle,gallery,feedback,batch,featureCode} from './element-assistant.mjs';
-export const extraTitles={
-  chromove_canvas_create:'新建素材画布',chromove_element_revise:'重排上次组合',
-  chromove_element_sheet:'查看元素图册',chromove_element_batch:'组合置入元素',chromove_canvas_view:'查看画布效果',
-  chromove_elements:'搜索元素',chromove_element_info:'读取元素参数',chromove_element_preview:'预览元素范围',chromove_element_place:'置入画布元素',
-  chromove_component:'编辑组件',chromove_save_plan:'保存设计版本',chromove_plan:'管理方案',chromove_copy_layer:'从方案复制图层',
-  chromove_gap:'检查部件间距',chromove_index:'读取清单',chromove_geometry:'查看网格坐标',chromove_edit_mesh:'编辑顶点、边或面',
-  chromove_uv:'重新布局 UV',chromove_stack:'管理图层',chromove_brush:'绘制笔触',
-  chromove_asset:'制作素材',chromove_view:'视觉复核',chromove_photo:'摄影棚拍摄',
-  chromove_poster:'生成海报画板',chromove_project:'工程操作',chromove_deliver:'渲染与导出'
-};
+export {extraTitles,readOnly} from './cli-assistant.mjs';
 const labels={extrude:'挤出',bevel:'倒角',inset:'内插面',loop:'环切',weld:'焊接',pack:'打包',unwrap:'展开',
   paint:'绘画',erase:'擦除',hide:'蒙版隐藏',reveal:'蒙版显示',rename:'重命名',group:'新建组',inside:'加入组',
   above:'上移至',below:'下移至',remove:'删除',duplicate:'复制',copy:'另存副本',backup:'工程归档',undo:'撤销',redo:'重做',
@@ -54,6 +45,7 @@ export function summary(scene,{args:a,name}){
   if(name==='chromove_uv')s+=' · 可能改变现有图案的位置';
   if(name==='chromove_photo'||name==='chromove_view')s='镜头 '+a.yaw+'° / '+a.pitch+'° · '+(a.size??512)+' px';
   if(name==='chromove_gap')s='只读测量 · '+a.pairs.length+' 对部件';
+  if(a.camera==='composition')s='涂装三视图 / Livery views / 3 方向 · +Z';
   if(a.camera==='turnaround')s='正交三视图 · 正面、右侧、背面 · 含当前贴图';
   if(name==='chromove_element_place'||name==='chromove_element_preview')s=(catalog[a.element]?.name['zh-CN']??('个人元素 #'+a.element))+' · 画布 '+(a.canvas+1);
   if(name==='chromove_element_batch'||name==='chromove_element_revise')s='画布 '+(a.canvas+1)+' · '+a.items.length+' 个元素 · 一次撤销';
@@ -125,6 +117,19 @@ export async function prepare(d,scene,{name,args},h){
     return {route:'assets',body:{name:args.label+'.png',data}};
   }
   if(name==='chromove_view'||name==='chromove_photo'){
+    if(name==='chromove_view'&&args.camera==='composition'){
+      const r=await fetch(root+'/visual/observe',{method:'POST',headers:{'X-Chromove-Workspace':'visual','Content-Type':'application/json'},
+        body:JSON.stringify({revision:d.revision,views:['front','front-left','front-right'],forward:'+z',size:1024,textureSize:1024,compact:true})});
+      if(!r.ok)throw Error('visual_failed');
+      const {contact,frames,warnings,revision}=await r.json();
+      if(!contact||revision!==d.revision||frames.length!==3||warnings?.length)throw Error('visual_incomplete');
+      const data=await fetch(root+'/visual/'+contact.id+'?png',{cache:'no-store'});
+      if(!data.ok)throw Error('visual_expired');
+      const blob=await data.blob();
+      return {image:await new Promise((resolve,reject)=>{
+        const reader=new FileReader();reader.onload=()=>resolve(reader.result);reader.onerror=reject;reader.readAsDataURL(blob);
+      })};
+    }
     if(name==='chromove_view'&&args.camera==='viewport')return {image:await h.capture()};
     const {camera,...settings}=args;
     return photo(d,settings,name==='chromove_view',paint,camera==='turnaround');
@@ -135,7 +140,7 @@ export async function prepare(d,scene,{name,args},h){
   if(result.revision!==d.revision)throw Error('操作修订号已变化');
   return result;
 }
-export const readOnly=n=>['chromove_element_sheet','chromove_canvas_view','chromove_elements','chromove_element_info','chromove_element_preview','chromove_index','chromove_view','chromove_geometry','chromove_gap'].includes(n);
+
 export const needsReview=({name,args})=>['chromove_element_sheet','chromove_canvas_view','chromove_gap','chromove_geometry','chromove_view','chromove_project','chromove_deliver','chromove_uv'].includes(name)||
   ['remove','detach','reset','open','delete'].includes(args.operation);
 export const separate=p=>['save-copy','backup','export-glb','export-textures','render'].includes(p.route);

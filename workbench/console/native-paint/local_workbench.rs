@@ -146,6 +146,17 @@ fn embedded_version() -> &'static str {
 fn patch_version(exe: &Path) -> Option<String> {
     let slot = exe.ancestors().nth(4)?;
     let build: Build = serde_json::from_value(read_json(&slot.join("build-info.json")).ok()?).ok()?;
+    // A locally integrated workspace keeps the original native host version.
+    // Only use it for a registered integration with the matching native build.
+    if let Some(dir) = slot.ancestors().nth(2).filter(|p| p.ends_with("Integration")) {
+        let dev = read_json(&dir.join("DEV.json")).ok()?;
+        if dev["nativeBuildId"] == build.build_id
+            && Uuid::parse_str(dev["candidate"].as_str()?).is_ok()
+            && dev["version"].as_str()?.strip_suffix("-dev") == Some(embedded_version())
+        {
+            return Some(build.version);
+        }
+    }
     if build.patch_base_version.as_deref()? != embedded_version()
         || slot.file_name()?.to_str()? != build.build_id
         || Uuid::parse_str(&build.build_id).is_err()

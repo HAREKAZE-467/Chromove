@@ -23,7 +23,7 @@ function choice(parent,label,items,value){
 }
 export function installPurpose(state){
   const panel=by('purpose-options'),action=by('purpose-save'),dialog=by('delivery-dialog');
-  let worker,waiting;
+  let worker,waiting,complete;
   // Reuse the existing job monitor. Cancellation only disconnects this download.
   dialog.addEventListener('delivery-update',()=>waiting?.check());
   function waitForPreview(id,revision,names){
@@ -38,7 +38,8 @@ export function installPurpose(state){
       ticket.check();
     });
   }
-  function stop(){
+  function stop(result){
+    complete?.(result);complete=null;
     waiting?.cancel();waiting=null;
     worker?.terminate();worker=null;
     panel.inert=false;by('export-types').inert=false;
@@ -165,18 +166,19 @@ export function installPurpose(state){
         const job=worker=new Worker(new URL('./chromove-purpose-worker.mjs',import.meta.url),{type:'module'});
         action.textContent='取消导出';panel.inert=true;by('export-types').inert=true;
         job.onerror=()=>{if(job===worker){stop();report.textContent='导出中断，请减少数量重试';}};
+        const done=new Promise(resolve=>{complete=resolve});
         job.onmessage=({data})=>{
           if(job!==worker)return;
           if(data.message){report.textContent=data.message;return;}
-          stop();
-          if(data.error){report.textContent=data.error;return;}
+          if(data.error){stop();report.textContent=data.error;return;}
           const latest=state().doc;
-          if(latest?.id!==id||latest.revision!==revision){report.textContent='工程已变化，请重新导出';return;}
+          if(latest?.id!==id||latest.revision!==revision){stop();report.textContent='工程已变化，请重新导出';return;}
           const a=element(panel,'a');a.href=URL.createObjectURL(data.blob);a.download=data.name;
           a.click();a.remove();setTimeout(()=>URL.revokeObjectURL(a.href),60000);
+          stop({bytes:data.blob.size});
           report.textContent='回读通过 · '+data.count+' 项 · '+data.name;
         };
-        job.postMessage(o);
+        job.postMessage(o);return done;
       }catch(e){stop();report.textContent=e.message;}
     };
   };

@@ -3,6 +3,13 @@ import {DISPLAY_VERSION} from './app-version.mjs';
 export const releaseVersion=DISPLAY_VERSION.replace(/-dev$/,'');
 export const guideKey='chromove.whats-new.'+releaseVersion;
 const releases={
+ '0.2.3':[
+  ['preview','直接编辑','Rust CLI 可找到本机工作台，按图层 ID 连续编辑。用 ai find 搜索动作，按需查看参数。','Direct editing','The Rust CLI locates the running workbench and edits layers by ID. Use ai find to look up actions as needed.','直接編集','Rust CLI で起動中のワークベンチに接続し、レイヤー ID を指定して連続編集できます。操作は ai find で検索できます。'],
+  ['preview','按需观察','复用相同视角的有效画面。常规预览 1024，精细布置可选 4K。导出精度保持不变。','Review on demand','Reuse current views. Preview at 1024 or choose 4K for precise placement. Export resolution stays unchanged.','必要なときに確認','同じ条件の画像を再利用します。通常は 1024、細かな配置には 4K を選べます。出力解像度は変わりません。'],
+  ['surface','跨板改稿','在表面选择中预览写入范围，核对共享 UV 和受保护层。用母版同步调整两块板上的编号。','Edit across panels','Preview affected surfaces, shared UVs and protected layers. Edit a master to update numbers on linked panels.','パネルをまたぐ編集','書き込み範囲、共有 UV、保護レイヤーを確認し、マスターから複数のパネルの番号を更新できます。'],
+  ['preview','导出与回读','可接收导出请求，确认内容后再生成文件。用绑定清单和基准包对照 BLK、DDS 和模型画面。','Export and inspect','Review requested exports before creating files. Use bindings and a reference to compare BLK, DDS mip levels and model views.','出力と確認','依頼内容を確認してから出力できます。割り当てと基準データで BLK、DDS、モデルを比較できます。'],
+  ['update','资源与迁移','在导出工程中查看引用，补回缺失的原图。只勾选需要随工程带走的观察图。','Dependencies','Check references in project export, restore missing originals and select the observations to carry with your project.','リソースと移行','プロジェクトの出力画面で参照を確認し、欠けた元画像を復元できます。移行する観察画像だけを選択してください。']
+ ],
  '0.2.2':[
   ['preview','视觉检查','打开「视图 → 视觉检查」，观察模型、画布和贴图。选择载具方向和机位，批量拍摄或放大局部。','Visual inspection','Open View → Visual inspection to review models, canvases and textures. Choose a heading and cameras for a contact sheet or detail view.','ビジュアルチェック','「表示 → ビジュアルチェック」でモデル、キャンバス、テクスチャを確認。向きと視点を選び、一覧や細部を撮影できます。'],
   ['surface','同机位对照','设为基准后改稿，再按相同参数复拍。查看明度、细节分布和差异位置。所有检查可离线使用。','Matched comparisons','Set a reference and reshoot after editing. Check luminance, detail distribution and where pixels changed, even offline.','同じ視点で比較','基準を設定し、編集後に再撮影。明るさ、細部の分布、変更箇所をオフラインでも確認できます。'],
@@ -79,6 +86,10 @@ export function releaseFor(version,lang='zh-CN'){
  return (Object.hasOwn(releases,version)?releases[version]:[]).map(row=>({icon:row[0],title:row[i],text:row[i+1]}));
 }
 const details={
+ '0.2.3':{
+  intro:'适用于 Windows x64 的 0.2.0、0.2.1 和 0.2.2。保存工程后从设置检查更新，安装后重启。',
+  tips:'共享 UV 可能同时影响多个表面。请先检查预览并备份工程。回读不验证游戏客户端显示，迁移包可能包含私有素材。'
+ },
  '0.2.2':{intro:'适用于 0.2.0 和 0.2.1。保存工程后从设置检查更新，或在更新面板导入离线 .arcpatch，重启生效。',tips:'局部检查不改变输出尺寸。视觉建议仅供参考。请在接受候选前核对共享 UV 和重要表面。'},
  '0.2.1':{
   intro:'已安装 0.2.0 的用户可从「设置 → 检查更新」获取增量补丁。请先保存工程，更新后重启。离线安装时，在同一面板选择「导入离线更新」，打开 .arcpatch 文件。',

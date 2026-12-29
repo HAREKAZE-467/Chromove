@@ -214,6 +214,8 @@ export async function prepareTextureSetMaps(doc,request,registered){
 }
 // One server-issued id identifies all recipients of a world-space layer.
 // Expansion runs before slot seeding, but writes stay in a single commitCurrent.
+export const mergeChannels=Symbol('mergeChannels');
+export const batchId=Symbol('batchId');
 const surfaceId=Symbol('surfaceId');
 // The wire limit counts user commands, never the number of materials in one
 // surface gesture. Only this server can mark its expanded recipient list.
@@ -253,7 +255,7 @@ function updateRecipients(doc,edit,names,compact){
   }
   if(doc.paint.textureSets&&!Object.keys(doc.paint.textureSets).length)delete doc.paint.textureSets;
 }
-function installSlotSeeds(doc,seeds){
+export function installSlotSeeds(doc,seeds){
   if(!seeds)return;
   const files=Array.from(seeds.slots.values(),({directory,paint})=>[directory,Object.keys(paint.assets)]);
   if(!installProjectSlotAssets(projectDir(doc.id),path.basename(seeds.folder),files))
@@ -330,7 +332,7 @@ function applyTextureSet(doc,operation,compact,seeds,registered,created){
   const {name,edit}=operation;
   const primary=processTextureSets({action:'edit',primary:doc.source.material,command:{keys:patchKeys(operation),name,
     editOp:edit?.op,imageAction:edit?.action}});
-  const operationId=operation[surfaceId];
+  const operationId=operation[surfaceId]??operation[batchId];
   function applySlotEdit(target){
     if(edit.op==='instance'){
       fields(edit,['op','id','sourceSet']);
@@ -566,6 +568,8 @@ function componentKeys(current,values){
     JSON.stringify(current[k])===JSON.stringify(values[k])?[]:[k]);
 }
 
+// Prepared text comes from the local glyph renderer, never from a JSON property.
+export const renderedStyle=Symbol('renderedStyle');
 function applyOperations(next,operations,registered,{compact=false,textureSeeds,created,replica=false,issuedId,root=next}={}){
   if(!Array.isArray(operations)||!operations.length||!allowedCommands(operations))throw Error('需要 1–128 条制作命令');
   const p=next.paint,reproject=[];
@@ -678,7 +682,7 @@ function applyOperations(next,operations,registered,{compact=false,textureSeeds,
       continue;
     }
     if(op==='add'||op==='addMasked'||op==='group'){
-      const grouping=op==='group',newId=issuedId??crypto.randomUUID();
+      const grouping=op==='group',newId=issuedId??o[batchId]??crypto.randomUUID();
       const placement=o.placement===null?{}:o.placement;
       const edit=editMaterialProperties(grouping?'materialGroup':'materialAdd',p.layers,{
         ids:grouping?(o.ids===undefined?[id]:o.ids):undefined,newId,
@@ -702,6 +706,7 @@ function applyOperations(next,operations,registered,{compact=false,textureSeeds,
         edit.fields.strokes=[stroke];
       }
       for(const index of edit.plan.selected??[])p.layers[index].parentId=newId;
+      if(o[renderedStyle])edit.fields.text=o[renderedStyle];
       p.layers.splice(edit.plan.index,0,edit.fields);
       created?.push(edit.fields);
       continue;
@@ -793,12 +798,16 @@ function applyOperations(next,operations,registered,{compact=false,textureSeeds,
     }
     if(op==='update'){
       const current=p.layers.find(layer=>layer.id===id);
+      if(o[mergeChannels]&&current){
+        for(const key of ['values','channels'])patch[key]={...current[key],...patch[key]};
+      }
       const {plan,fields:values}=editMaterialProperties('materialUpdate',p.layers,{targetId:id},patch,current);
       const item=p.layers[plan.index];
       if(plan.clearText)delete item.text;
       if(plan.reproject)reproject.push(item.id);
       const keys=!next.textureSetName&&p.designSystem?.groups?.length?componentKeys(item,values):[];
       Object.assign(item,values);
+      if(o[renderedStyle])item.text=o[renderedStyle];
       const peers=!next.textureSetName&&p.designSystem?.tileLinks?.find(g=>g.includes(id));
       if(peers){
         if(item.fillProjection?.mode&&item.fillProjection.mode!=='uv')throw Error('更改投影前请先解除平铺联动');
@@ -977,7 +986,7 @@ export async function previewDrawing(doc,body){
   });
 }
 
-async function applyGlobalStyle(doc,body,receipt){
+async function applyGlobalStyle(doc,body,receipt,batch){
   const {revision,operations}=body;
   if(revision!==doc.revision)throw revisionError(doc);
   if(operations.length!==1||body.strokeRequestId!==undefined)throw Error('全局样式须单独提交');
@@ -995,6 +1004,7 @@ async function applyGlobalStyle(doc,body,receipt){
       });
     }
     const saved=commit(doc.id,revision,next=>{
+      batch?.prepare(next);
       if(plan.operations.length)applyOperations(next,plan.operations);
       for(const {id,documentId,style,png,origin} of rendered){
         const layers=documentId?next.paint.imageDocuments[documentId].layers:next.paint.layers;
@@ -1005,6 +1015,7 @@ async function applyGlobalStyle(doc,body,receipt){
       }
       next.paint.designSystem={...next.paint.designSystem,styles:plan.styles};
       validate(next);
+      if(batch){admitEdits(doc,next,revision,{});batch.record(doc,next)}
       for(const {png} of rendered)ensurePaintAsset(doc,png);
       return next;
     },[{op:'globalStyle',ids:bindings.map(b=>b.id)}]);
@@ -1014,8 +1025,8 @@ async function applyGlobalStyle(doc,body,receipt){
 }
 
 // CLI receipts identify the actual inserted layers, including duplicate names and seeded slots.
-export async function runPaintCommands(doc,body,{receipt=false,deferred=false}={}){
-  if(Array.isArray(body.operations)&&body.operations.some(o=>o?.op==='globalStyle'))return applyGlobalStyle(doc,body,receipt);
+export async function runPaintCommands(doc,body,{receipt=false,deferred=false,batch}={}){
+  if(Array.isArray(body.operations)&&body.operations.some(o=>o?.op==='globalStyle'))return applyGlobalStyle(doc,body,receipt,batch);
   if(receipt&&Array.isArray(body.operations)&&body.operations.some(o=>o?.op==='fittedText'))
     return drawWithLabels(doc,body);
   const glb=doc.source.format==='glb';
@@ -1037,7 +1048,7 @@ export async function runPaintCommands(doc,body,{receipt=false,deferred=false}={
   const created=receipt?[]:undefined;
   const changes=receipt==='design'?[]:undefined;
   try{
-    const saved=editPaint(usesScene?read(doc.id):doc,body,registered,seeds,{deferred:deferred&&!receipt,created,changes});
+    const saved=editPaint(usesScene?read(doc.id):doc,body,registered,seeds,{deferred:deferred&&!receipt,created,changes,batch});
     return receipt?{revision:saved.revision,createdLayers:created,...(changes?{changes}:{})}:saved;
   }finally{
     if(seeds)await fsp.rm(seeds.folder,{recursive:true,force:true});
@@ -1066,11 +1077,13 @@ export function editPaint(doc,{revision,operations,strokeRequestId,confirmedRepl
   if(doc.revision!==revision)throw revisionError(doc);
   return commitCurrent(doc,revision,next=>{
     const context={compact:true,textureSeeds,created:options.created};
+    options.batch?.prepare(next);
     const edited=applyBatches(next,operations,registered,context);
     if(confirmedReplacements!==undefined&&(!Array.isArray(confirmedReplacements)||confirmedReplacements.length>128))
       throw Error('原稿替换确认无效');
     const changes=admitEdits(doc,edited,revision,{confirmedReplacements});
     options.changes?.push(...changes);
+    options.batch?.record(doc,edited);
     installSlotSeeds(doc,textureSeeds);
     if(receipt)edited.strokeSaveReceipts=processStrokeQueue({check:'appendReceipt',receipt,receipts:next.strokeSaveReceipts??[]});
     return edited;
@@ -1297,6 +1310,31 @@ async function withPaintAssetStage(doc,consume){
   finally{await fsp.rm(stage,{recursive:true,force:true});}
 }
 
+// Stage generated artwork through the same native decoder as uploaded PNGs.
+export async function withDesignAssets(doc,signal,work){
+  return withPaintAssetStage(doc,async stage=>{
+    const folder=path.join(stage,'prepared'),files=new Map();
+    await fsp.mkdir(folder);
+    async function prepare(bytes,name){
+      return withPaintAssetStage(doc,async scratch=>{
+        const asset=await runAssetIntake(['prepare-binary-png',scratch],[bytes],{signal});
+        const png=stagedPaintAsset(doc,stage,asset,name);
+        if(!files.has(asset.id)){
+          await fsp.copyFile(path.join(scratch,'prepared',png.entry.file),path.join(folder,png.entry.file));
+          files.set(asset.id,png);
+        }
+        return asset.id;
+      });
+    }
+    return work(prepare,next=>{
+      for(const {entry} of files.values())next.paint.assets[entry.id]??=entry;
+      return ()=>{
+        const records=[...files.values()].map(({entry,existing})=>[entry.id,entry.file,!!existing]);
+        if(records.length&&!publishProjectPreparedAssets(projectDir(doc.id),path.basename(stage),records))throw Error('invalid_asset');
+      };
+    });
+  });
+}
 function stagedPaintAsset(doc,stage,asset,name){
   return {...describePaintAsset(doc,asset,name),staging:path.basename(stage)};
 }

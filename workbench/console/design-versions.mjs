@@ -10,8 +10,8 @@ const keys=['layers','base','baseChannels','imageDocuments','materials','brushes
   'surfaceBindings','uvTransfers','textureSets','sourceMaterials','textureLayout',
   'surfaceSelections','surfaceDesigns'];
 function snapshot({paint,source}){
-  const {groups,styles,tileLinks}=paint.designSystem??{};
-  return structuredClone({groups,styles,tileLinks,uv:source.uvSha256,material:source.material,
+  const {groups,styles,tileLinks,boards,surfaceRanges}=paint.designSystem??{};
+  return structuredClone({groups,styles,tileLinks,boards,surfaceRanges,uv:source.uvSha256,material:source.material,
     ...Object.fromEntries(keys.filter(k=>Object.hasOwn(paint,k)).map(k=>[k,paint[k]]))});
 }
 const validName=value=>{
@@ -44,7 +44,7 @@ export function changeVersion(doc,op,created){
     for(const k of keys){
       if(Object.hasOwn(state,k))p[k]=state[k];else delete p[k];
     }
-    for(const k of ['groups','styles','tileLinks']){
+    for(const k of ['groups','styles','tileLinks','boards','surfaceRanges']){
       if(state[k])system[k]=state[k];else delete system[k];
     }
     delete item.state;

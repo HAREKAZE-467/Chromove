@@ -119,6 +119,10 @@ export function frameScene(scene,options,current){
   const [x,y,cw,ch]=crop;
   camera.setViewOffset(aspect,1,x*aspect,y,cw*aspect,ch);
   camera.updateMatrixWorld();
+  if(subject){
+    const projection=new T.Matrix4().multiplyMatrices(camera.projectionMatrix,camera.matrixWorldInverse);
+    check(new T.Frustum().setFromProjectionMatrix(projection).intersectsBox(bounds),'visual_subject_outside');
+  }
   const ratio=aspect*cw/ch;
   const width=Math.max(1,Math.round(size*Math.min(1,ratio))),height=Math.max(1,Math.round(size/Math.max(1,ratio)));
   return {camera,width,height,record:{projection,eye:position.toArray(),target:target.toArray(),up:up.toArray(),

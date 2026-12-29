@@ -72,8 +72,7 @@ test('bridge permits only scoped tool RPC; disables inherited MCP and verifies a
   const [first,second]=requests.filter(q=>q.method==='thread/start');
   assert.equal(first.params.config.features.image_generation,false);
   assert.deepEqual(first.params.dynamicTools.map(t=>t.name).sort(),[
-    'asset','brush','build','component','context','copy_layer','decal','deliver','edit_mesh','gap','geometry','image','index','layer','loft',
-    'mesh','paint','pattern','photo','plan','poster','project','save_plan','scene','stack','transform','uv','view','view_check'].map(k=>'chromove_'+k));
+    'call','checked_call','context','discover','image','pattern','selected','view_check'].map(k=>'chromove_'+k));
   await bridge.reviewView('turn-1','data:image/jpeg;base64,/9j/2Q==');
   const view=requests.at(-1);
   assert.equal(view.method,'turn/steer');assert.equal(view.params.threadId,'t2');

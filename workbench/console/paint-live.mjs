@@ -109,7 +109,7 @@ export function livePaint(config,options={}){
     const hasInputs=Object.keys(files??{}).length||Object.keys(assets??{}).length;
     const verifyInputs=hasInputs?signal=>detailInputsQueue.submit({source:{files},assets},{signal}):undefined;
     const detailOptions={...options,verifyInputs};
-    if(options.gzip&&config.liveFormat==='pbr8'&&config.liveResolution===4096&&!config.imageDocumentId)
+    if(options.gzip&&config.liveFormat==='pbr8'&&config.liveResolution===4096&&!config.imageDocumentId&&!options.bypass)
       return detailCache.read(config,detailOptions,livePaintDetail);
     if(options.savedFrame&&options.outputChunks&&config.imageDocumentId&&config.liveResolution===4096){
       clearTimeout(expireFrame);expireFrame=setTimeout(clearFrames,30000).unref();

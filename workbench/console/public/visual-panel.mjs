@@ -120,7 +120,7 @@ export function openVisual(hooks,observe){
     $('hint').textContent=[hit&&[hit.surface,hit.slot,hit.uv?.map(n=>n.toFixed(3)).join(', ')].filter(Boolean).join(' · '),
       t('单击画面补拍局部|Click for a detail shot|画像をクリックして拡大')].filter(Boolean).join('\n');
   }
-  function show({frames,contact,ms}){
+  function show({frames,contact,ms,warnings=[]}){
     active=frames;
     const items=[...frames,...contact?[contact]:[]];
     $('strip').replaceChildren(...items.map(x=>{
@@ -128,7 +128,8 @@ export function openVisual(hooks,observe){
       b.append(im,t(x.meta.view)+' · r'+x.revision);b.onclick=()=>display(x);return b;
     }));
     display(contact||frames[0]);$('pin').disabled=!frames.length;
-    if(ms)notice(ms+' ms');
+    if(warnings.length)notice(warnings.map(w=>t(w.view)+' · '+t('画面无效，可改用|No visible surface. Try|対象が見えません。別の視点')+' '+w.alternatives.map(t).join(' / ')).join(' · '));
+    else if(ms)notice(ms+' ms');
   }
   function sync(s){
     state=s;
@@ -152,7 +153,14 @@ export function openVisual(hooks,observe){
   const shoot=q=>job(async signal=>show(await observe(q,signal)));
   $('capture').onclick=()=>shoot(config());
   $('stop').onclick=()=>controller?.abort();
-  $('pin').onclick=()=>pin(current?.meta.metrics?[current]:active);
+  $('pin').onclick=()=>job(async signal=>{
+    const items=current?.meta.metrics?[current]:active;
+    if(!items.length)return;
+    const url='/api/projects/'+id+'/visual?pin='+items.map(x=>x.id).join(',');
+    const res=await fetch(url,{method:'POST',signal,headers:{'Content-Type':'application/octet-stream','X-Chromove-Workspace':'visual'}});
+    if(!res.ok)throw Error(String(res.status));
+    pin(items);
+  });
   $('reshoot').onclick=()=>shoot({before:baseline.map(x=>x.id)});
   $('image').onclick=e=>{
     const m=current.meta;
@@ -183,8 +191,8 @@ export function openVisual(hooks,observe){
   $('auto').onclick=()=>job(async signal=>{
     const provider=visionModel();
     if(!provider)throw Error(t('请先在创作助手连接可看图的 Codex|Connect a vision model in Assistant|アシスタントで画像対応の Codex に接続してください'));
-    if(!confirm(t('将目标、可写层参数、模型实拍和 UV 发送给 Codex，最多 3 次计费用量。允许自动修改、保留或撤销本轮候选？|Send goal, editable layer parameters, renders and UV to Codex for up to 3 metered calls? Allow editing, keeping or undoing this round?|目標、編集可能な設定、撮影画像と UV を Codex に送信します。最大 3 回の従量課金と、候補の自動編集・採用・取り消しを許可しますか？')+'\n'+provider.model)){notice('');return}
-    const views={...config(),kind:'model',size:1024};
+    if(!confirm(t('画面可能包含私有素材。停止后再次发送需重新确认。将目标、可写层参数、模型实拍和 UV 发送给 Codex，最多 3 次计费用量。允许自动修改、保留或撤销本轮候选？|Images may show private assets. Stopping ends this permission. Send goal, editable layer parameters, renders and UV to Codex for up to 3 metered calls? Allow editing, keeping or undoing this round?|画像に非公開素材が含まれる場合があります。停止すると許可が終了します。目標、編集可能な設定、撮影画像と UV を Codex に送信します。最大 3 回の従量課金と、候補の自動編集・採用・取り消しを許可しますか？')+'\n'+provider.model)){notice('');return}
+    const views={...config(),kind:'model',size:1024,...(+value('size')===4096?{textureSize:4096}:{})};
     if(!views.views||views.views.length<2)views.views=[...new Set([views.views?.[0]||'player','front-left','front-right','top'])];
     views.views=views.views.slice(0,5);
     await iterate({id,state,observe,views,signal,provider,progress(s,shot,message){sync(s);show(shot);if(message)notice(message)}});

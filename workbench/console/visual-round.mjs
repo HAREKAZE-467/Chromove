@@ -3,6 +3,9 @@
 import {createHash,randomUUID} from 'node:crypto';
 import {isDeepStrictEqual as equal} from 'node:util';
 import {read,commitCurrent} from './store.mjs';
+import {impactPreview,rectangles} from './surface-impact.mjs';
+import {maskStrokes,rememberRange} from './surface-write.mjs';
+import {inspectRange,validBox} from './surface-range.mjs';
 import {changeVersion} from './design-versions.mjs';
 import {admitEdits} from './design-objects.mjs';
 import {applyDraftOperations,validateProjectPaint,withRenderedText,ensurePaintAsset,withDraftFonts} from './paint.mjs';
@@ -50,13 +53,14 @@ function intersects(first,second){
   return l<u&&r>x&&t<v&&b>y;
 }
 function scopeOf(doc,scope={}){
-  fields(scope,['slot','rect','protectedRects','layerIds','allowAdd','assetIds']);
+  fields(scope,['slot','rect','protectedRects','layerIds','allowAdd','assetIds','selectionId']);
   const {slot=doc.source.material,rect:area=whole,protectedRects=[],layerIds=[],allowAdd=false,assetIds=[]}=scope;
   check(slot===doc.source.material||Object.hasOwn(doc.paint.textureSets??{},slot),'round_slot');
   check(typeof slot==='string'&&typeof allowAdd==='boolean'&&[layerIds,assetIds,protectedRects].every(a=>Array.isArray(a)&&a.length<=256),'round_scope');
   const ids=new Set(stack(doc,slot).layers.map(l=>l.id));
   check(layerIds.every(id=>ids.has(id))&&assetIds.every(id=>typeof id==='string'&&Object.hasOwn(doc.paint.assets,id)),'round_scope');
-  return {slot,layerIds,allowAdd,assetIds,rect:inside(area),protectedRects:protectedRects.map(inside)};
+  if(scope.selectionId!==undefined)check(typeof scope.selectionId==='string'&&!!scope.selectionId,'round_selection');
+  return {slot,layerIds,allowAdd,assetIds,...(scope.selectionId?{selectionId:scope.selectionId}:{}),rect:inside(area),protectedRects:protectedRects.map(inside)};
 }
 const stack=(doc,slot)=>slot===doc.source.material?doc.paint:doc.paint.textureSets?.[slot];
 const binding=doc=>digest([doc.source.material,doc.source.uvSha256,doc.source.files,doc.modeling?.steps]);
@@ -80,6 +84,12 @@ function describe(doc,slot,l){
     const [w,h]=size(paint.assets[l.image],l.rotation??0,l.uvScale).map(v=>v*l.scale);
     return {...common,rect:[l.x-w/2,l.y-h/2,w,h],rotation:l.rotation??0,
       ...l.text?{type:'text',text:l.text.content,color:l.text.color}:{type:'image',image:l.image}};
+  }
+  const boxes=l.maskStrokes?.length>1&&rectangles(l,4096);
+  if(boxes&&l.channels?.color){
+    const x=Math.min(...boxes.map(b=>b[0])),y=Math.min(...boxes.map(b=>b[1]));
+    const w=Math.max(...boxes.map(b=>b[0]+b[2]))-x,h=Math.max(...boxes.map(b=>b[1]+b[3]))-y;
+    return {...common,type:'shape',shape:'rect',rect:[x,y,w,h].map(n=>n/4096),color:l.values.color,clipped:true};
   }
   const mark=markingLayer(l,paint,slot);
   if(l.kind==='fill'&&l.channels?.color&&l.maskStrokes?.length===1&&mark&&!mark.blocked&&
@@ -128,7 +138,7 @@ function prepare(doc,r,edits,parts){
       tasks.push(...group.tasks);
       continue;
     }
-    fields(item,['type','id','rect','shape','name','text','color','image','font','rotation','mirrorX','mirrorY','position','mark']);
+    fields(item,['type','id','rect','shape','name','text','color','image','font','rotation','mirrorX','mirrorY','position','mark','material']);
     const updating=item.type==='update';
     check(updating||(!item.id&&['shape','text','image'].includes(item.type)),'round_edit');
     check(updating||r.scope.allowAdd,'round_add',403);
@@ -142,16 +152,24 @@ function prepare(doc,r,edits,parts){
     check(type!=='other','round_unsupported');
     const box=rect(item.rect??layer?.rect);
     const footprints=layer?[box,layer.rect]:[box];
-    if(footprints.some(b=>!contains(r.scope.rect,b)||r.scope.protectedRects.some(p=>intersects(p,b)))){
+    const guarded=r.scope.selectionId||footprints.some(b=>r.scope.protectedRects.some(p=>intersects(p,b)));
+    const precise=type==='shape'&&!parts&&!item.mark&&['rect','plate'].includes(item.shape??layer?.shape??'rect');
+    if(footprints.some(b=>!contains(r.scope.rect,b))||guarded&&!precise||layer?.clipped&&!guarded){
       skipped.push({index,id:old?.id,code:'protected_uv'});
       continue;
     }
     const name=label(item.name??old?.name??item.text??item.shape??type);
     const ink=type!=='image'&&color(item.color??layer?.color??'#ffffff');
     const part=parts?.[index];
-    const task={index,type,old,name,box,position:item.position,opacity:part?.opacity};
+    if(item.material!==undefined){
+      fields(item.material,['metallic','roughness']);
+      check(!guarded&&type==='shape'&&!old&&Object.values(item.material).every(n=>Number.isFinite(n)&&n>=0&&n<=1),'round_material');
+    }
+    const task={index,type,old,name,box,guarded,ink,position:item.position,opacity:part?.opacity,material:item.material};
     check(!item.position||(!old&&['top','bottom'].includes(item.position)),'round_position');
-    if(type==='fill'){
+    if(guarded){
+      task.op=old?{op:'update',id:old.id,patch:{name,values:{...old.values,color:ink}}}:null;
+    }else if(type==='fill'){
       check(!item.rect&&!item.shape,'round_fill');
       task.op={op:'update',id:old.id,patch:{name,values:{...old.values,color:ink}}};
     }else if(type==='shape'&&(part?.polygon||layer?.shape==='polygon'&&!item.shape)){
@@ -199,6 +217,34 @@ function prepare(doc,r,edits,parts){
   check(tasks.length<=64,'round_batch');
   return {tasks,skipped};
 }
+async function protectTasks(doc,r,tasks,skipped,signal){
+  const {slot,selectionId,protectedRects}=r.scope;
+  const px=a=>a.map(n=>n*4096);
+  const guards=protectedRects.map(px);
+  const candidates=tasks.filter(t=>t.guarded),items=[],positions=new Map();
+  for(const t of candidates){
+    const old=t.old?rectangles(t.old,4096):[];
+    const box=px(t.box);
+    if(!old||!validBox(box,4096)||!guards.every(g=>validBox(g,4096)))continue;
+    positions.set(t,items.length);
+    items.push({slot,box,old,layerId:t.old?.id,color:t.ink,guards:items.length?[]:guards});
+  }
+  const query={selectionId,onlySelection:true,revision:doc.revision,items};
+  const plan=!items.length?null:selectionId?await impactPreview(doc,query,signal):
+    inspectRange({items,atlasOnly:true,faces:[],selection:[]});
+  for(let i=tasks.length-1;i>=0;i--){
+    const t=tasks[i];
+    if(!t.guarded)continue;
+    const result=plan?.items[positions.get(t)];
+    if(!result||!result.writable||result.unknown||t.old&&result.excluded&&t.ink!==t.old.values.color){
+      skipped.push({index:t.index,id:t.old?.id,code:'protected_uv'});tasks.splice(i,1);continue;
+    }
+    if(selectionId)t.range={plan,query};
+    t.masks=maskStrokes(result,4096);
+    check(t.masks.length,'round_empty_move');
+    if(!t.old)[t.op]=markEdits({targets:[{plan:{stroke:t.masks[0]}}],title:t.name,color:t.ink});
+  }
+}
 function paintOp(task){
   if(task.op)return task.op;
   const {axes,rotation,entry,old,name,box:[left,top,w,h]}=task;
@@ -238,6 +284,10 @@ function draw(before,doc,r,tasks,pngs){
     const layer=top.layers.find(l=>l.id===id);
     check(layer,'round_layer');
     if(task.style)layer.text=task.style;
+    for(const [key,value] of Object.entries(task.material??{})){
+      layer.values[key]=value;layer.channels[key]=true;
+    }
+    if(task.masks)layer.maskStrokes=task.masks;
     if(task.stroke)layer.maskStrokes=[task.stroke];
     if(task.opacity!==undefined)layer.opacity=task.opacity;
     if(!task.old){
@@ -247,9 +297,13 @@ function draw(before,doc,r,tasks,pngs){
     }
     check(!layerLockOwner(top.layers,layer),'round_locked',423);
     const actual=describe(doc,slot,layer).rect;
-    check(actual&&contains(task.box,actual),'round_overflow');
+    check(task.masks||actual&&contains(task.box,actual),'round_overflow');
     affected.add(id);
-    if(!r.originals.some(record=>record.id===id))r.originals.push({id,prior:task.old});
+    if(!r.originals.some(record=>record.id===id)){
+      const range=before.paint.designSystem?.surfaceRanges?.find(s=>s.slot===slot&&s.layerId===id);
+      r.originals.push({id,prior:task.old,...(range?{range}:{})});
+    }
+    if(task.range)rememberRange(doc,slot,id,task.range.plan,task.range.query);
   }
   if(bottom.length)top.layers=[...top.layers.filter(l=>bottom.includes(l.id)),...top.layers.filter(l=>!bottom.includes(l.id))];
   // Reject component propagation and collateral changes even when an underlying
@@ -273,7 +327,7 @@ function protectHuman(doc,r){
 function undo(doc,r){
   const target=stack(doc,r.scope.slot),preserved=[];
   protectHuman(doc,r);
-  for(const {id,prior} of r.originals){
+  for(const {id,prior,range} of r.originals){
     const i=target.layers.findIndex(l=>l.id===id);
     const layer=target.layers[i];
     if(!layer||r.protectedIds.includes(id)||layerLockOwner(target.layers,layer)||linked(doc.paint,layer)){
@@ -282,6 +336,12 @@ function undo(doc,r){
     }
     if(prior)target.layers[i]=prior;
     else target.layers.splice(i,1);
+    const system=doc.paint.designSystem;
+    if(system.surfaceRanges){
+      system.surfaceRanges=system.surfaceRanges.filter(s=>s.slot!==r.scope.slot||s.layerId!==id);
+      if(range)system.surfaceRanges.push(range);
+      if(!system.surfaceRanges.length)delete system.surfaceRanges;
+    }
   }
   validateProjectPaint(doc);
   r.phase='undone';
@@ -310,7 +370,7 @@ function record(doc,r,body,signature,result){
     if(evidence.view)event.evidence.view=label(evidence.view,128);
     if(evidence.note)event.evidence.note=label(evidence.note,2048);
   }
-  if(action==='apply')event.changed=body.edits.filter((e,i)=>e.id&&!result.skipped.some(x=>x.index===i)).map(e=>e.id);
+  if(action==='apply'||action==='begin')event.changed=body.edits.filter((e,i)=>e.id&&!result.skipped.some(x=>x.index===i)).map(e=>e.id);
   r.history.push(event);
   if(!r.pendingHuman){
     const permitted=new Set([...r.scope.layerIds,...r.owned]);
@@ -326,9 +386,10 @@ export async function visualRound(id,body={},{canCommit=()=>true,signal}={}){
   const rounds=journal(doc),current=rounds.find(r=>r.roundId===roundId);
   if(action==='status'){
     check(!roundId||current,'round_missing',404);
-    return status(doc,current??rounds.findLast(r=>r.planId===activePlan(doc)));
+    const selected=current??(requestId?rounds.find(r=>r.history.some(e=>e.requestId===requestId)):rounds.findLast(r=>r.planId===activePlan(doc)));
+    return status(doc,selected);
   }
-  check(['start','apply','pause','resume','takeover','undo','keep','evidence'].includes(action),'round_action');
+  check(['begin','start','apply','pause','resume','takeover','undo','keep','evidence'].includes(action),'round_action');
   check(typeof requestId==='string'&&/^[\w.:-]{1,128}$/.test(requestId),'round_request_id');
   const signature=digest(body);
   for(const r of rounds){
@@ -339,7 +400,8 @@ export async function visualRound(id,body={},{canCommit=()=>true,signal}={}){
     }
   }
   check(doc.revision===revision,'round_revision',409);
-  if(action==='start'){
+  const starting=action==='start'||action==='begin';
+  if(starting){
     check(!rounds.some(r=>!terminal(r.phase)&&r.planId===activePlan(doc)),'round_busy',409);
   }else{
     check(current&&current.planId===activePlan(doc),'round_inactive',409);
@@ -352,7 +414,15 @@ export async function visualRound(id,body={},{canCommit=()=>true,signal}={}){
     if(action==='keep')check(current.lastRevision===revision&&!current.pendingHuman,'round_human',409);
     check(current.history.length<128||['undo','keep','pause','takeover','resume'].includes(action),'round_limit');
   }
-  const {tasks,skipped}=action==='apply'?prepare(doc,current,body.edits):{tasks:[],skipped:[]};
+  // Resolve the initial edit against the parent. Fork only inside commitCurrent.
+  const author=action==='begin'?{scope:scopeOf(doc,body.scope),owned:[],protectedIds:[]}:current;
+  const {tasks,skipped}=action==='apply'||action==='begin'?prepare(doc,author,body.edits):{tasks:[],skipped:[]};
+  if(tasks.some(t=>t.guarded))await protectTasks(doc,author,tasks,skipped,signal);
+  if(body.evidence?.revision===revision&&/^[a-f0-9-]{36}$/.test(body.evidence.id)){
+    const {pinEvidence}=await import('./visual-evidence.mjs');
+    const ids=[body.evidence.id,...(String(body.evidence.note??'').match(/[a-f0-9-]{36}/g)??[]).slice(0,12)];
+    await pinEvidence(id,ids,true);
+  }
   return withDraftFonts(doc,tasks,installFonts=>stage(doc,tasks,0,new Map(),pngs=>{
     signal?.throwIfAborted();
     check(canCommit(),'round_takeover',409);
@@ -361,9 +431,10 @@ export async function visualRound(id,body={},{canCommit=()=>true,signal}={}){
     const result={created:[],skipped};
     let targetId;
     const saved=commitCurrent(latest,revision,next=>{
-      const r=action==='start'?start(next,body):journal(next).find(item=>item.roundId===roundId);
+      const r=starting?start(next,body):journal(next).find(item=>item.roundId===roundId);
       targetId=r.roundId;
       switch(action){
+        case 'begin':
         case 'apply':
           installFonts(next);
           result.created=draw(latest,next,r,tasks,pngs);

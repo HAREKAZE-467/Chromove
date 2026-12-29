@@ -1105,6 +1105,44 @@ export function createPaintModeling(report, project = {}) {
     const task=saveDraft([...undo,step],[],false);
     trackOperation(task);
   }
+  // Compute a command from the actual editor selection, then restore the preview.
+  // The service commits through the normal revision-checked model endpoint.
+  function studioPlan({operation,values,proportional,rail=0,factor,layout,kind}){
+    if(!active||!object||gesture||saving||pendingOperation||!context.modelSha256||
+      [...selectedObjects].some(o=>itemLocks(o.userData.modelingId)))throw Error('model_locked_or_busy');
+    root.updateMatrixWorld(true);
+    let steps;
+    if(mode==='object'&&operation==='reset'){
+      steps=clearObjectTransforms(root,selectedObjects,kind,itemLocks,project.rotationOrder?.()||'XYZ');
+    }else if(mode==='object'&&['ground','arrange'].includes(operation)){
+      try{
+        steps=arrangeObjects({nodes:visibilityState.hierarchyTargets(selectedObjects,false),active:object,locks:itemLocks,
+          valid:()=>true,redraw:()=>{},commit:rows=>rows,ground:operation==='ground',layout:operation==='arrange'?layout:undefined});
+      }finally{replay()}
+    }else if(operation==='slide'){
+      if(!canSmooth()||element==='face')throw Error('select_vertices_or_edges');
+      const plan=deformation(element==='edge'?'edgeSlide':'vertexSlide');
+      try{
+        if(!plan.rails.length||plan.rails.some(paths=>!paths[rail]))throw Error('slide_rail_unavailable');
+        plan.slide(new Uint32Array(plan.rails.length).fill(rail),factor);
+        steps=[plan.finish(true)];
+      }finally{replay()}
+    }else if(['translate','rotate','scale'].includes(operation)){
+      const targets=selectionTargets();
+      if(!targets.length)throw Error('model_selection_required');
+      const center=selectionCenter(),delta=numericModelDelta(operation,values,center,modelOrientation(object,orientation));
+      if(proportional){
+        if(!canSmooth())throw Error('select_mesh_elements');
+        const plan=deformation(proportional.connected?'connected':'proportional');
+        try{
+          plan.soften(delta,center,operation==='rotate',proportional.radius,proportional.curve??0);
+          steps=[plan.finish(true)];
+        }finally{replay()}
+      }else steps=[{targets,matrix:delta.toArray()}];
+    }
+    if(!steps?.length||!steps[0]||JSON.stringify(steps).length>2000000)throw Error('empty_or_oversize_transform');
+    return {steps,binding:context.binding,modelSha256:context.modelSha256};
+  }
   function beginSlide(pointer){
     if(!canSmooth()||element==='face')return false;
     try{
@@ -1680,7 +1718,7 @@ export function createPaintModeling(report, project = {}) {
       if(!await task)throw Error(error||'建模修改保存失败')
     },
     reselectMesh(doc){restoreSelection={...doc.meshSelection,projectId:doc.id,revision:doc.revision};},
-    beginDuplicate,beginKnife,beginSlide,
+    studioPlan,beginDuplicate,beginKnife,beginSlide,
     objectLayout,
     hideUnselected,
     readComponents(){

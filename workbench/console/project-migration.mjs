@@ -9,7 +9,7 @@ import {pipeline} from 'node:stream/promises';
 // Never extract arbitrary paths, follow archive links or inflate the outer ZIP.
 const manifestName='chromove-migration.json',payloadName='project.arcd';
 const invalid=()=>{throw Error('个人迁移包损坏或版本不兼容，请使用原始迁移包');};
-const maxManifest=1024*1024;
+const maxManifest=16*1024*1024;
 function layout(manifest,size,crc){
   let offset=0;
   const directory=[];
@@ -38,10 +38,10 @@ async function checksum(file){
   }
   return {size,crc,sha256:hash.digest('hex')};
 }
-export async function makeMigration(folder,links){
+export async function makeMigration(folder,links,dependencies){
   const source=path.join(folder,'backup','project.zip');
   const {size,crc,sha256}=await checksum(source);
-  const manifest=Buffer.from(JSON.stringify({schema:1,kind:'chromove-project',sha256,links}));
+  const manifest=Buffer.from(JSON.stringify({schema:1,kind:'chromove-project',sha256,links,dependencies}));
   if(manifest.length>maxManifest)throw Error('回贴记录过大');
   const {head,tail}=layout(manifest,size,crc);
   if(head.length+size+tail.length>1024**3)throw Error('个人迁移包超过 1 GiB');
@@ -87,5 +87,5 @@ export async function openMigration(archive,scratch){
     fs.createWriteStream(file,{flags:'wx'}));
   const actual=await checksum(file);
   if(actual.sha256!==data.sha256||actual.crc!==crc||actual.size!==size)invalid();
-  return {file,links:data.links};
+  return {file,links:data.links,evidence:data.dependencies?.evidence};
 }

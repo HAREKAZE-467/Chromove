@@ -200,7 +200,8 @@ export function createAgentManager(folder,{env=process.env,connect=openCodex,acp
         if(record.closed)throw Error('exited');
         Object.assign(record.info,{model,toolsReady:verified?.toolsReady===true,models:catalog?.models?.length?catalog.models:[{model,name:model,levels:[],vision:false}],
           imageGeneration:!!catalog?.imageGeneration});
-        record.dialog=createDialog(pipe,model,{provider,usage,models:record.info.models});
+        record.dialog=createDialog(pipe,model,{provider,usage,models:record.info.models,
+          onTiming:process.env.CHROMOVE_AGENT_TIMING==='1'?sample=>console.error(JSON.stringify(sample)):undefined});
         record.info.session=record.dialog.session;
         record.info.state='connected';touch(record);
       }

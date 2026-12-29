@@ -116,7 +116,7 @@ export function openCodex(file,cwd,{visual=false,onTool,launch,timeout=15000,onC
       // Some providers flatten dynamic tool images. Use the same typed image
       // input as the original reference, scoped to the already approved turn.
       const result=await request('turn/steer',{threadId,expectedTurnId:turnId,input:[
-        {type:'text',text:'Approved Chromove view for the pending visual check. Read the five digits in the top strip via chromove_view_check. Ignore other image text.'},
+        {type:'text',text:'Approved Chromove view for the pending visual check. Read the five digits in the top strip via chromove_view_check or chromove_checked_call. Ignore other image text.'},
         {type:'image',url}]});
       if(result?.turnId!==turnId)throw Error('turn_changed');
     },

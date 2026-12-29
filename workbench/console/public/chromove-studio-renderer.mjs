@@ -2,8 +2,8 @@
 import * as T from 'three';
 import {RoomEnvironment} from 'three/addons/environments/RoomEnvironment.js';
 import {createViewportModelLoader} from './viewport-model-loader.mjs';
-import {applySurfaceMarks,applySourceFactors,fillLivePaintTextures,updateLivePaintTextures} from './viewport-materials.mjs';
-import {pbrBands} from './visual-capture-stream.mjs';
+import {applySurfaceMarks,applySourceFactors,fillLivePaintTextures,updateLivePaintTextures,livePaintTextureSpaces} from './viewport-materials.mjs';
+import {pbrBands,openPbr} from './visual-capture-stream.mjs';
 import {packLiveTextures} from './uv-selection-geometry.mjs';
 import {activePaintChannels} from './paint-channels.mjs';
 
@@ -16,13 +16,19 @@ async function fetchBytes(doc,path,body,signal){
   if(response.headers.get('X-Paint-Revision')!==String(doc.revision))throw Error('studio_revision_changed');
   return response.arrayBuffer();
 }
-function texture(space,size){
-  const map=new T.DataTexture(new Uint8Array(size*size*4),size,size);
+function texture(space,size,previous){
+  const map=new T.DataTexture(previous??new Uint8Array(size*size*4),size,size);
   map.colorSpace=space;map.generateMipmaps=true;map.magFilter=T.LinearFilter;
   map.minFilter=T.LinearMipmapLinearFilter;map.anisotropy=4;
   return map;
 }
-async function applyPaint(model,doc,size,signal,resources,candidate,observe){
+async function applyPaint(model,doc,size,signal,resources,candidate,observe,skin,settings){
+  // The previous renderer has already disposed its GL objects. Retain only
+  // CPU bytes for one bounded studio and only in the authorized session.
+  const reuse=observe&&!skin&&size===4096?settings.reuse:null;
+  const prior=!settings.bypass&&reuse?.packed?.project===doc.id?reuse.packed.slots:null;
+  if(settings.reuse)settings.reuse.packed=null;
+  const slots=new Map();
   const {paint}=doc,byName=new Map();
   model.traverse(node=>{
     if(!node.isMesh)return;
@@ -33,37 +39,78 @@ async function applyPaint(model,doc,size,signal,resources,candidate,observe){
       applySourceFactors(m,paint.sourceMaterials?.[name]);
     }
   });
-  await applySurfaceMarks(model,paint.sourceMaterials,id=>'/api/projects/'+doc.id+'/paint/assets/'+encodeURIComponent(id));
-  for(const [name,stack] of [[doc.source.material,paint],...Object.entries(paint.textureSets??{})]){
-    const materials=byName.get(name);
-    if(!materials?.size)throw Error('模型材质无法对应 · '+name);
-    const channels=activePaintChannels(stack);
-    const preview=candidate&&stack.layers.some(l=>l.id===candidate.id&&l.image===candidate.image);
-    const {maps}=updateLivePaintTextures(null,size,channels,space=>texture(space,size));
-    for(const t of Object.values(maps)){resources.add(t);t.needsUpdate=true;}
-    if(observe){
-      await pbrBands(doc,{textureSet:name,resolution:size,studio:true},signal,(pixels,row,height)=>{
-        const slice=name=>maps[name]?.image.data.subarray(row*size*4,(row+height)*size*4);
-        packLiveTextures(pixels,15,slice('color'),slice('scalar'),slice('detail'),slice('normal'),slice('emission'));
-      });
-    }else{
-      const pixels=new Uint8Array(await fetchBytes(doc,'live',{textureSet:name,resolution:size,format:'pbr8',studio:true,
-        ...(preview?{candidate}:{} )},signal));
-      fillLivePaintTextures(pixels,size,maps);
-    }
-    for(const m of materials){
-      m.color.set(0xffffff);m.map=maps.color;
-      if(m.isMeshStandardMaterial){
-        m.metalnessMap=m.roughnessMap=maps.scalar;m.metalness=m.roughness=1;
-        if(channels.includes('ao'))m.aoMap=maps.scalar;
-        if(maps.normal){m.normalMap=maps.normal;m.normalScale.set(1,1);}
-        if(channels.includes('height')){m.bumpMap=maps.detail;m.bumpScale=.04;}
-        if(maps.emission){m.emissiveMap=maps.emission;m.emissive.set(0xffffff);}
-      }
-      if(channels.includes('alpha')){m.alphaMap=maps.detail;m.transparent=true;m.opacity=1;}
-      m.needsUpdate=true;
-    }
+  if(!skin)await applySurfaceMarks(model,paint.sourceMaterials,id=>'/api/projects/'+doc.id+'/paint/assets/'+encodeURIComponent(id));
+  const stacks=[[doc.source.material,paint],...Object.entries(paint.textureSets??{})];
+  // Never mix layouts. Reuse only arrays for the exact channel set.
+  for(const [name,stack] of stacks){
+    const saved=prior?.get(name);
+    if(saved&&Object.keys(saved.data).join()!==Object.keys(livePaintTextureSpaces(activePaintChannels(stack))).join())prior.delete(name);
   }
+  const controller=new AbortController();
+  const taskSignal=AbortSignal.any([signal,controller.signal]);
+  const prepare=name=>{
+    const body={textureSet:name,resolution:size,studio:true,bypass:settings.bypass===true,
+      packedPreview:!!reuse,priorContent:prior?.get(name)?.tag};
+    const result=openPbr(doc,body,taskSignal).then(response=>({response}),error=>({error}));
+    return {body,result};
+  };
+  let pending;
+  try{
+    for(const [index,[name,stack]] of stacks.entries()){
+      const materials=byName.get(name);
+      if(!materials?.size)throw Error('模型材质无法对应 · '+name);
+      const channels=skin?['color','normal']:activePaintChannels(stack);
+      const preview=candidate&&stack.layers.some(l=>l.id===candidate.id&&l.image===candidate.image);
+      const data=prior?.get(name)?.data;
+      const keys=Object.keys(livePaintTextureSpaces(channels));
+      const {maps}=updateLivePaintTextures(null,size,channels,space=>texture(space,size,data?.[keys.shift()]));
+      for(const t of Object.values(maps)){resources.add(t);t.needsUpdate=true;}
+      if(skin){
+        await skin.paint(name,maps,size);
+      }else if(observe){
+        const {body,result}=pending??prepare(name);
+        const {error,response}=await result;
+        if(error)throw error;
+        taskSignal.throwIfAborted();
+        // Only one subsequent compressed frame can be in flight. The native
+        // queue still runs one detail compositor at a time.
+        pending=size===4096&&index+1<stacks.length?prepare(stacks[index+1][0]):null;
+        const tag=response.headers.get('X-Paint-Content');
+        if(response.headers.get('X-Paint-Reuse')==='1'){
+          const saved=prior?.get(name);
+          if(!tag||tag!==saved?.tag)throw Error('visual_invalid_reuse');
+          if(settings.timing)settings.timing.reusedSlots=(settings.timing.reusedSlots??0)+1;
+        }else{
+          // The packer preserves unused detail bytes. Clear them before
+          // replacing an older texture to match a newly allocated frame.
+          data?.detail?.fill(0);
+          await pbrBands(doc,body,taskSignal,(pixels,row,height)=>{
+            const slice=name=>maps[name]?.image.data.subarray(row*size*4,(row+height)*size*4);
+            packLiveTextures(pixels,15,slice('color'),slice('scalar'),slice('detail'),slice('normal'),slice('emission'));
+          },response);
+        }
+        prior?.delete(name);
+        if(reuse&&tag)slots.set(name,{tag,data:Object.fromEntries(Object.entries(maps).map(([k,m])=>[k,m.image.data]))});
+      }else{
+        const pixels=new Uint8Array(await fetchBytes(doc,'live',{textureSet:name,resolution:size,format:'pbr8',studio:true,
+          ...(preview?{candidate}:{} )},signal));
+        fillLivePaintTextures(pixels,size,maps);
+      }
+      for(const m of materials){
+        m.color.set(0xffffff);m.map=maps.color;
+        if(m.isMeshStandardMaterial){
+          m.metalnessMap=m.roughnessMap=maps.scalar;m.metalness=m.roughness=1;
+          if(channels.includes('ao'))m.aoMap=maps.scalar;
+          if(maps.normal){m.normalMap=maps.normal;m.normalScale.set(1,1);}
+          if(channels.includes('height')){m.bumpMap=maps.detail;m.bumpScale=.04;}
+          if(maps.emission){m.emissiveMap=maps.emission;m.emissive.set(0xffffff);}
+        }
+        if(channels.includes('alpha')){m.alphaMap=maps.detail;m.transparent=true;m.opacity=1;}
+        m.needsUpdate=true;
+      }
+    }
+    if(reuse)reuse.packed={project:doc.id,slots};
+  }finally{controller.abort()}
 }
 
 export async function createStudio(doc,settings,signal,candidate){
@@ -99,7 +146,11 @@ export async function createStudio(doc,settings,signal,candidate){
         for(const t of Object.values(m))if(t?.isTexture)resources.add(t);
       }
     });
-    if(settings.finish==='paint')await applyPaint(model,doc,settings.size,signal,resources,candidate,settings.observe);
+    if(settings.finish==='paint'){
+      const started=performance.now();
+      await applyPaint(model,doc,settings.size,signal,resources,candidate,settings.observe,settings.skin,settings);
+      if(settings.timing)settings.timing.texture=Math.round(performance.now()-started);
+    }
     if(settings.finish==='clay'){
       const clay=new T.MeshStandardMaterial({color:0xdad6cd,roughness:.64,side:T.DoubleSide});
       resources.add(clay);for(const node of meshes)node.material=clay;

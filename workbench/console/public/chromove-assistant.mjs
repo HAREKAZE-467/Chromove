@@ -83,7 +83,7 @@ export function installAssistant(hooks){
   const candidates=installCandidates({...hooks,autonomous,
     busy:()=>images.phase!=='idle',blocked:()=>blocked(),visible:()=>tab==='home'&&!root.hidden,
     stage:q=>images.stage(q)});
-  const workbench=workbenchBridge({...hooks,autonomous,mode:()=>mode,blocked:()=>blocked()||images.phase!=='idle',
+  const workbench=workbenchBridge({...hooks,autonomous,session:()=>connected()?.session,mode:()=>mode,blocked:()=>blocked()||images.phase!=='idle',
     enabled:()=>!!hooks.execute&&connected()?.toolsReady,visible:()=>tab==='home'&&!root.hidden,
     limit:()=>$('writes').checkValidity()&&Number.isSafeInteger(Number($('writes').value))?Number($('writes').value):0});
   const dialog=installDialog(tree,{workbench,projectId:()=>project,candidates,

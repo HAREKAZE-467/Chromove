@@ -41,6 +41,18 @@ export function connectFlow(context,ticket){
   async function handle(req){
     if(controller)throw Error('正在回放');
     const state=host.snapshot();
+    if(req.action==='studio'){
+      const editor=host.view();
+      if(!editor?.studio)throw Error('single_viewport_required');
+      const valid=()=>!record&&!context.busy()&&!context.editing()&&editor===host.view()&&req.revision===host.snapshot().revision;
+      if(!valid())throw Error('viewport_changed_or_busy');
+      controller=new AbortController();sync();
+      try{
+        const result=await editor.studio(req.options,valid,controller.signal);
+        if(!valid())throw Error('viewport_changed_or_busy');
+        return {passed:true,revision:state.revision,...result};
+      }finally{controller=null;sync()}
+    }
     if(req.action==='observe'){
       if(record||context.editing())throw Error('Finish editing before capture');
       controller=new AbortController();sync();

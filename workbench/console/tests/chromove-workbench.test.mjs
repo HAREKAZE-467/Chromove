@@ -74,7 +74,7 @@ test('turn-scoped work receipts exclude private fields, deduplicate tool calls a
   const {id}=call('send',{ticket:draft.ticket,acceptUsage:true}).rounds[0];
   await Promise.resolve();
   const ask=(tool,callId,args={})=>d.tool({callId,tool,arguments:args,turnId:'t'});
-  assert.equal(ask('chromove_build','bad',{parts:[part],replaceStarter:false}).success,false);
+  assert.equal(ask('chromove_build','bad',{parts:[],replaceStarter:false}).success,false);
   const first=ask('chromove_scene','a');
   assert.equal(first,ask('chromove_scene','a'));
   const {token}=call('read').work;
@@ -101,4 +101,25 @@ test('an inherited collection lock blocks transforms and editable slots stay ind
   assert.deepEqual(step.matrix.slice(12).map(Math.round),[1,0,1,1]);
   const decals=planWork(d,scene,{name:'chromove_decal',args:{asset:0,slots:[1],x:.5,y:.5,scale:.6}});
   assert.deepEqual(decals.body.operations.map(o=>o.name),['cap']);
+});
+
+test('explicit opacity skips discovery, honors locks and emits timing without user content',async()=>{
+  const samples=[];
+  const d=createDialog({turn:async()=> 't',close(){}},'mock',{onTiming:s=>samples.push(s)});
+  const call=(action,params={})=>d.handle({action,session:d.session,...params});
+  const draft=call('preview',{text:'private',context:{workbench:true,target:'scene',reference:false}}).draft;
+  const {id}=call('send',{ticket:draft.ticket,acceptUsage:true}).rounds[0];
+  await Promise.resolve();
+  const reply=d.tool({tool:'chromove_selected',arguments:{opacity:.6},callId:'change',turnId:'t'});
+  const work=call('read').work;
+  const doc={source:{material:'Hull'},paint:{layers:[{id:'a',opacity:1}]}};
+  const scene={names:['Hull'],slots:{Hull:{}},selectedSlot:'Hull',selected:'a'};
+  assert.deepEqual(planWork(doc,scene,work).body.operations,[{op:'update',id:'a',patch:{opacity:.6}}]);
+  doc.paint.layers[0].locked=true;
+  assert.throws(()=>planWork(doc,scene,work));
+  const result={area:'material',writesLeft:1,starter:false,editable:true,revision:1,assets:0,activeSlot:0,layers:[1],slotCount:1,objects:[[0,[0]]],objectCount:1};
+  call('receipt',{id,token:work.token,result});assert((await reply).success);
+  d.dispose();
+  assert.deepEqual(samples.map(s=>s.phase),['firstResponse','toolReceipt','turn']);
+  for(const sample of samples)assert.deepEqual(Object.keys(sample),['id','phase','ms']);
 });

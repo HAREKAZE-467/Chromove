@@ -1,6 +1,6 @@
 import {Box3,Matrix4,Vector3} from 'three';
 import {showArrangeDialog} from './arrange-dialog.mjs';
-import {extendModelVertexBounds} from './uv-selection-geometry.mjs';
+import {planArrangement,extendModelVertexBounds} from './uv-selection-geometry.mjs';
 import {protectItemTransform} from './model-item-transform.mjs';
 
 const differs=(a,b)=>a.elements.some((n,i)=>Math.abs(n-b.elements[i])>1e-9);
@@ -30,7 +30,7 @@ function step(node,matrix){
 
 // Children inherit one move from their selected ancestor. No model buffers
 // are copied, and no history entry is created until the user confirms.
-export function arrangeObjects({host,nodes,active,locks,redraw,valid,commit,signal,focus,cursor,ground}){
+export function arrangeObjects({host,nodes,active,locks,redraw,valid,commit,signal,focus,cursor,ground,layout}){
   const entries=nodes.map(node=>{
     const start=node.matrix.clone(),parent=node.parent.matrixWorld.clone();
     if(Math.abs(parent.determinant())<1e-14)throw Error('父物体变换不可逆');
@@ -62,6 +62,13 @@ export function arrangeObjects({host,nodes,active,locks,redraw,valid,commit,sign
     }
     redraw();
   };
+  if(layout){
+    const {axis,action,gap,reference}=layout,bounds=entries.map(e=>e.bounds[axis]);
+    const ref=reference==='active'?bounds[index]:reference==='zero'?[0,0]:undefined;
+    const plan=planArrangement({bounds,action,reference:ref,gap,anchor:action==='fixed'?index:undefined});
+    preview(axis,plan.moves);
+    return commit(steps);
+  }
   if(ground){
     preview(2,entries.map(e=>-e.bounds[2][0]));
     return commit(steps);

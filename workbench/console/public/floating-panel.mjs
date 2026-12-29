@@ -108,7 +108,7 @@ export function surfacePalette({stage,panel,signal,controls:c}){
   actions.classList.add('cm-main-actions');
   const purpose=node('p','cm-selection-hint');
   const selection=node('div','cm-selected-actions');
-  selection.append(actions,row('',c.primary,c.secondary,c.clear));
+  selection.append(actions,row('',c.impact,c.continuous),row('',c.primary,c.secondary,c.clear));
   const extras=node('details','cm-selection-extra');
   extras.append(node('summary','','填色、蒙版与已有设计稿'),row('',c.fill,c.mask),row('',c.shrink,c.expand));
   const range=row('范围',c.scope,c.precision,c.smart);

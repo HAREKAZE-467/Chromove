@@ -1,3 +1,4 @@
+import {studioViewport} from './cli-studio-viewport.mjs';
 import {textSource} from './decal-text-source.mjs';
 import {mountToolOptions} from './compact-toolbar.mjs';
 import {mountSurfaceDesignCompare} from './surface-design-compare.mjs';
@@ -2800,6 +2801,10 @@ export function registerAreaEditors(registry,bridge){
     setMode(mode);viewportControllers.set(ctx.areaId,publishScene);
     viewport.setActive(true);void sync().catch(ctx.error);
     return {kind:'viewport',viewport,flowSurface:view,
+      studio(options,valid,signal){
+        return studioViewport(this,options,{modeler,chooseElement,setMode,project,valid,signal,bridge,painter,elements,
+          read:()=>({model:lastScene,mode,cameraLocked,ready:shown&&!disposed&&!artworkPreview&&!painter.isEditing()&&!modeler.isDragging()})});
+      },
       flowView(value){
         if(cameraLocked)throw Error('请先解除相机锁定');
         if(typeof value==='string'&&value!=='oblique')return navigate(value==='selection'?'focus':value);
@@ -4965,7 +4970,9 @@ function createSceneEditor(ctx){
 }
 function createConsoleEditor(ctx){
   const {host,project,state}=ctx,toolbar=el('div','editor-toolbar'),input=el('textarea','editor-console-input'),log=el('div','editor-console-log');host.classList.add('editor-console');input.setAttribute('aria-label','工程命令 JSON');input.spellcheck=false;input.value=state.text||JSON.stringify([{op:'base',patch:{color:'#637e89',metallic:.15,roughness:.62}}],null,2);
-  let records=state.records||[],pending=false;
+  // Layouts persisted by other builds may contain a plain log string.
+  const history=typeof state.records==='string'?state.records.split('\n'):state.records;
+  let records=Array.isArray(history)?history.filter(row=>typeof row==='string').slice(-40):[],pending=false;
   function record(text){records.push(new Date().toLocaleTimeString()+' '+text);records=records.slice(-40);log.textContent=records.join('\n');ctx.onChange();}
   const run=button('执行命令',async()=>{if(pending)return;const origin=project.origin();try{const ops=JSON.parse(input.value);if(!Array.isArray(ops))throw Error('请输入制作命令数组');pending=true;run.disabled=true;const doc=await project.commands(ops,origin);record(`已保存 ${ops.length} 条命令 · r${doc?.revision??project.document.revision}`);}catch(error){record('失败：'+error.message);}finally{pending=false;run.disabled=false;}});
   toolbar.append(button('读取工程',()=>record(JSON.stringify({id:project.document?.id,revision:project.document?.revision,layers:project.document?.paint.layers.length,materials:Object.keys(project.document?.paint.materials||{}),brushes:Object.keys(project.document?.paint.brushes||{})},null,2))),run,button('撤销',()=>project.travel('undo').catch(error=>record(error.message))),button('清空日志',()=>{records=[];log.textContent='';ctx.onChange();}));

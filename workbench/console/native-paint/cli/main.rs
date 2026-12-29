@@ -2,6 +2,7 @@
 #[path = "../surface_scan.rs"]
 mod surface_scan;
 mod agent_plan;
+mod ai;
 mod archive_parts;
 mod check;
 mod coatings;
@@ -38,6 +39,7 @@ use std::{
 };
 
 const ROOT_HELP: &str = r##"Arachne · 离线涂装速查（UV 左上原点，右、下为正，范围 0..1）
+  ai run layer.opacity --session TOKEN --stdin  读取 JSON 修改已选层。ai --help 查询连接、调用与观察。
   已有工作 ID 就从 view 开始。否则 project open scene.arcd --json 取 ID。
   view --project ID --regions regions.json --output axes.png  只读方向图，红向右、绿向下
   layout --project ID --regions regions.json --brief  量可印面毫米尺寸。无区域文件可先用 --islands --json
@@ -908,6 +910,9 @@ fn main() -> ExitCode {
         }
     }
     let args: Vec<_> = env::args_os().collect();
+    if args.get(1).is_some_and(|v| v == "ai") {
+        return ai::entry(args.into_iter().skip(1));
+    }
     let json_output = args.iter().any(|arg| arg == "--json" || arg == "--brief");
     let cli = match Cli::try_parse_from(args) {
         Ok(cli) => cli,

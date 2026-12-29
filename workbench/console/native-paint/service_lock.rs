@@ -16,7 +16,7 @@ const WORKBENCH_API: &str = "2";
 
 #[derive(Deserialize, Serialize, PartialEq, Eq)]
 pub(crate) struct Owner {
-    pid: u32,
+    pub(crate) pid: u32,
     pub(crate) url: String,
 }
 

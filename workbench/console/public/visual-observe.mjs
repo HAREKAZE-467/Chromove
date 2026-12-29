@@ -32,14 +32,15 @@ function sample(bmp){
   g.drawImage(bmp,0,0,c.width,c.height);
   return g.getImageData(0,0,c.width,c.height);
 }
-export async function sheet(items,signal,size=1600){
+export async function sheet(items,signal,size=1600,blobs){
   const n=items.length,cols=Math.ceil(Math.sqrt(n)),rows=Math.ceil(n/cols);
   const side=Math.floor(size/cols),h=Math.floor(size/Math.max(rows,cols));
   const c=new OffscreenCanvas(cols*side,h*rows),g=c.getContext('2d');
   g.fillStyle='#16191e';g.fillRect(0,0,c.width,c.height);
   g.font='bold '+Math.max(13,Math.floor(side/25))+'px sans-serif';
   for(const [i,item] of items.entries()){
-    const bmp=await bitmap(item.url,signal);
+    signal.throwIfAborted();
+    const bmp=blobs?.has(item.id)?await createImageBitmap(blobs.get(item.id)):await bitmap(item.url,signal);
     try{
       const x=i%cols*side,y=Math.floor(i/cols)*h,label=Math.ceil(side/13);
       const k=Math.min((side-8)/bmp.width,(h-label-8)/bmp.height);
@@ -75,7 +76,9 @@ async function run(hooks,options,signal){
   const refs=options.before||[];
   if(!Array.isArray(refs)||refs.length>12||(options.views?.length??0)>12||(options.regions?.length??0)>8)throw Error('Batch limit');
   const old=await Promise.all(refs.map(k=>prior(id,k,signal)));
-  const frames=[],pairs=[];
+  const frames=[],pairs=[],warnings=[],blobs=new Map();
+  let sheetBudget=16*1024*1024;
+  const timing=options.timing?{render:0,encode:0,scene:0,texture:0,save:0}:null;
   const {captureVisual}=await import('./visual-capture.mjs');
   const opts={...options};
   delete opts.before;delete opts.regions;delete opts.revision;
@@ -95,7 +98,7 @@ async function run(hooks,options,signal){
   const onFrame=async({png,meta})=>{
     verify();
     if(meta.revision!==revision||meta.project!==id)throw Error('Mismatched frame');
-    const ref=old[frames.length];
+    const ref=old[meta.viewIndex??frames.length];
     const data=typeof png==='string'?await (await fetch('data:image/png;base64,'+png)).blob():png;
     const image=await createImageBitmap(data);
     let pixels,prev;
@@ -112,24 +115,33 @@ async function run(hooks,options,signal){
     if(meta.kind==='model'&&metrics.contrast===0&&metrics.coverage===1)throw Error('Uniform model frame');
     metrics.regions=examine(meta,options.regions,pixels);
     verify();
+    const t=performance.now();
     const entry=await save(id,{...meta,request:{...request,views:undefined},metrics,before:ref?.id},data,signal);
+    if(timing){
+      timing.save+=performance.now()-t;
+      timing.first??=Math.round(performance.now()-started);
+    }
+    // Keep a bounded in-flight copy for this contact sheet only.
+    if(data.size<=sheetBudget){blobs.set(entry.id,data);sheetBudget-=data.size}
     frames.push(entry);
     if(ref)pairs.push(ref,entry);
   };
-  await captureVisual(doc,opts,{read:hooks.read,viewport:hooks.viewport(),signal,onFrame,binary:true});
+  await captureVisual(doc,opts,{read:hooks.read,viewport:hooks.viewport(),signal,onFrame,binary:true,reuse:hooks.scene,timing,warnings});
   verify();
-  if(!frames.length||old.length&&old.length!==frames.length)throw Error('Incomplete batch');
+  if(!frames.length&&warnings.length)throw Error(warnings[0].reason+': try '+warnings[0].alternatives.join(', '));
+  if(!frames.length||old.length&&old.length!==frames.length+warnings.length)throw Error('Incomplete batch');
   const items=pairs.length?pairs:frames;
   let contact;
   if(items.length>1){
     const kind=pairs.length?'compare':'sheet';
-    const blob=await sheet(items,signal,items.length>6?2048:1600);
+    const blob=await sheet(items,signal,items.length>6?2048:1600,blobs);
     verify();
     contact=await save(id,{kind,view:kind,revision,modelSha256:frames[0].meta.modelSha256,
       frames:items.map(x=>x.id)},blob,signal);
   }
   verify();
-  return {project:id,revision,frames,contact,ms:Math.round(performance.now()-started)};
+  if(timing)for(const key of ['save','render','encode'])timing[key]=Math.round(timing[key]);
+  return {project:id,revision,frames,contact,warnings,...timing&&{timing},ms:Math.round(performance.now()-started)};
 }
 
 export function observer(hooks){

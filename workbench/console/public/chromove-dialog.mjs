@@ -68,7 +68,7 @@ export function installDialog(tree,{adopt,settings,projectId,candidates,sent,wor
       $('service-note').textContent+=' 本机目标为'+surfaceName(draftTarget.surface)+'。每张贴图使用同一幅图，'+
         (draftTarget.auto?'自动新增可撤销图层。':'写入前由你确认。');
     if(draft?.context?.workbench&&draftTarget){
-      $('service-note').textContent+=' 允许读取工作区、匿名节点和贴图对应关系、图层类型、状态与素材尺寸、修订号及可编辑状态。发送网格坐标和视图前逐次确认。'+
+      $('service-note').textContent+=' 允许读取工作区、匿名节点和贴图对应关系、图层类型、状态、工程内对象 ID 与素材尺寸、修订号及可编辑状态。发送网格坐标、像素采样和视图前逐次确认。'+
         (draftTarget.autoWork?'可自动建模和编辑贴图，最多写入 '+draftTarget.limit+' 次。':'建模和贴图操作逐步确认，最多写入 '+draftTarget.limit+' 次。');
     }
     $('review-text').hidden=!draft;
@@ -166,14 +166,16 @@ export function installDialog(tree,{adopt,settings,projectId,candidates,sent,wor
       if(action==='preview'){
         try{extra.text=await projectPrompt(projectId?.(),extra.text);
           const goal=draftTarget;
+          if(goal?.context?.workbench)Object.assign(extra,{project:goal.project,maxWrites:goal.limit,canvasOnly:goal.area==='drawing'});
           if(goal?.file){goal.referenceImage=await encodeReference(goal.file);extra.attachment=goal.referenceImage.meta;}
         }
         catch(e){if(token===sequence)warning=e.message;return;}
         if(token!==sequence)return;
       }
+      const after=action==='read'&&busy(snapshot?.rounds.at(-1))?snapshot.rounds.at(-2)?.id:undefined;
       const r=await fetch('/api/automation/dialog',{method:'POST',cache:'no-store',
         headers:{'Content-Type':'application/json','X-Chromove-Workspace':'agents',...extra.png&&{'X-Chromove-Picture':'png'}},
-        body:JSON.stringify({owner,session:key,action,...extra}),signal:AbortSignal.timeout(extra.png?30000:8000)});
+        body:JSON.stringify({owner,session:key,action,after,...extra}),signal:AbortSignal.timeout(extra.png?30000:8000)});
       const data=await r.json();
       if(token!==sequence)return;
       if(!r.ok){
@@ -184,6 +186,11 @@ export function installDialog(tree,{adopt,settings,projectId,candidates,sent,wor
         if(data.code==='session_changed'){connect(null);return;}
       }else{
         if(data.session!==key||!Object.hasOwn(agentTitles,data.provider))throw Error();
+        if(data.offset){
+          if(!after||data.offset!==snapshot.rounds.length-1||snapshot.rounds.at(-2)?.id!==after||
+             data.rounds.length!==1||data.rounds[0].id!==snapshot.rounds.at(-1).id)throw Error();
+          data.rounds=[...snapshot.rounds.slice(0,data.offset),...data.rounds];
+        }
         if(snapshot?.draft?.ticket!==data.draft?.ticket)$('accept-usage').checked=false;
         if(action==='send'||action==='read'&&data.rounds.length>(snapshot?.rounds.length??0))input.value='';
         snapshot=data;

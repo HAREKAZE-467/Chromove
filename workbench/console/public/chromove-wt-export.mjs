@@ -47,7 +47,70 @@ export function installSkinExport(root,getState){
   const inputs=root.querySelectorAll('input,textarea');
   let work=null,key='',project='',slot='',configs=new Map(),slots=[],loading=0;
   const config=id=>configs.get(id);
-  let pending=null,last=null;
+  let pending=null,last=null,claim=null;
+  const confirmGame=document.createElement('button');
+  confirmGame.type='button';confirmGame.hidden=true;save.after(confirmGame);
+  async function report(row,action,extra){
+    const r=await fetch('/api/projects/'+row.id+'/delivery-game',{method:'POST',
+      headers:{'Content-Type':'application/json','X-Chromove-Workspace':'game-export'},
+      body:JSON.stringify({action,revision:row.revision,ticket:row.ticket,...extra})});
+    if(!r.ok)throw Error('delivery_expired');
+    return r.json();
+  }
+  function finish(action,extra){
+    const row=claim;claim=null;
+    if(row)void report(row,action,extra).catch(()=>{});
+  }
+  dialog.addEventListener('toggle',async()=>{
+    confirmGame.hidden=true;
+    const {id,revision}=getState();
+    if(!dialog.open||!id)return;
+    const row={id,revision};
+    const hit=await report(row,'peek').catch(()=>null);
+    const valid=()=>dialog.open&&getState().id===id&&getState().revision===revision;
+    if(!hit?.ticket||hit.revision!==revision||!valid())return;
+    row.ticket=hit.ticket;row.kind=hit.kind;
+    const lang=document.documentElement.lang;
+    const labels={
+      game:['确认请求并导出 DDS + BLK','Confirm requested DDS + BLK','依頼された DDS + BLK を確認して出力'],
+      template:['确认请求并生成模板','Confirm requested template','依頼されたテンプレートを作成'],
+      inspect:['确认请求并检查通道','Confirm channel inspection','チャンネルの確認を実行'],
+      other:['确认请求并导出所选内容','Confirm and export selection','依頼を確認して選択内容を出力']
+    };
+    const game=['game','template','inspect'].includes(row.kind);
+    const target=game?save:document.getElementById(row.kind==='package'?'delivery':'purpose-save');
+    const page=game?'game':row.kind;
+    const show=()=>{
+      confirmGame.hidden=dialog.dataset.task!==page||!valid();
+      if(!confirmGame.hidden)target.after(confirmGame);
+    };
+    dialog.addEventListener('delivery-task',show);
+    dialog.addEventListener('close',()=>dialog.removeEventListener('delivery-task',show),{once:true});
+    confirmGame.textContent=(game?labels[row.kind]:labels.other)[lang.startsWith('en')?1:lang.startsWith('ja')?2:0];
+    show();
+    confirmGame.onclick=async()=>{
+      const ready=()=>valid()&&dialog.dataset.task===page&&!work&&!pending&&!installing&&!target.disabled&&!target.hidden&&
+        !document.getElementById('export-types').inert;
+      if(!ready())return;
+      dialog.removeEventListener('delivery-task',show);
+      confirmGame.hidden=true;
+      const config=game?snapshot():null;
+      if(!await report(row,'start').catch(()=>null))return;
+      if(!ready()||game&&config!==snapshot()){
+        await report(row,'failed').catch(()=>{});return;
+      }
+      claim=row;
+      if(!game){
+        try{
+          const result=await target.onclick();
+          if(claim===row&&result?.jobId)finish('submitted',result);
+          else if(claim===row&&result?.bytes)finish('download_requested',result);
+        }finally{if(claim===row)finish('failed')}
+        return;
+      }
+      try{await exportGame(row.kind!=='inspect',row.kind==='template')}catch(e){stop(e.message)}
+    };
+  });
   const storageKey=()=> 'chromove-game-export-v1:'+project;
   function snapshot(){
     return JSON.stringify({slots,slot,all:all.checked,bundle:bundle.value,omit:find('omit').checked,
@@ -120,6 +183,7 @@ export function installSkinExport(root,getState){
     save.textContent=!key?'生成 4K 并导出':all.checked&&slots.length>1?'分组导出 DDS + BLK':material.checked?'导出 DDS + BLK':'只导出颜色 DDS + BLK';
   }
   function stop(message=''){
+    if(claim&&!pending&&['game','template','inspect'].includes(claim.kind))finish('failed');
     work?.terminate();work=null;output.textContent=message;controls();
   }
   function selected(){
@@ -308,7 +372,7 @@ export function installSkinExport(root,getState){
         if(latest.id!==state.id||latest.previewFor(names)?.id!==job.id||latest.slot!==state.slot){
           tiles.replaceChildren();stop('当前修订或贴图组已变，请重新生成');return;
         }
-        if(!data.archive){stop(slot+' · '+width+' × '+height+' · 通道预览完成');return;}
+        if(!data.archive){if(claim?.kind==='inspect')finish('inspected');stop(slot+' · '+width+' × '+height+' · 通道预览完成');return;}
         if(destination){
           installing=true;controls();
           output.textContent='正在写入 UserSkins · '+plan.name+'…';
@@ -330,6 +394,7 @@ export function installSkinExport(root,getState){
         }
         const a=document.createElement('a');a.href=URL.createObjectURL(data.archive);a.download=data.file;
         document.body.append(a);a.click();a.remove();setTimeout(()=>URL.revokeObjectURL(a.href),60000);
+        finish('download_requested',{bytes:data.archive.size,slots:names});
         if(!templateFolder)remember();
         if(!templateFolder&&install&&window.arachneDesktop?.wtPlugin){
           saved={archive:data.archive,id:state.id,job:job.id,names,settings:snapshot(),name:plan.name};
@@ -456,6 +521,6 @@ export function installSkinExport(root,getState){
   };
   inspect.onclick=()=>exportGame(false);save.onclick=()=>exportGame(true);
   cancel.onclick=()=>{const preview=pending&&!pending.exporting;pending=null;stop(preview?'已取消通道预览':'已取消导出');};
-  dialog.addEventListener('close',()=>{discard();loading++;pending=null;stop();tiles.replaceChildren();});
+  dialog.addEventListener('close',()=>{discard();loading++;pending=null;stop();if(claim)finish('failed');tiles.replaceChildren();});
   return sync;
 }

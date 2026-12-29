@@ -1,9 +1,11 @@
+import {brief as paintBrief,batch as paintBatch} from './paint-batch.mjs';
 import {desktopAction,finishDesktopInstall} from './desktop-upgrade.mjs';
 import {previewBaseParts,designDecalBinding} from './surface-design-service.mjs';
 import {linkedId,validInk,reserved} from './public/d4-base.mjs';
 import {imageTransfer} from './d322-tiles.mjs';
 import {createSurfaceAgentSessions,nativeFrozenCamera} from './surface-design-agent.mjs';
 import {uiChannel,replayActive} from './ui-channel.mjs';
+import {inventory,portable,rebind,verifyEvidence,restoreEvidence} from './project-dependencies.mjs';
 import {makeMigration,openMigration} from './project-migration.mjs';
 import {currentLinks,updateLinks,attachLinks} from './artwork-links.mjs';
 import {projectBrief} from './project-brief.mjs';
@@ -150,6 +152,11 @@ function sendDesktopProfile(res,action,input){
 }
 // Share the material event stream. Reconnects only need the newest target.
 const cliListeners=new Set(),lastCliEdit=new Map();
+function actionContext(id,control=journal.get(id).controlId){
+  return {origin:local,control,allowed:()=>!stopping&&control===journal.get(id).controlId&&!journal.held(id)&&
+    !surfaceApplyInFlight.has(id)&&!replayActive(id)&&!taskCenter.reserved(id)&&!pendingMaterialWrites.has(id),
+    onCommit:r=>publishCli({project:id,revision:r.revision,label:'Batch'},'activity')};
+}
 function publishCli(data,type=''){
   const {project,revision}=data;
   if(lastCliEdit.get(project)?.revision>=revision)return;
@@ -253,8 +260,10 @@ async function receivePaintArchive(req,inspect=false){
     await stageRawUpload(req.iterator({destroyOnReturn:false}),archive,maxPaintArchive,paintArchiveSizeError);
     const pack=await openMigration(archive,scratch);
     if(inspect)return await inspectPaint(pack?.file??archive);
+    verifyEvidence(pack?.evidence);
     const restored=await restorePaint(pack?.file??archive,scratch);
     if(!pack)return restored;
+    await restoreEvidence(restored,pack.evidence);
     const migration=attachLinks(projectDir(restored.id),restored,pack.links);
     return {...restored,migration};
   }finally{
@@ -427,7 +436,10 @@ async function commitSurfaceCollections(doc,command,{receipt=false,beforeCommit,
 function normalizedSurfaceReceipt(req,url){
   return req.headers['x-arachne-client']==='arachne-cli'||url.searchParams.get('receipt')==='1';
 }
-const server=http.createServer(async(req,res)=>{
+// PNG/4K encoders can occupy a CLI event loop past Node's default 5s
+// idle deadline. Advertise a bounded reuse window with a server-side grace
+// period. Active request and application shutdown timeouts are unchanged.
+const server=http.createServer({keepAliveTimeout:20000,keepAliveTimeoutBuffer:5000},async(req,res)=>{
   try{
     if(![`127.0.0.1:${PORT}`,`localhost:${PORT}`].includes(req.headers.host)){send(res,403,{error:'仅限本地访问'});return;}
     if(req.headers.origin&&![local,`http://localhost:${PORT}`].includes(req.headers.origin)){send(res,403,{error:'拒绝跨来源访问'});return;}
@@ -439,6 +451,26 @@ const server=http.createServer(async(req,res)=>{
       send(res,200,await desktopAction(url.pathname.slice('/api/desktop-upgrade/'.length)));return;
     }
     const aiOff=process.env.CHROMOVE_AI_OFF==='1';
+    if(url.pathname==='/api/ai'||url.pathname==='/api/ai/context'){
+      const reply=url.pathname.endsWith('/context');
+      if(req.method!=='POST'||aiOff||(reply?req.headers.origin!==local:
+        req.headers.origin||req.headers['x-arachne-client']!=='arachne-cli')){
+        send(res,403,{error:aiOff?'ai_disabled':'work_permission'});return;
+      }
+      const {aiRequest,answerContext}=await import('./ai-bridge.mjs');
+      if(reply){answerContext(await body(req,2048));send(res,200,{});return}
+      const q=await body(req,65*1024*1024);
+      const abort=new AbortController();
+      res.once('close',()=>{if(!res.writableFinished)abort.abort()});
+      await cliMaterialQueue;
+      try{
+        const result=await aiRequest(q,{peers:cliListeners,options:actionContext,signal:abort.signal});
+        send(res,200,result);
+      }catch(e){
+        if(!res.destroyed)send(res,e.status??422,{error:e.message,currentRevision:e.currentRevision,...e.details});
+      }
+      return;
+    }
     if(aiOff&&(/^\/api\/automation\/(creative|images|agents|dialog)$/.test(url.pathname)||
       url.pathname.endsWith('/paint/agent-plan'))){
       send(res,403,{code:'ai_disabled'});return;
@@ -448,6 +480,15 @@ const server=http.createServer(async(req,res)=>{
     if(req.method==='POST'&&incoming&&controlled&&
       !['preview','live','material-preview','image-export'].includes(incoming[3])&&journal.held(incoming[1])){
       send(res,409,{code:'conflict',error:'人工接管中，外部写入已暂停'});return;
+    }
+    const handoff=/^\/api\/projects\/([\w-]{1,100})\/delivery-game$/.exec(url.pathname);
+    if(handoff){
+      if(controlled||req.method!=='POST'||req.headers.origin!==local||req.headers['x-chromove-workspace']!=='game-export'){
+        send(res,403,{error:'manual_export_only'});return;
+      }
+      if(aiOff){send(res,200,{ticket:null});return}
+      const data=await body(req,32768),id=handoff[1];
+      send(res,200,(await import('./cli-delivery.mjs')).deliveryEvent(id,read(id).revision,data));return;
     }
     const normalBake=url.pathname.match(/^\/api\/projects\/([\w-]{1,100})\/paint\/mesh-normal$/);
     if(req.method==='POST'&&normalBake){
@@ -465,8 +506,17 @@ const server=http.createServer(async(req,res)=>{
       }finally{res.off('close',disconnect);}
       return;
     }
+    if(controlled&&req.method==='POST'&&['/api/projects/model-import','/api/projects/obj-import','/api/projects/gltf-import','/api/projects/model-check','/api/projects/paint-import'].includes(url.pathname)&&
+        (aiOff||process.env.CHROMOVE_DECAL_PROJECT||req.headers.origin)){
+      send(res,403,{error:'local_import_permission'});return;
+    }
     const canvasModel=url.pathname.match(/^\/api\/projects\/([\w-]{1,100})\/paint\/canvas-model$/);
     if(req.method==='POST'&&canvasModel){
+      const id=canvasModel[1],scope=process.env.CHROMOVE_DECAL_PROJECT;
+      if(controlled&&(aiOff||req.headers.origin||scope&&scope!==id||replayActive(id)||taskCenter.reserved(id)||
+        pendingMaterialWrites.has(id)||surfaceApplyInFlight.has(id)||journal.held(id))){
+        send(res,403,{error:'model_binding_permission'});return;
+      }
       if(req.headers['content-type']!=='model/gltf-binary')throw Error('请选择 GLB 模型');
       const revision=url.searchParams.get('revision');
       flushProject(canvasModel[1]);
@@ -612,6 +662,7 @@ const server=http.createServer(async(req,res)=>{
       send(res,201,await receiveMaterialFiles(req,materialUpload[1],options,params.get('pattern')==='1',stroke,params.get('ddsSlot'),replacement));return;
     }
     if(['POST','PUT','PATCH','DELETE'].includes(req.method)&&
+      !(req.method==='POST'&&/^\/api\/projects\/[\w-]{1,100}\/dependencies\/[a-f0-9]{64}$/.test(url.pathname)&&req.headers['content-type']==='image/png')&&
       !(req.method==='POST'&&/^\/api\/projects\/[\w-]{1,100}\/visual$/.test(url.pathname)&&req.headers['content-type']==='application/octet-stream')&&!String(req.headers['content-type']).startsWith('application/json')){send(res,415,{error:'写操作需要JSON'});return;}
     const parts=url.pathname.split('/').filter(Boolean).map(decodeURIComponent);
     if(parts.some(p=>p==='..'||p==='.'||p.includes('/')||p.includes('\\')||p.includes('\0')))throw Error('路径无效');
@@ -653,6 +704,13 @@ const server=http.createServer(async(req,res)=>{
       const name=url.pathname==='/'?'index.html':url.pathname.slice(1);
       if(!/^[\w.-]+$/.test(name)){send(res,404,{error:'页面不存在'});return;}
       file(res,path.join(ROOT,'public',name));return;
+    }
+    // Project sharing does not grant access to the personal shelf.
+    const shelf=['personal-library','personal-elements'].includes(parts[1])||
+      (parts[1]==='projects'&&parts[3]==='paint'&&parts[4]==='library-import');
+    if(shelf&&(req.headers['x-arachne-client']||
+      (req.headers['sec-fetch-site']!=='same-origin'&&!req.headers.origin))){
+      send(res,403,{code:'personal_library_private',error:'personal_library_private'});return;
     }
     if(parts[1]==='color-profiles'&&req.method==='GET'){
       if(parts.length===2){send(res,200,await colorProfiles.list());return;}
@@ -811,13 +869,29 @@ const server=http.createServer(async(req,res)=>{
       }catch(e){send(res,e.status??422,{code:e.taskCode??'registry_unavailable'});}
       return;
     }
-    const visual=url.pathname.match(/^\/api\/projects\/([\w-]{1,100})\/visual(?:\/(round|[a-f0-9-]{36}))?$/);
+    const visual=url.pathname.match(/^\/api\/projects\/([\w-]{1,100})\/visual(?:\/(round|observe|release|[a-f0-9-]{36}))?$/);
     if(visual){
       const [,id,key]=visual,scope=process.env.CHROMOVE_DECAL_PROJECT;
       const gui=req.headers.origin==='http://'+req.headers.host;
       const cli=!req.headers.origin&&req.headers['x-arachne-client']==='arachne-cli';
       if((scope&&scope!==id)||(!gui&&!cli&&req.headers['sec-fetch-site']!=='same-origin')){
         send(res,403,{error:'Local project only'});return;
+      }
+      if(key==='observe'||key==='release'){
+        if(req.method!=='POST'||(!cli&&!(gui&&req.headers['x-chromove-workspace']==='visual'))){
+          send(res,403,{error:'Local workbench only'});return;
+        }
+        const {observeProject,releaseRenderer}=await import('./visual-session.mjs');
+        if(key==='release'){
+          req.resume();await releaseRenderer(id);send(res,200,{released:true});return;
+        }
+        const abort=new AbortController();
+        res.once('close',()=>{if(!res.writableFinished)abort.abort()});
+        const controlId=journal.get(id).controlId;
+        const result=await observeProject(id,await body(req,98304),{origin:local,signal:abort.signal,
+          allowed:()=>!journal.held(id)&&journal.get(id).controlId===controlId&&process.env.CHROMOVE_AI_OFF!=='1'});
+        if(cli&&req.headers['x-chromove-paths']==='managed'){send(res,200,await (await import('./visual-evidence.mjs')).managedObservation(id,result));return}
+        send(res,200,result);return;
       }
       if(key!=='round'){
         const {evidence}=await import('./visual-evidence.mjs');
@@ -828,19 +902,53 @@ const server=http.createServer(async(req,res)=>{
       }
       const q=await body(req,98304);
       if(q.action!=='status'){
-        if(aiOff&&(cli||q.action==='apply')){send(res,403,{error:'ai_disabled'});return}
+        if(aiOff&&(cli||['apply','begin'].includes(q.action))){send(res,403,{error:'ai_disabled'});return}
         await cliMaterialQueue;
-        if((journal.held(id)&&(cli||['apply','start'].includes(q.action)))||replayActive(id)||taskCenter.reserved(id)||pendingMaterialWrites.has(id)){
+        if((journal.held(id)&&(cli||['apply','start','begin'].includes(q.action)))||replayActive(id)||taskCenter.reserved(id)||pendingMaterialWrites.has(id)){
           send(res,409,{error:'Project reserved'});return;
         }
       }
+      const roundControl=journal.get(id).controlId;
       const {visualRound}=await import('./visual-round.mjs');
       const abort=new AbortController();
       res.once('close',()=>{if(!res.writableFinished)abort.abort()});
-      const result=await visualRound(id,q,{signal:abort.signal,canCommit:()=>
+      const result=await visualRound(id,q,{signal:abort.signal,canCommit:()=>roundControl===journal.get(id).controlId&&
         !replayActive(id)&&!taskCenter.reserved(id)&&!pendingMaterialWrites.has(id)&&
-        !(journal.held(id)&&(cli||['apply','start'].includes(q.action)))});
+        !(journal.held(id)&&(cli||['apply','start','begin'].includes(q.action)))});
       if(q.action!=='status')journal.record(id,{source:cli?'外部 Agent':'Chromove',revision:result.revision,phase:'commit',label:'Visual · '+q.action});
+      send(res,200,result);return;
+    }
+    if(parts[1]==='projects'&&parts.length===4&&['work','action','assistant-action'].includes(parts[3])&&req.method==='POST'){
+      const id=parts[2],scope=process.env.CHROMOVE_DECAL_PROJECT;
+      const assistant=parts[3]==='assistant-action';
+      const authorized=assistant?req.headers.origin===local&&req.headers['x-arachne-client']==='chromove-assistant':
+        !req.headers.origin&&req.headers['x-arachne-client']==='arachne-cli';
+      if(!/^[\w-]{1,100}$/.test(id)||aiOff||!authorized||scope&&scope!==id){
+        send(res,403,{error:'work_permission'});return;
+      }
+      const abort=new AbortController();
+      res.once('close',()=>{if(!res.writableFinished)abort.abort()});
+      const control=journal.get(id).controlId;
+      const unified=assistant||parts[3]==='action';
+      const q=await body(req,assistant?1024:unified?65*1024*1024:1024*1024);
+      await cliMaterialQueue;
+      const {work}=await import('./creative-work.mjs');
+      const {allowed}=actionContext(id,control);
+      const execute=assistant?(await import('./agent-approved.mjs')).executeApproved:unified?(await import('./cli-dispatch.mjs')).dispatch:work;
+      const result=await execute(id,q,{origin:local,signal:abort.signal,allowed,control,onCommit:r=>{
+        publishCli({project:id,revision:r.revision,label:q.round?'Visual · '+q.round.action:'Batch'},'activity');
+      }}).catch(e=>{
+        if(!unified)throw e;
+        send(res,e.status??422,{error:e.message,currentRevision:e.currentRevision,...e.details});
+      });
+      if(res.headersSent)return;
+      if(!req.headers.origin&&req.headers['x-arachne-client']==='arachne-cli'&&req.headers['x-chromove-paths']==='managed'){
+        for(const row of [result,...(Array.isArray(result.results)?result.results:[])]){
+          if(!row?.observation?.frames?.length||row.observation.error)continue;
+          try{row.observation=await (await import('./visual-evidence.mjs')).managedObservation(id,row.observation)}
+          catch(e){row.observation={error:e.message,retry:'observe_only'}}
+        }
+      }
       send(res,200,result);return;
     }
     const briefRoute=url.pathname.match(/^\/api\/projects\/([\w-]{1,100})\/brief$/);
@@ -871,6 +979,7 @@ const server=http.createServer(async(req,res)=>{
           send(res,409,{code:'conflict'});return;
         }
         const result=journal.control(project,request.revision,request.hold);
+        if(request.hold)await import('./visual-session.mjs').then(m=>m.releaseRenderer(project));
         send(res,200,{hold:result.hold});return;
       }
       if(['create','resume','once','approve','adopt','undo'].includes(request?.action)){
@@ -919,6 +1028,9 @@ const server=http.createServer(async(req,res)=>{
         if(['undo','transform'].includes(input.request?.action)&&(journal.held(input.project)||taskCenter.reserved(input.project)||replayActive(input.project))){
           send(res,409,{code:'conflict',message:'该工程有活动任务，请先接管或停止'});return;
         }
+        if(input.request?.action==='undo'&&read(input.project).paint?.designSystem?.layerLocks?.length){
+          send(res,423,{code:'locked',message:'locked_history_manual_only'});return;
+        }
         try{send(res,200,runDecal(input.project,input.request));}
         catch(e){
           const status=e.status??(e.code==='ENOENT'?404:422);
@@ -940,6 +1052,9 @@ const server=http.createServer(async(req,res)=>{
           }
           input.project=matches[0].id;
           delete input.request.name;
+        }
+        if(read(input.project).paint?.designSystem?.layerLocks?.length){
+          send(res,423,{code:'locked',message:'Use paint/commands for protected layers'});return;
         }
         if((journal.held(input.project)||taskCenter.reserved(input.project)||replayActive(input.project))){
           send(res,409,{code:'conflict',message:'该工程有活动任务，请先接管或停止'});return;
@@ -966,6 +1081,41 @@ const server=http.createServer(async(req,res)=>{
       else send(res,405,{error:'方法不支持'});return;
     }
     const id=parts[2],action=parts[3],operation=parts[4];
+    if(action==='dependencies'){
+      if(process.env.CHROMOVE_DECAL_PROJECT&&process.env.CHROMOVE_DECAL_PROJECT!==id){send(res,403,{error:'permission'});return}
+      const doc=read(id);
+      if(parts.length===4&&req.method==='GET'){send(res,200,await inventory(doc,listJobs(id)));return}
+      if(req.method==='POST'&&parts.length===5){
+        const allowed=()=>!journal.held(id)&&!taskCenter.reserved(id)&&!pendingMaterialWrites.has(id)&&!replayActive(id)&&
+          !surfaceApplyInFlight.has(id)&&(controlled?!aiOff:req.headers.origin===local);
+        if(!allowed()||url.searchParams.get('revision')!==String(doc.revision)){send(res,409,{error:'conflict'});return}
+        send(res,200,await rebind(doc,operation,req,allowed));return;
+      }
+    }
+    if(action==='surface-design'&&operation==='impact'&&parts.length===5&&req.method==='POST'){
+      const {surfaceImpact}=await import('./surface-impact.mjs');
+      const controller=new AbortController();
+      res.once('close',()=>{if(!res.writableFinished)controller.abort()});
+      const q=await body(req,8*1024*1024);
+      const manual=!controlled&&req.headers.origin==='http://'+req.headers.host&&req.headers['x-chromove-workspace']==='impact';
+      if(process.env.CHROMOVE_DECAL_PROJECT&&process.env.CHROMOVE_DECAL_PROJECT!==id){
+        send(res,403,{error:'impact_permission'});return;
+      }
+      const controlId=journal.get(id).controlId;
+      const canCommit=()=>!surfaceApplyInFlight.has(id)&&!replayActive(id)&&!taskCenter.reserved(id)&&
+        !pendingMaterialWrites.has(id)&&(manual||!journal.held(id)&&controlId===journal.get(id).controlId);
+      const modifying=!['preview','restore-preview','canvas-preview','material-preview'].includes(q.action);
+      if(modifying){
+        if(!manual&&(!controlled||aiOff)){send(res,403,{error:'impact_permission'});return}
+        await cliMaterialQueue;
+        if(!canCommit()){send(res,409,{error:'takeover'});return}
+      }
+      const result=await surfaceImpact(id,{...q,controlId},{signal:controller.signal,canCommit,manual});
+      if(modifying&&!result.replayed&&result.revision!==q.revision)
+        notifyCli(req,id,'commands',q,result,read(id).source.material);
+      if(!res.destroyed)send(res,200,result);
+      return;
+    }
     if(action==='surface-design'&&operation==='region-labels'&&parts.length===5&&req.method==='POST'){
       const input=await body(req,2*1024*1024),doc=read(id),manifest=await viewportManifest(doc);
       if(!manifest.modelSha256||input?.modelSha256!==manifest.modelSha256){
@@ -1809,7 +1959,7 @@ const server=http.createServer(async(req,res)=>{
       }catch{
         res.write('event: journal\ndata: '+JSON.stringify({project:id,warning:'无法读取本地操作记录，请检查工程状态'})+'\n\n');
       }
-      const listener={project:id,res};cliListeners.add(listener);
+      const listener={project:id,res,context:url.searchParams.get('context')==='1'};cliListeners.add(listener);
       res.on('close',()=>cliListeners.delete(listener));
       const last=lastCliEdit.get(id),seen=Number(req.headers['last-event-id']??url.searchParams.get('since'));
       if(last&&last.revision>seen)res.write(last.event);
@@ -1820,6 +1970,31 @@ const server=http.createServer(async(req,res)=>{
     // Read the revision once the body is available.
     const paintWrite=action==='paint'&&req.method==='POST';
     const paintInput=paintWrite?await body(req,operation==='elements'?16384:operation==='model-view'?130*1024*1024:operation==='artboards'?34*1024*1024:['design-layers','theme'].includes(operation)?112*1024*1024:operation==='assets'?64*1024*1024+65536:undefined):undefined;
+    if(action==='paint'&&parts.length===5&&(operation==='brief'&&req.method==='GET'||
+      operation==='commands'&&paintWrite&&url.searchParams.get('receipt')==='batch')){
+      if(!controlled||aiOff||process.env.CHROMOVE_DECAL_PROJECT&&process.env.CHROMOVE_DECAL_PROJECT!==id){
+        send(res,403,{error:'batch_permission'});return;
+      }
+      const start=performance.now(),doc=read(id),loaded=performance.now();
+      const respond=data=>send(res,200,data,{'Server-Timing':'read;dur='+(loaded-start).toFixed(1)+
+        ', work;dur='+(performance.now()-loaded).toFixed(1)});
+      if(operation==='brief'){
+        const since=url.searchParams.get('since');
+        respond({...paintBrief(doc,{requestId:url.searchParams.get('requestId'),since:since===null?undefined:Number(since)}),
+          held:journal.held(id)});return;
+      }
+      const controlId=journal.get(id).controlId;
+      const result=await paintBatch(doc,paintInput,()=>!journal.held(id)&&controlId===journal.get(id).controlId&&
+        !taskCenter.reserved(id)&&!replayActive(id)&&!pendingMaterialWrites.has(id)&&!surfaceApplyInFlight.has(id));
+      if(!result.replayed){
+        notifyCli(req,id,'commands',paintInput,result,doc.source.material);
+        if(req.headers['x-arachne-client']==='chromove-assistant'){
+          const event=cliActivity('commands',paintInput,result,doc.source.material);
+          if(event)journal.record(id,{...event,phase:'commit',source:'工作台助手'});
+        }
+      }
+      respond(result);return;
+    }
     if(action==='paint'&&operation==='save-checkpoint'&&parts.length===5){
       if(req.method==='GET')send(res,200,readProjectCheckpoint(id));
       else if(paintWrite)send(res,200,saveProjectCheckpoint(id,paintInput?.revision,paintInput?.name));
@@ -1835,6 +2010,9 @@ const server=http.createServer(async(req,res)=>{
       if(operation==='history'){send(res,200,projectHistory(id,head.value));return;}
       if(!Number.isSafeInteger(paintInput?.revision)||paintInput.revision!==head.value){
         send(res,409,{error:'工程修订已变化',currentRevision:head.value});return;
+      }
+      if(controlled&&read(id).paint?.designSystem?.layerLocks?.length){
+        send(res,423,{error:'locked_history_manual_only'});return;
       }
       const result=travel(id,head.value,operation,paintInput.steps,url.searchParams.get('receipt')==='1');
       notifyCli(req,id,operation,paintInput,result);
@@ -1935,6 +2113,9 @@ const server=http.createServer(async(req,res)=>{
       }
       if(operation==='commands'){
         if(controlled&&journal.held(id)){send(res,409,{code:'conflict',error:'人工接管中'});return;}
+        if(controlled&&b.operations?.some?.(o=>(o?.edit??o)?.patch?.locked===false)){
+          send(res,423,{error:'locked_manual_only'});return;
+        }
         const surfaceCommands=['saveSurfaceSelection','deleteSurfaceSelection','saveSurfaceDesign','rebindSurfaceDesign','deleteSurfaceDesign'];
         if(Array.isArray(b.operations)&&b.operations.some(command=>surfaceCommands.includes(command?.op))){
           if(b.operations.length!==1||b.strokeRequestId!==undefined){send(res,400,{error:'表面设计资产须单独提交'});return;}
@@ -2113,7 +2294,10 @@ const server=http.createServer(async(req,res)=>{
             input.paint.assets={...input.paint.assets,[key]:{...input.paint.assets[copy.image],id:key,sha256:key,file:'preview.png',width,height}};
             input.paint.layers=input.paint.layers.map(l=>l.id===copy.id?{...l,image:key}:l);
           }
-          const options={signal:controller.signal,gzip,onCache:value=>{cache=value;}};
+          const observation=gzip&&b.studio===true&&input?.liveFormat==='pbr8'&&
+            !b.artwork&&!copy&&!b.operation&&!b.operations&&!b.pickUv&&!base;
+          const options={signal:controller.signal,gzip,onCache:value=>{cache=value;},
+            observationProject:observation?id:undefined,bypass:observation&&b.bypass===true};
           const started=process.env.CHROMOVE_PREVIEW_TIMING==='1'?performance.now():undefined;
           let renderStarted;
           // A trusted installed output needs its normal surface registration and
@@ -2145,6 +2329,16 @@ const server=http.createServer(async(req,res)=>{
           if(cache){
             headers['X-Paint-Cache']=cache;
             headers['X-Paint-Frame-Bytes']=String(pixels.readUInt32LE(pixels.length-4));
+          }
+          if(observation&&b.packedPreview===true){
+            // Compare the actual verified compositor bytes. Never trust a
+            // client-supplied revision or tag as proof of current content.
+            const tag=crypto.createHash('sha256').update(pixels).digest('hex');
+            headers['X-Paint-Content']=tag;
+            if(!options.bypass&&tag===b.priorContent){
+              headers['X-Paint-Reuse']='1';
+              res.writeHead(200,headers);res.end();return;
+            }
           }
           if(gzip)headers['Content-Encoding']='gzip';
           res.writeHead(200,headers);res.end(pixels);return;
@@ -2274,13 +2468,15 @@ const server=http.createServer(async(req,res)=>{
       if(parts.length===6&&parts[5]==='log'&&req.method==='GET'){send(res,200,readJobLog(id,jid));return;}
       if(j.status==='corrupt'){send(res,422,{error:j.error});return;}
       if(parts.length===6&&parts[5]==='migration'&&req.method==='POST'){
-        const {revision}=await body(req,512);
+        const {revision,evidenceIds}=await body(req,2048);
         const current=read(id);
         if(j.type!=='paint-backup'||j.status!=='completed'||!j.archiveUrl)throw Error('请先生成工程文件');
         if(j.revision!==revision||current.revision!==revision)throw Object.assign(Error('工程已更改，请重新生成迁移包'),{status:409});
         if(!j.portable)throw Error('此工程依赖本机登记模型，无法独立迁移。请先补齐模型');
         const {links}=currentLinks(projectDir(id),current);
-        const name=await makeMigration(jobDir(id,jid),links);
+        const dependencies=await portable(current,listJobs(id),evidenceIds);
+        if(currentProjectRevision(id)!==revision)throw Object.assign(Error('revision_changed'),{status:409});
+        const name=await makeMigration(jobDir(id,jid),links,dependencies);
         send(res,200,{url:'/api/projects/'+id+'/jobs/'+jid+'/files/'+name,count:links.length});return;
       }
       if(parts[5]==='cancel'&&req.method==='POST'){await body(req);send(res,200,await cancel(id,jid));return;}
@@ -2313,6 +2509,7 @@ async function shutdown(code=0){
   stopping=true;
   agents.dispose();imageServices.dispose();creative.dispose();
   server.close();meshMapQueue.close();meshMapShutdown.abort();
+  await import('./visual-session.mjs').then(m=>m.releaseRenderer()).catch(()=>{code=1});
   stopLivePaint();stopViewport();stopModelGeometry();stopMeshWorker();stopCompute();
   try{flushAllProjects();}
   catch(error){console.error('退出前写入工程恢复草稿失败',error);code=1;}

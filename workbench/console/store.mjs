@@ -1,3 +1,4 @@
+import {checkLayerLocks} from './layer-protection.mjs';
 import {dataDirectory} from './release-paths.mjs';
 import fs from 'node:fs';
 import path from 'node:path';
@@ -237,8 +238,8 @@ export function currentProjectHead(id){
   return readProjectHead(projects,id,workspacePathLayout());
 }
 export const currentProjectRevision=id=>currentProjectHead(id).value;
-export function list({includeSource=false}={}){
-  flushAllProjects();
+export function list({includeSource=false,flush=true}={}){
+  if(flush)flushAllProjects();
   return listProjectRecords(projects,includeSource);
 }
 function finishRevision({logWarning,pruneWarning}){
@@ -266,6 +267,7 @@ export function commit(id,expected,mutator,summary,weldStart){
 export function commitCurrent(before,expected,mutator,summary,weldStart,{deferred=false,surfaceReceiptOnly=false}={}){
   if(expected!==before.revision){const e=Error('项目已被修改，请读取最新版本再操作');e.status=409;throw e;}
   const next=mutator(structuredClone(before));
+  checkLayerLocks(before,next);
   const updated=surfaceReceiptOnly?before.updated:new Date().toISOString();
   const draft=usesRecoveryDraft(before);
   if(deferred&&draft&&!surfaceReceiptOnly){

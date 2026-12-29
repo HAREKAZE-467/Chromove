@@ -127,7 +127,14 @@ function enableHeaderScrolling(tools){
 }
 export function createAreaWorkspace({host,registry,project,initial='material',restoreActive=true,desktopWorkspace=null,canChange=()=>true,onActivate=()=>{},onWorkspace=()=>{},onVisibleEditors=()=>{},onSaveState=()=>{}}){
   const key='arachne-area-workspaces-v1',views=new Map(),layouts={};let name=initial,active=null,gesture=null,maximized=null,timer=null,disposed=false,hoverPoint=null,localSaveError=null;
-  try{const saved=desktopWorkspace?.initial||JSON.parse(localStorage.getItem(key));if(restoreActive&&['modeling','material','drawing'].includes(saved?.activeWorkspace))name=saved.activeWorkspace;for(const mode of Object.keys(workspaceNames))if(saved?.[mode])layouts[mode]=saved.layerEditorVersion===2?validateLayout(saved[mode]):migrateLayerEditors(saved[mode],mode);}catch{}
+  let saved;
+  try{saved=desktopWorkspace?.initial||JSON.parse(localStorage.getItem(key));}catch{}
+  if(restoreActive&&typeof saved?.activeWorkspace==='string'&&Object.hasOwn(workspaceNames,saved.activeWorkspace))name=saved.activeWorkspace;
+  for(const mode of Object.keys(workspaceNames)){
+    if(!saved?.[mode])continue;
+    try{layouts[mode]=saved.layerEditorVersion===2?validateLayout(saved[mode]):migrateLayerEditors(saved[mode],mode);}
+    catch(error){console.warn('Skipping invalid workspace layout',mode,error);}
+  }
   // Keep the full split tree (and editor state) when panels are tucked away.
   const hiddenByMode={};
   const simple=()=>document.documentElement.dataset.interface==='simple';
@@ -272,7 +279,13 @@ export function createAreaWorkspace({host,registry,project,initial='material',re
   function moveEditor(id,target){
     if(mutate(tree=>swapAreas(tree,id,target)))activate(id);
   }
-  function disposeView(id){const view=views.get(id);if(!view)return;view.stopHeader();view.instance.dispose();view.section.remove();views.delete(id);}
+  function disposeView(id){
+    const view=views.get(id);if(!view)return;
+    view.stopHeader();
+    try{view.instance.dispose();}
+    catch(error){console.warn('Editor cleanup failed',view.type,error);}
+    finally{view.section.remove();views.delete(id);}
+  }
   function menuFor(id){
     const menu=el('details','area-menu'),summary=el('summary');summary.innerHTML=areaIcons.more;summary.title='区域操作';summary.setAttribute('aria-label','区域操作');
     const content=el('div','area-menu-content');
@@ -326,7 +339,7 @@ export function createAreaWorkspace({host,registry,project,initial='material',re
   }
   // Local to this window. A new session always opens the painting tools.
   const uvLayouts=new Set();
-  function createView(area){
+  function createView(area,{defaultsOnly=false,failed=false}={}){
     const section=el('section','editor-area');section.dataset.areaId=area.id;section.dataset.editor=area.editor;section.setAttribute('aria-label',editorNames[area.editor]);
     const header=el('header','area-header'),select=el('select'),body=el('div','area-content');
     select.setAttribute('aria-label','编辑器类型');select.dataset.searchable='false';
@@ -348,7 +361,9 @@ export function createAreaWorkspace({host,registry,project,initial='material',re
     select.title=editorNames[area.editor]+' · 切换编辑器';
     enhanceSelectMenu(select,{menuClass:'editor-type-menu',optionIcon:option=>areaIcons[option.value],iconOnly:true});
     select.closest('.custom-select').classList.add('area-editor-picker');
-    const context={host:body,root:section,header,tools,title,maximize:()=>maximize(area.id),areaId:area.id,workspaceName:name,state:structuredClone(area.states[area.editor]||{}),project,onChange:stateChanged,
+    const savedState=area.states[area.editor];
+    const fallback=area.editor==='viewport'&&name!=='modeling'?{mode:'view'}:{};
+    const context={host:body,root:section,header,tools,title,maximize:()=>maximize(area.id),areaId:area.id,workspaceName:name,state:defaultsOnly?fallback:structuredClone(savedState||{}),project,onChange:stateChanged,
       activate:()=>activate(area.id),error:showError};
     if(name==='material'&&area.editor==='uv'){
       context.uvLayout=uvLayouts.has(area.id);
@@ -362,7 +377,29 @@ export function createAreaWorkspace({host,registry,project,initial='material',re
         disposeView(area.id);render();save();
       };
     }
-    const instance=registry.create(area.editor,context),stopHeader=enableHeaderScrolling(tools),view={section,select,body,instance,restore,stopHeader,summary:actions.querySelector('summary'),type:area.editor};views.set(area.id,view);
+    // A single incompatible panel used to abort the entire layout after the
+    // previous workspace had already been torn down. Retry on a fresh DOM.
+    let instance;
+    if(failed){
+      const message=el('div','editor-message','此面板未能加载，其他区域仍可使用。');
+      message.setAttribute('role','alert');
+      const retry=el('button','','重新加载面板');retry.type='button';
+      retry.onclick=()=>{
+        if(!canAdjust())return showError('请完成当前编辑或保存，再调整面板');
+        disposeView(area.id);render();
+      };
+      body.append(message,retry);
+      // No getState: leave the stored settings intact until a retry succeeds.
+      instance={type:area.editor,dispose(){}};
+    }else{
+      try{instance=registry.create(area.editor,context);}
+      catch(error){
+        console.warn('Editor initialization failed',name,area.editor,error);
+        const retry=!defaultsOnly&&savedState&&Object.keys(savedState).length>0;
+        return createView(area,{defaultsOnly:true,failed:!retry});
+      }
+    }
+    const stopHeader=enableHeaderScrolling(tools),view={section,select,body,instance,restore,stopHeader,summary:actions.querySelector('summary'),type:area.editor};views.set(area.id,view);
     select.onchange=()=>{
       const pickerFocused=select.parentElement.contains(document.activeElement);
       if(!mutate(tree=>{const next=changeEditor(tree,area.id,select.value);reveal(select.value);return next;})){
@@ -496,6 +533,12 @@ export function createAreaWorkspace({host,registry,project,initial='material',re
     for(const area of wanted)if(!views.has(area.id))createView(area);
     // Move existing area elements; editor DOM and view instances survive tree edits.
     const hidden=hiddenByMode[name];
+    // Panel visibility and the split tree are stored separately. A UV-only
+    // preference can outlive its UV pane after a migration or a layout import.
+    if(name==='material'&&!maximized&&!wanted.some(a=>canvasTypes.includes(a.editor)&&!hidden.has(a.editor))){
+      const canvas=wanted.find(a=>a.editor==='viewport')||wanted.find(a=>a.editor==='uv');
+      if(canvas)hidden.delete(canvas.editor);
+    }
     const visible=wanted.filter(a=>maximized?a.id===maximized:!hidden.has(a.editor)&&(!focusMode||canvasTypes.includes(a.editor)));
     if(!visible.length)visible.push(wanted.find(a=>canvasTypes.includes(a.editor))||wanted[0]);
     visibleIds=new Set(visible.map(a=>a.id));

@@ -1,7 +1,7 @@
 // A session belongs to a single open project and is opt-in on each page.
 // Navigation never writes project data. Only the newest *committed* revision
 // can move the view, including when a prior model is still loading.
-export function createCliFollow({observe,onTask,onStep,onConnect,onJournal,onFrame,button,notice,read,blocked,refresh,areas,undo,report}){
+export function createCliFollow({aiContext,observe,onTask,onStep,onConnect,onJournal,onFrame,button,notice,read,blocked,refresh,areas,undo,report}){
   const text=notice.querySelector('output'),locate=notice.querySelector('[data-locate]');
   const undoButton=notice.querySelector('[data-undo]'),details=notice.querySelector('details');
   const caption=button.querySelector('span');
@@ -136,7 +136,15 @@ export function createCliFollow({observe,onTask,onStep,onConnect,onJournal,onFra
     if(!doc)return;
     if(project!==doc.id){clear();project=doc.id;toggle(false);}
     button.disabled=false;
-    const events=stream=new EventSource('/api/projects/'+doc.id+'/paint/material-events?since='+doc.revision);
+    const events=stream=new EventSource('/api/projects/'+doc.id+'/paint/material-events?context=1&since='+doc.revision);
+    // Reply only to a local CLI context request. No polling or persisted selection.
+    if(aiContext)events.addEventListener('ai-context',event=>{
+      if(events!==stream||read()?.id!==doc.id)return;
+      const {key}=JSON.parse(event.data);
+      const snapshot={key,project:doc.id,revision:read().revision,...aiContext()};
+      void fetch('/api/ai/context',{method:'POST',headers:{'Content-Type':'application/json'},
+        body:JSON.stringify(snapshot)}).catch(()=>{});
+    });
     onConnect?.(doc.id);
     events.addEventListener('journal',event=>{
       if(events===stream)onJournal?.(JSON.parse(event.data));

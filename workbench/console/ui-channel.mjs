@@ -64,8 +64,8 @@ export async function uiChannel({req,res,id,operation,body,send,reserved=()=>fal
     emit({cancel:session.job.key});send(res,200,{passed:true,requested:true});return;
   }
   if(session.job)return reject(409,'工作台正在执行脚本');
-  if(!['query','observe','record','stop','run','resume'].includes(data?.action))return reject(400,'未知操作');
-  const mutating=['run','resume'].includes(data.action);
+  if(!['query','observe','studio','record','stop','run','resume'].includes(data?.action))return reject(400,'未知操作');
+  const mutating=['run','resume','studio'].includes(data.action);
   if(mutating&&reserved(id))return reject(409,'请先接管或停止当前任务');
   const key=randomUUID();
   if(mutating)observe('run','开始工作台操作');

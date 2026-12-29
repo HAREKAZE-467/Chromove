@@ -15,6 +15,7 @@ export function activityJournal(root,broadcast){
     const {revision,source,label,slot,layerId,task,step,phase}=entry;
     if(hold!==undefined)data.hold=hold;
     const row={id:randomUUID(),at:Date.now(),revision,source,label,slot,layerId,task,step,phase};
+    if(hold!==undefined)data.controlId=row.id;
     data.rows=[...data.rows.slice(-63),row];
     saveLocal(file(project),data);
     broadcast(project,{hold:data.hold,rows:[row]});

@@ -2,13 +2,17 @@
 
 **Design liveries directly on 3D models.** Rotate the model to judge the composition, paint masks along its contours, and refine edges in the 2D texture view. Chromove started with War Thunder liveries and also supports surface design for vehicles, props, and other 3D assets.
 
-**Windows x64 · [0.2.2 release page](https://github.com/HAREKAZE-467/Chromove/releases/tag/v0.2.2)** · [中文](README.md) · [Changelog](CHANGELOG.md) · [Report an issue](https://github.com/HAREKAZE-467/Chromove/issues/new)
+**Windows x64 · [Download the 0.2.3 cumulative update](https://github.com/HAREKAZE-467/Chromove/releases/tag/v0.2.3)** · [中文](README.md) · [Changelog](CHANGELOG.md) · [Report an issue](https://github.com/HAREKAZE-467/Chromove/issues/new)
+
+Run known actions directly with the [Rust CLI](workbench/console/VISUAL.md). To locate the running workbench, use `./Chromove-CLI.cmd ai connect` from the updated installation directory. Keep a connection open with `ai pipe` and request images when needed.
+
+[Batch editing and visual review](workbench/console/VISUAL.md) combines related changes in one undoable request. Review rendered views before keeping or revising a design.
 
 | Starting point | Install the base and cumulative update |
 | --- | --- |
 | New install or 0.1.x | [Download the portable 0.2.0 base](https://github.com/HAREKAZE-467/Chromove/releases/download/v0.2.0/Chromove-0.2.0-Windows-x64.zip), extract it to a new writable folder, run `Chromove.exe`, then check for updates. |
-| Already on 0.2.0 or 0.2.1 | Save your project. Open **Settings → Check for updates**, download the patch and restart. |
-| Offline update | Download the signed .arcpatch file from [Releases](https://github.com/HAREKAZE-467/Chromove/releases). Import it from the update panel. |
+| Already on 0.2.0, 0.2.1 or 0.2.2 | Save your project. Open **Settings → Check for updates**, download the patch and restart. |
+| Offline update | [Download the signed 0.2.3 patch](https://github.com/HAREKAZE-467/Chromove/releases/download/v0.2.3/chromove-preview-windows-x64.arcpatch). Import it from the update panel. |
 
 Use the files above to install the app. GitHub’s automatic source archives contain historical repository snapshots.
 
@@ -17,6 +21,12 @@ Use the files above to install the app. GitHub’s automatic source archives con
 *Cover artwork · J-35, Nagato in Shiromuku, metallic finish*
 
 Where should Nagato’s face sit so a change in the surface angle won’t distort it? Can you still read the lettering along the wing from an oblique view? With the model as your canvas, you can check both as you work.
+
+## 0.2.3 · Review a skin and move a project
+
+Use the [CLI and assistant](workbench/console/VISUAL.md) for direct edits, standard input and persistent sessions. Reuse current views when reviewing the artwork. Canvas selections and clipboard data stay in the session.
+
+Use the [surface tools](docs/surface-impact.md) to check shared UVs before editing linked panels. In game skin export, open **Inspect skin** to compare files on disk against a reference. In project export, **Dependencies** lists missing originals and lets you select observations to include. [Readback and transfer guide](docs/review.md).
 
 ## 0.2.2 · Compare views and try edits in a separate candidate
 
@@ -72,7 +82,7 @@ Manual editing requires no AI account. You can connect your own provider or use 
 
 ## Source availability
 
-The 0.2.2 source builds on the 0.2.1 workbench sources restored on main. Tags v0.2.0 and v0.2.1 still point to an earlier commit. Some native D2 sources are missing, so local builds can differ from the distributed binaries. See [build notes](docs/build.md).
+The 0.2.3 source builds on 0.2.2 and includes the Rust CLI and workbench modules. Tags v0.2.0 and v0.2.1 still point to an earlier commit. Some native D2 sources are missing, so local builds can differ from the distributed binaries. See [build notes](docs/build.md).
 
 ## Feedback and feature requests
 
