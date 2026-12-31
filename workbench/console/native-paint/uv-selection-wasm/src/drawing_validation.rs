@@ -4,7 +4,7 @@ use super::document_command::valid_name;
 use super::document_dimensions::GRID;
 use super::drawing_blend_mode::drawing_blend_mode;
 use super::drawing_stroke::asset_id;
-use super::layer_batch::{identifier, validate_drawing_tree, LAYER_LIMIT};
+use super::layer_batch::{identifier, validate_drawing_tree, DRAWING_LAYER_LIMIT};
 use super::material_graph::{valid_brush_image, valid_paint_channel, working_space_label};
 use super::pen_path::PenPath;
 use serde::Deserialize;
@@ -370,7 +370,7 @@ fn validate(input: Input) -> Result<(), String> {
         }
         let layers = doc["layers"]
             .as_array()
-            .filter(|layers| layers.len() <= LAYER_LIMIT)
+            .filter(|layers| layers.len() <= DRAWING_LAYER_LIMIT)
             .ok_or(INVALID)?;
         let mut ids = HashSet::new();
         for layer in layers {

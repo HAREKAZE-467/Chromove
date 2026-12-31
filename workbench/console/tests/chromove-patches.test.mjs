@@ -74,6 +74,23 @@ test('legacy discovery failures: stale mirror, unordered releases, restart, bloc
   await paused.auto();
   assert.equal((await paused.status()).phase,'idle');
 });
+test('Windows patch compares the HD worker against a separate build before signing',async()=>{
+  await using run=await createTestRun('chromove-hd-patch-');
+  const tmp=run.path,{resources,root,key,updateKey}=await fixture(tmp);
+  const workspace=path.join(tmp,'target'),output=path.join(tmp,'out'),previewArtifact=path.join(tmp,'built.exe');
+  const member=prefix+'chromove-hd-preview.exe',bin=Buffer.alloc(128);
+  bin.write('MZ');bin.writeUInt32LE(64,60);bin.writeUInt32LE(0x4550,64);bin.writeUInt16LE(0x8664,68);
+  await fs.writeFile(previewArtifact,bin);
+  await write(root,member,'stale');await fs.cp(root,workspace,{recursive:true});
+  await write(workspace,prefix+'public/app-version.mjs',"export const APP_VERSION='0.1.6';");
+  const args={workspace,resources,output,key,updateKey};
+  await assert.rejects(publishPatch(args),/高清预览/);
+  await assert.rejects(publishPatch({...args,previewArtifact}),/differs/);
+  assert.deepEqual(await fs.readdir(output),[]);
+  await write(workspace,member,bin);
+  const m=await publishPatch({...args,previewArtifact});
+  assert(m.files.some(f=>f.name===member&&f.packed&&f.exec));
+});
 test('signed cumulative patches support multiple upgrades, restored base files, deletion, offline and rollback',async t=>{
   await using run=await createTestRun('chromove-patch-');
   const tmp=run.path,{resources,root,host,key,updateKey,dir}=await fixture(tmp);

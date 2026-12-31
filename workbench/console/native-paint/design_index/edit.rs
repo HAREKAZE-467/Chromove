@@ -51,7 +51,6 @@ pub fn propose(doc:&Value, expected:u64, key:&Key<'_>, edit:Edit<'_>) -> Result<
         };
         if stack["locked"]==true { return Err("纹理集已锁定".into()); }
         let layers=stack["layers"].as_array_mut().ok_or("栈无效")?;
-        if layers.len()>crate::LAYER_LIMIT { return Err("栈已超限".into()); }
         let layer=layers.iter_mut().find(|v|v["id"]==k.id).ok_or("接收层缺失")?;
         if layer["locked"]==true || !layer["parentId"].is_null() {
             return Err("接收层已锁定或位于组内".into());

@@ -9,17 +9,36 @@ export function projectBinding(doc){
   const pairs=doc.paint.wtBinding?.slots;
   return {textureSets:[doc.source.material,...Object.keys(doc.paint.textureSets??{})].map(slot=>{
     const row=pairs?.find(r=>r[0]===slot);
-    return {slot,sources:{color:row?.[2]|| (row?slot:slot+'_c'),material:row?.[1]||slot+'_n'}};
+    return {slot,optionalMaterial:true,sources:{color:row?.[2]|| (row?slot:slot+'_c'),material:row?.[1]||slot+'_n'}};
   })};
 }
 export async function compareViews(doc,skin,options,signal){
+  skin.report.model='not_rendered';
+  skin.validate([doc.source.material,...Object.keys(doc.paint.textureSets??{})]);
   const frames=[];
   for(const source of [undefined,skin]){
     signal.throwIfAborted();
     const [frame]=await captureVisual(doc,options,{signal,skin:source});
+    if(!frame?.png||!frame.meta?.modelSha256)throw Error('missing_frame');
     frames.push(frame);
   }
+  const [a,b]=frames.map(f=>f.meta);
+  if(a.modelSha256!==b.modelSha256||a.revision!==b.revision||JSON.stringify(a.camera)!==JSON.stringify(b.camera))
+    throw Error('view_changed');
+  skin.report.model='rendered';
   return frames;
+}
+function status(report,reason){
+  const files={parsed:tr('已解析','Parsed','解析済み'),single:tr('含单层，按顶层预览','Single mip present, top level preview','単一レベルあり、最上位を表示'),
+    incomplete:tr('不完整','Incomplete','不完全')};
+  const content={equal:tr('像素相同','Pixels match','画素一致'),different:tr('有差异','Differences','差分あり'),
+    no_reference:tr('未提供对照包','No reference','比較用なし'),incomplete:tr('未完全核实','Incomplete','未確認あり')};
+  const model=report.model==='rendered'?tr('已生成同机位对照','Same camera views ready','同一視点で表示'):
+    tr('未渲染','Not rendered','未描画')+(reason?' · '+reason:'');
+  return [tr('文件','Files','ファイル')+' · '+files[report.files],
+    tr('内容','Content','内容')+' · '+content[report.content],
+    tr('模型','Model','モデル')+' · '+model,
+    tr('客户端 · 未实测','Game client · Untested','ゲーム内 · 未検証')].join('  |  ');
 }
 export function reviewSkin(doc){
   const {dialog,body,message,footer}=protectionDialog(tr('成品回读','Inspect skin','成品を確認'));
@@ -45,11 +64,12 @@ export function reviewSkin(doc){
     const controls=[archive,dir,control,manifest,view,run];
     controls.forEach(c=>c.disabled=true);images.replaceChildren();rows.replaceChildren();
     message.textContent=tr('正在解码…','Decoding…','解析中…');
+    let report={files:'incomplete',content:'incomplete',model:'not_rendered'};
     try{
       const explicit=manifest.files[0];
       const binding=explicit?JSON.parse(await explicit.text()):projectBinding(doc);
       const skin=await inspectSkin([...(archive.files.length?archive.files:dir.files)],{reference:[...control.files],binding,signal});
-      const {report}=skin;
+      report=skin.report;
       for(const r of report.rows){
         const line=el('details'),d=r.diff?.[0];
         line.append(el('summary',[r.slot,r.source,'→',r.to,r.format,r.w&&r.w+'×'+r.h,'mip '+(r.levels??0),
@@ -57,18 +77,16 @@ export function reviewSkin(doc){
         const data=el('pre',JSON.stringify(r,null,2));data.style.maxHeight='230px';data.style.overflow='auto';
         line.append(data);rows.append(line);
       }
-      message.textContent=report.verified?tr('与对照包一致','Matches reference','比較用と一致'):
-        report.checkedContent?tr('存在差异','Differences found','差分あり'):tr('内容未完全核实，展开查看结构检查','Content unverified. Expand for structural checks.','内容は未確認。展開して構造を確認');
-      const pair=report.rows.filter(r=>r.slot);
-      if(!pair.length||pair.some(r=>!r.w||r.w!==r.h||r.w!==pair[0].w))return;
+      message.textContent=status(report,tr('准备中','Preparing','準備中'));
       if(binding.model&&binding.model!==doc.source.files?.[doc.source.reviewSource])throw Error('model_changed');
-      const frames=await compareViews(doc,skin,{size:1024,textureSize:pair[0].w,views:[view.value],lighting:'edge',forward:'+z'},signal);
+      const frames=await compareViews(doc,skin,{size:1024,views:[view.value],lighting:'edge',forward:'+z'},signal);
+      message.textContent=status(report);
       for(const [i,f] of frames.entries()){
         const panel=el('div',i?tr('成品','On disk','成品'):tr('工程','Project','プロジェクト'));
         const img=el('img');img.src='data:image/png;base64,'+f.png;img.style.width='100%';
         panel.append(img);images.append(panel);
       }
-    }catch(e){message.textContent=e.message}
+    }catch(e){message.textContent=status(report,e.message)}
     finally{controls.forEach(c=>c.disabled=false)}
   };
 }

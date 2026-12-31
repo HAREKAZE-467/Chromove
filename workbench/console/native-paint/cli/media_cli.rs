@@ -419,7 +419,6 @@ pub fn run_text(
         }
     }
     if creating {
-        session.ensure_capacity(None, 1)?;
     }
     body.insert("patchStyle".into(), Value::Bool(true));
     let result = session.submit("text", body)?;

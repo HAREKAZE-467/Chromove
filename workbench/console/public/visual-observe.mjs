@@ -87,13 +87,14 @@ async function run(hooks,options,signal){
     const m=old[0].meta;
     if(old.some(x=>x.meta.kind!==m.kind||['sheet','compare'].includes(x.meta.kind)))throw Error('Select source frames');
     Object.assign(opts,m.request);
+    if(options.exactTexture===true){opts.exactTexture=true;opts.textureSize=options.textureSize??options.size??1024}
     if(m.kind==='model'&&old.every(x=>x.meta.camera)){
       opts.views=old.map(({meta:m})=>({name:m.view,camera:m.camera,poses:m.poses,lighting:m.lighting,crop:m.crop,subject:m.subject,transparent:m.transparent,points:m.points?.map(p=>p.xy)}));
       opts.lighting=m.lighting;opts.poses=m.poses;
     }
   }
   const request={};
-  for(const key of ['textureSize','uvGuide','kind','size','vehicle','forward','up','crop','subject','transparent','textureSet','documentId','layerId','channel','lighting','poses','views','points'])
+  for(const key of ['textureSize','exactTexture','uvGuide','kind','size','vehicle','forward','up','crop','subject','transparent','textureSet','documentId','layerId','channel','lighting','poses','views','points'])
     if(opts[key]!==undefined)request[key]=opts[key];
   const onFrame=async({png,meta})=>{
     verify();

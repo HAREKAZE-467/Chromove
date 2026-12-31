@@ -15,9 +15,9 @@ const LIMIT:u64=65*1024*1024;
 type Result<T>=std::result::Result<T,Box<dyn std::error::Error>>;
 #[derive(Parser)]
 #[command(name="arachne ai",about="Local Chromove actions. Use only the tools needed for this edit.",
-after_help="ai run layer.opacity --session TOKEN --stdin\nai connect [--project ID] [--layer ID]\nai pipe --project ID   (JSONL: name, input, use)\nai find UV2 | ai describe surface.unwrap")]
+after_help="ai run layer.opacity --session TOKEN --stdin\nai connect [--project ID] [--layer ID]\nai pipe --project ID   (JSONL: name, input, use)\nai find UV2 | ai describe surface.unwrap\nai stats [summary|show|on|off|clear] [--save FILE.json]")]
 struct Args{
-    #[arg(value_parser=["connect","run","batch","observe","pipe","find","describe","probe"])]
+    #[arg(value_parser=["connect","run","batch","observe","pipe","find","describe","probe","stats"])]
     op:String,
     /// Action ID or short search phrase
     query:Option<String>,
@@ -84,6 +84,60 @@ fn emit(v:&Value)->io::Result<()>{
     stdout.write_all(b"\n")?;stdout.flush()
 }
 fn err(e:impl ToString)->Value{json!({"error":e.to_string().chars().take(400).collect::<String>()})}
+// Static discovery never launches a workbench, opens a project, or grants a session.
+// Use the sibling signed module and the desktop runtime, never a command from stdin.
+fn catalog(args:&Args)->Result<Value>{
+    let exe=env::current_exe()?;
+    let app=exe.ancestors().nth(5).filter(|dir|dir.join("resources/build-info.json").is_file())
+        .map(|dir|dir.join("Chromove.exe"));
+    let node=env::var_os("ARACHNE_NODE").map(PathBuf::from).filter(|n|n.is_absolute()&&n.is_file())
+        .or(app).ok_or("missing_catalog_runtime")?;
+    let mut child=Command::new(node).arg(exe.with_file_name("ai-catalog.mjs"))
+        .env("ELECTRON_RUN_AS_NODE","1").stdin(Stdio::piped()).stdout(Stdio::piped())
+        .stderr(Stdio::null()).spawn()?;
+    let sent=serde_json::to_writer(child.stdin.take().ok_or("missing_catalog_stdin")?,&json!({
+        "op":args.op,"query":args.query,"language":args.lang,
+        "readOnly":args.read_only||env::var("CHROMOVE_AI_READ_ONLY").as_deref()==Ok("1")
+    }));
+    let output=child.wait_with_output()?;
+    sent?;
+    let data=read_value(output.stdout.as_slice())?;
+    if data["offline"]!=true||data["authorized"]!=false{return Err("invalid_catalog_reply".into())}
+    Ok(data)
+}
+fn connection_error(args:&Args,error:String)->Value{
+    let mut result=err(&error);
+    let absent=matches!(error.as_str(),"service_unavailable"|"stale_owner"|"service_unreachable");
+    if absent&&matches!(args.op.as_str(),"find"|"describe")&&args.session.is_none()&&args.port.is_none()
+        &&env::var("CHROMOVE_AI_OFF").as_deref()!=Ok("1"){
+        if let Ok(data)=catalog(args){return data}
+    }
+    if absent{
+        result["next"]=json!("Open Chromove from the same installation, then reconnect to the intended project.");
+        result["retry"]=json!(["ai","connect"]);
+        if args.data_dir.is_none()&&env::var_os("ARACHNE_DATA_DIR").is_none()&&!args.start&&args.port.is_none()
+            &&error!="service_unreachable"{
+            let mut start=vec!["ai","pipe","--start"];
+            if let Some(id)=args.project.as_deref(){start.extend(["--project",id]);}
+            if args.read_only{start.push("--read-only");}
+            result["optionalStart"]=json!(start);
+        }
+    }else if error=="port_mismatch"{
+        result["next"]=json!("Check --data-dir and --port against the intended running workbench. No fallback.");
+    }else if matches!(error.as_str(),"instance_mismatch"|"build_mismatch"|"integration_mismatch"){
+        result["next"]=json!("Check ai probe and the running workbench version before reconnecting.");
+    }
+    if let Some(retry)=result["retry"].as_array_mut(){
+        if let Some(id)=&args.project{retry.extend([json!("--project"),json!(id)]);}
+        else{retry.extend([json!("--project"),json!("ID")]);}
+        if let Some(dir)=&args.data_dir{retry.extend([json!("--data-dir"),json!(dir)]);}
+        if let Some(port)=args.port{retry.extend([json!("--port"),json!(port.to_string())]);}
+        if args.read_only{retry.push(json!("--read-only"));}
+        if let Some(layer)=&args.layer{retry.extend([json!("--layer"),json!(layer)]);}
+        if let Some(slot)=&args.slot{retry.extend([json!("--slot"),json!(slot)]);}
+    }
+    result
+}
 struct Lease(Child);
 impl Drop for Lease{
     fn drop(&mut self){drop(self.0.stdin.take());let _=self.0.wait();}
@@ -100,6 +154,7 @@ fn start(data:&Path)->Result<Lease>{
     Ok(Lease(child))
 }
 struct Link {
+    kind: &'static str, last_ms:std::cell::Cell<Option<u64>>,
     agent:Agent,url:String,proof:Value,initial:Option<Value>,timeout:Duration,_lease:Option<Lease>,
 }
 impl Link {
@@ -109,6 +164,7 @@ impl Link {
         let mut owner=active_owner(&data)?;
         let mut launch_lock=None;
         if owner.is_none()&&args.start{
+            if args.port.is_some(){return Err("port_mismatch".into())}
             if data!=user_root()?.join("data"){return Err("start_requires_desktop_data_root".into())}
             fs::create_dir_all(data.join(".service"))?;
             let gate=File::options().read(true).write(true).create(true).truncate(false)
@@ -127,16 +183,19 @@ impl Link {
                 }
                 thread::sleep(Duration::from_millis(100));owner=active_owner(&data)?;
                 if owner.is_some(){break}
+                if let Some(child)=&mut lease{
+                    if child.0.try_wait()?.is_some(){return Err("start_failed".into())}
+                }
             }
             launch_lock=Some(gate);
         }
         drop(launch_lock);
-        let owner=owner.ok_or("service_unavailable")?;
+        let owner=owner.ok_or_else(||if data.join("server-lock.json").exists(){"stale_owner"}else{"service_unavailable"})?;
         if let Some(port)=args.port{
             if owner.url!=format!("http://127.0.0.1:{port}"){return Err("port_mismatch".into())}
         }
         let agent=Agent::config_builder().proxy(None).max_redirects(0).http_status_as_error(false).build().into();
-        let mut link=Self{agent,url:owner.url,initial:None,timeout:Duration::from_millis(args.timeout_ms),_lease:lease,
+        let mut link=Self{kind:match args.op.as_str(){"pipe"=>"pipe","stats"=>"stats",_=>"cli"},last_ms:Default::default(),agent,url:owner.url,initial:None,timeout:Duration::from_millis(args.timeout_ms),_lease:lease,
             proof:json!({"pid":owner.pid,"protocol":7,"build":local["build"],"cli":local["cli"]})};
         let auto=args.op=="connect"&&args.project.is_none()&&args.session.is_none()&&args.layer.is_none()
             &&args.slot.is_none()&&args.revision.is_none()&&args.json.is_none()&&!args.stdin&&args.input.is_none()
@@ -149,7 +208,7 @@ impl Link {
                 result=link.post(json!({"op":"hello"}),Duration::from_secs(2));
             }
         }
-        let info=result.map_err(|_|"service_unavailable")?;
+        let info=result.map_err(|_|"service_unreachable")?;
         if let Some(code)=info["error"].as_str(){
             if auto{link.initial=Some(info);return Ok(link)}
             return Err(code.to_string().into())
@@ -167,11 +226,15 @@ impl Link {
     }
     fn post(&self,mut data:Value,timeout:Duration)->Result<Value>{
         data.as_object_mut().unwrap().extend(self.proof.as_object().unwrap().clone());
-        let mut r=self.agent.post(format!("{}/api/ai",self.url))
+        let start=Instant::now();
+        let mut req=self.agent.post(format!("{}/api/ai",self.url)).header("X-Chromove-Mode",self.kind);
+        if let Some(ms)=self.last_ms.take(){req=req.header("X-Chromove-Previous-Ms",ms.to_string());}
+        let mut r=req
             .header("X-Arachne-Client","arachne-cli").header("Content-Type","application/json")
             .config().timeout_global(Some(timeout)).build().send(serde_json::to_vec(&data)?.as_slice())?;
         let status=r.status();
         let value=read_value(r.body_mut().as_reader())?;
+        self.last_ms.set(Some(start.elapsed().as_millis() as u64));
         if !value.is_object()||(!status.is_success()&&!value["error"].is_string()){return Err("invalid_response".into())}
         Ok(value)
     }
@@ -261,7 +324,7 @@ impl Stream<'_>{
             }
         };
         if r["error"].is_string(){
-            if bind||matches!(r["error"].as_str(),Some("invalid_session"|"revision_conflict"|"instance_changed"|"view_changed"|"material_changed")){
+            if bind||matches!(r["error"].as_str(),Some("invalid_session"|"revision_conflict"|"instance_changed"|"view_changed"|"selection_changed"|"material_changed"|"unsaved_edits")){
                 self.refs.clear();self.paused=true;
             }
             return Ok(r)
@@ -355,13 +418,34 @@ impl Args{
     }
     fn run(&self)->Result<bool>{
         let local=identity()?;
-        if self.query.is_some()&&!matches!(self.op.as_str(),"run"|"find"|"describe"){return Err("unexpected_argument".into())}
+        if self.query.is_some()&&!matches!(self.op.as_str(),"run"|"find"|"describe"|"stats"){return Err("unexpected_argument".into())}
         if self.op=="probe"{emit(&local)?;return Ok(true)}
         if self.start&&self.op!="pipe"{return Err("start_requires_pipe".into())}
         if self.op=="pipe"&&(self.stdin||self.input.is_some()||self.json.is_some()||self.save.is_some()||self.png.is_some()||self.request_id.is_some()){
             return Err("pipe_expects_jsonl".into())
         }
-        let mut link=Link::connect(self,&local)?;
+        let mut link=match Link::connect(self,&local){
+            Ok(link)=>link,
+            Err(e)=>{
+                let result=connection_error(self,e.to_string());
+                emit(&result)?;
+                return Ok(result.get("error").is_none())
+            }
+        };
+        if self.op=="stats"{
+            let action=self.query.as_deref().unwrap_or(if self.detail||self.save.is_some(){"show"}else{"summary"});
+            if self.save.is_some()&&!matches!(action,"summary"|"show"){return Err("stats_export_read_only".into())}
+            if self.session.is_some()||self.project.is_some()||self.stdin||self.json.is_some()||self.input.is_some(){return Err("stats_local_only".into())}
+            let value=link.post(json!({"op":"stats","query":action,"readOnly":self.read_only}),link.timeout)?;
+            if let Some(file)=&self.save{
+                if value.get("error").is_none(){
+                    if file.extension().and_then(|s|s.to_str())!=Some("json"){return Err("expected_json".into())}
+                    File::options().write(true).create_new(true).open(file)?.write_all(&serde_json::to_vec_pretty(&value)?)?;
+                }
+            }
+            emit(&value)?;
+            return Ok(value.get("error").is_none())
+        }
         if let Some(info)=link.initial.take(){
             emit(&info)?;
             return Ok(info.get("error").is_none()&&info["available"]!=false)

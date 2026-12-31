@@ -43,7 +43,10 @@ function summary(action,r){
  if(r.coverage)Object.assign(result,{count:r.count,truncated:r.truncated,faces:r.coverage.map(({id})=>id)});
  if(r.drafts)Object.assign(result,{drafts:r.drafts.slice(0,64).map(draft),selections:r.selections.slice(0,64).map(draft)});
  if(r.layer)result.layer=cleanLayer(r.layer);
- if(r.layers)result.layers=r.layers.slice(0,128).map(cleanLayer);
+ if(r.layers){
+   result.layers=r.layers.slice(0,128).map(cleanLayer);
+   if(r.layers.length>128)Object.assign(result,{layerCount:r.layers.length,truncated:true,fullResult:"ai run layer.list"});
+ }
  if(r.createdLayers)result.created=r.createdLayers.map(l=>identifier(l.id));
  if(r.refs)result.refs=Object.fromEntries(Object.entries(r.refs).map(([k,v])=>[k,identifier(v)]));
  if(r.assets)result.assets=r.assets.slice(0,64).map(a=>({id:identifier(a.id),width:a.width,height:a.height}));

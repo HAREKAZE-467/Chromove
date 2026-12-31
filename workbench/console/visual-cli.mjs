@@ -8,6 +8,7 @@ const entered=performance.now();
 const argsIn=process.argv.slice(2);
 if(argsIn[0]==='visual')argsIn.shift();
 const {positionals:[command,first,project],values:args}=parseArgs({args:argsIn,allowPositionals:true,options:{
+  brief:{type:'boolean'},limit:{type:'string'},'read-only':{type:'boolean'},
   model:{type:'string'},save:{type:'string'},material:{type:'string'},detail:{type:'boolean'},stdin:{type:'boolean'},json:{type:'string'},png:{type:'string'},session:{type:'string'},revision:{type:'string'},port:{type:'string'},input:{type:'string'},out:{type:'string'},live:{type:'boolean'},temporary:{type:'boolean'},help:{type:'boolean'}
 }});
 const help='visual run ACTION PROJECT --port PORT [--json JSON | --stdin] [--session TOKEN] [--detail]\n'+
@@ -19,13 +20,17 @@ const help='visual run ACTION PROJECT --port PORT [--json JSON | --stdin] [--ses
   'visual <work|observe|release|round|history|cancel|catalog> PROJECT --port PORT [--input request.json] [--out folder] [--live]\n'+
   'observe reuses one local renderer. --temporary opens a private one-shot renderer. --live uses a connected UI tab. See VISUAL.md.';
 async function main(){
+  if(args.brief||args.limit!==undefined)throw Error('visual uses compact results by default. --brief is for legacy offline commands. --limit is for layout --islands. Use action JSON for UV pagination.');
+  if(args['read-only']&&!['actions','find','help','describe'].includes(command))
+    throw Error('Use ai --read-only for live queries. visual open creates a working copy.');
   if(args.help||!command)return {help};
   if(['actions','find','help','describe'].includes(command)){
     const {directory,searchActions,describeAction}=await import('./public/cli-actions.mjs');
     if(command==='actions')return directory();
-    if(command==='find')return searchActions(first??'');
+    if(command==='find')return searchActions(first??'').filter(a=>!args['read-only']||a.mode==='read');
     const def=describeAction(first);
     if(!def)throw Error('Unknown action. Use visual find KEYWORD');
+    if(args['read-only']&&def.mode!=='read')throw Error('read_only');
     return def;
   }
   const id=command==='run'?project:first;

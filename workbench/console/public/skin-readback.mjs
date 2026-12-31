@@ -72,6 +72,7 @@ function describe(bytes){
     w=Math.max(1,w>>1);h=Math.max(1,h>>1);
   }
   return {...info,format:bc3?'DXT5':bgra?'BGRA8':'RGBA8',levels,
+    single:count<=1&&levels.length===1&&offset===bytes.length,
     complete:count===levels.length&&offset===bytes.length&&levels.at(-1)?.length===(bc3?16:4)&&levels.at(-1).w===1&&levels.at(-1).h===1};
 }
 async function compare(bytes,info,ref,base,signal){
@@ -105,11 +106,14 @@ async function compare(bytes,info,ref,base,signal){
 }
 export async function inspectSkin(files,{reference,binding,signal}={}){
   const actual=await skinFiles(files),control=reference?.length?await skinFiles(reference):null;
-  const expected=new Map(),rows=[];
+  const expected=new Map(),rows=[],slots=new Set();
   for(const group of binding?.textureSets??[]){
+    check(typeof group.slot==='string'&&group.slot.length&&!slots.has(group.slot),'ambiguous_slot');
+    slots.add(group.slot);
     for(const role of ['color','material']){
       const file=group.expected?.[role],from=group.sources?.[role]??file?.replace(/\.dds$/i,'');
       if(!from)continue;
+      if(role==='material'&&group.optionalMaterial&&!file&&!actual.map.has(key(from))&&!control?.map.has(key(from)))continue;
       check(!expected.has(key(from)),'ambiguous_binding');
       expected.set(key(from),{slot:group.slot,role,nodes:group.receiverNodes,file});
     }
@@ -128,37 +132,71 @@ export async function inspectSkin(files,{reference,binding,signal}={}){
       const bytes=await actual.get(entry.to);
       if(!bytes){row.issues.push('missing_file');continue}
       const info=describe(bytes),{w,h,count,format,complete}=info;
-      Object.assign(row,{w,h,count,format,alpha:true,levels:info.levels.length});
+      Object.assign(row,{w,h,count,format,alpha:true,levels:info.levels.length,
+        mip:complete?'complete':info.single?'single':'invalid'});
       if(!complete)row.issues.push('mip_chain');
       if(binding?.side&&(w!==binding.side||h!==binding.side))row.issues.push('dimensions');
       if(!baseline)continue;
       const ref=await control.get(baseline.to);
       check(ref,'reference_file');
       const base=describe(ref);
-      if(!base.complete||base.w!==w||base.h!==h||format!==base.format){row.issues.push('reference_format');continue}
+      if(!(base.complete||base.single)||base.levels.length!==info.levels.length||
+        base.w!==w||base.h!==h||format!==base.format){row.issues.push('reference_format');continue}
       row.diff=await compare(bytes,info,ref,base,signal);
       if(row.diff.some(d=>d.changed||d.blocks))row.issues.push('content');
       const d=row.diff[0];
       if(row.role==='material'&&d.channels[1]&&d.inverted===d.channels[1])row.issues.push('normal_y_inverted');
     }catch(e){signal?.throwIfAborted();row.issues.push('decode');row.detail=e.message}
   }
-  const report={blk:actual.name,rows,checkedContent:!!control&&rows.every(r=>!!r.diff),
-    verified:!!control&&!!expected.size&&rows.every(r=>r.diff&&!r.issues.length)};
-  return {report,async paint(slot,maps,size){
+  const filesOK=actual.map.size>0&&rows.every(r=>r.w&&r.mip!=='invalid');
+  const checkedContent=!!control&&rows.length>0&&rows.every(r=>!!r.diff);
+  const differs=rows.some(r=>r.issues.some(i=>['content','reference_binding'].includes(i)));
+  const report={blk:actual.name,rows,checkedContent,
+    verified:checkedContent&&!!expected.size&&rows.every(r=>!r.issues.length),
+    files:!filesOK?'incomplete':rows.some(r=>r.mip==='single')?'single':'parsed',
+    content:!control?'no_reference':differs?'different':checkedContent?'equal':'incomplete',
+    model:'not_rendered',client:'untested'};
+  // Preview samples level zero. Never weaken the separate full-chain export checks.
+  const blocking=rows.find(r=>r.issues.some(i=>['missing_source','unmapped_source','wrong_binding',
+    'reference_binding','dimensions','missing_file','decode'].includes(i))||r.mip==='invalid');
+  const missing=[...slots].find(slot=>!rows.some(r=>r.slot===slot&&r.role==='color'));
+  if(!expected.size||blocking||missing){
+    report.reason=!expected.size?'no_binding':missing?'missing_color '+missing:
+      blocking.source+' '+blocking.issues.join(', ');
+    report.verified=false;
+  }
+  const textureBytes=rows.reduce((n,r)=>n+(r.w||0)*(r.h||0)*(r.role==='material'?8:4),0);
+  const validate=names=>{
+    check(!report.reason,report.reason);
+    check(names.length===slots.size&&names.every(name=>slots.has(name)),'slot_mismatch');
+    check(textureBytes<=512*1024*1024,'visual_texture_budget');
+  };
+  return {report,validate,textureBytes,async paint(slot,maps){
+    check(!report.reason,report.reason);
     const pair=rows.filter(r=>r.slot===slot);
     check(pair.some(r=>r.role==='color'),'unbound '+slot);
+    let transparent=false;
     for(const r of pair){
+      signal?.throwIfAborted();
       const bytes=await actual.get(r.to),info=describe(bytes);
-      check(info.w===size&&info.h===size,'render_size '+slot);
+      check(info.w===r.w&&info.h===r.h&&info.format===r.format,'file_changed '+slot);
       const data=readLevel(bytes,info,info.levels[0]);
-      if(r.role==='color'){maps.color.image.data.set(data);continue}
-      const scalar=maps.scalar.image.data,normal=maps.normal.image.data;
+      // DataTexture is still unbound. Keep each sampler's own grid and normalized UVs.
+      const install=(map,data)=>{map.image={data,width:r.w,height:r.h};map.needsUpdate=true};
+      if(r.role==='color'){
+        install(maps.color,data);
+        for(let i=3;i<data.length;i+=4)if(data[i]<255){transparent=true;break}
+        continue;
+      }
+      const scalar=new Uint8Array(data.length),normal=new Uint8Array(data.length);
       for(let i=0;i<data.length;i+=4){
         const x=data[i+3],y=255-data[i+1];
         scalar[i]=scalar[i+3]=255;scalar[i+1]=255-data[i];scalar[i+2]=data[i+2];
         normal[i]=x;normal[i+1]=y;normal[i+3]=255;
         normal[i+2]=Math.round(127.5*(1+Math.sqrt(Math.max(0,1-(x/127.5-1)**2-(y/127.5-1)**2))));
       }
+      install(maps.scalar,scalar);install(maps.normal,normal);
     }
+    return {transparent,material:pair.some(r=>r.role==='material')};
   }};
 }

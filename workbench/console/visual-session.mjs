@@ -125,7 +125,7 @@ async function open(id,origin,signal,t){
 }
 function compact(result){
   const frame=({id,url,width,height,sha256,bytes,revision,meta})=>({id,url,width,height,sha256,bytes,revision,
-    meta:{kind:meta.kind,view:meta.view,regions:meta.metrics?.regions?.filter(r=>r.notes?.length)}});
+    meta:{kind:meta.kind,view:meta.view,textureSize:meta.textureSize,requestedTextureSize:meta.requestedTextureSize,samplingReason:meta.samplingReason,regions:meta.metrics?.regions?.filter(r=>r.notes?.length)}});
   return {...result,frames:result.frames.map(frame),contact:result.contact&&frame(result.contact)};
 }
 async function execute(job){
@@ -142,7 +142,7 @@ async function execute(job){
   const stop=()=>void close(session);
   try{
     const cacheable=state.complete&&!q.before?.length&&!q.bypass;
-    const cacheKey=digest(await generation()+id+state.key+canonical({...q,fresh:undefined,timing:undefined,compact:undefined,revision:state.revision}));
+    const cacheKey=digest('texture-tier-v1'+await generation()+id+state.key+canonical({...q,fresh:undefined,timing:undefined,compact:undefined,revision:state.revision}));
     let result=cacheable&&!q.fresh&&(recent.get(cacheKey)??await storedObservation(id,cacheKey,state.revision).catch(()=>null));
     if(result&&await validEvidence(id,result))t.hit=true;
     else{
@@ -151,7 +151,7 @@ async function execute(job){
       verify();
       const begin=now();
       result=await session.page.evaluate(payload=>window.capture(payload),{
-        key:state.complete&&!q.bypass?state.key:crypto.randomUUID(),options:{...q,revision:state.revision}});
+        key:state.complete&&!q.bypass?state.key:crypto.randomUUID(),options:{...q,timing:!!job.meter||q.timing,revision:state.revision}});
       if(result.timing){
         Object.assign(t,result.timing);
         t.first+=begin-start;
@@ -171,7 +171,11 @@ async function execute(job){
     }
     const response=q.compact?compact(result):{...result};
     response.cached=t.hit;
+    const meta=result.frames[0]?.meta;
+    if(meta?.requestedTextureSize!=null)Object.assign(response,{textureSize:meta.textureSize,
+      requestedTextureSize:meta.requestedTextureSize,samplingReason:meta.samplingReason});
     response.ms=now()-start;
+    job.meter?.visual(t,response.ms);
     if(q.timing)response.timing={...t,ms:response.ms,first:t.first??response.ms};
     return response;
   }catch(e){
@@ -185,7 +189,7 @@ async function execute(job){
     lastEnd=now();
   }
 }
-export async function observeProject(id,q,{origin,signal=new AbortController().signal,allowed}){
+export async function observeProject(id,q,{origin,signal=new AbortController().signal,allowed,meter}){
   const start=now();
   check(id,allowed,signal);
   if(!/^http:\/\/127\.0\.0\.1:\d+$/.test(origin)||!/^[\w-]{1,100}$/.test(id)||!q||typeof q!=='object'||Array.isArray(q))
@@ -202,7 +206,7 @@ export async function observeProject(id,q,{origin,signal=new AbortController().s
   let job=jobs.get(key);
   if(!job||job.controller.signal.aborted){
     if(jobs.size>=16)fail('visual_queue_full',429);
-    job={id,q,origin,state,start,queued:now(),controller:new AbortController(),clients:new Set()};
+    job={id,q,origin,state,start,meter,queued:now(),controller:new AbortController(),clients:new Set()};
     jobs.set(key,job);
     job.result=tail.then(()=>execute(job));
     const done=()=>{if(jobs.get(key)===job)jobs.delete(key);scheduleIdle()};

@@ -41,6 +41,7 @@ async function applyPaint(model,doc,size,signal,resources,candidate,observe,skin
   });
   if(!skin)await applySurfaceMarks(model,paint.sourceMaterials,id=>'/api/projects/'+doc.id+'/paint/assets/'+encodeURIComponent(id));
   const stacks=[[doc.source.material,paint],...Object.entries(paint.textureSets??{})];
+  skin?.validate(stacks.map(([name])=>name));
   // Never mix layouts. Reuse only arrays for the exact channel set.
   for(const [name,stack] of stacks){
     const saved=prior?.get(name);
@@ -63,10 +64,11 @@ async function applyPaint(model,doc,size,signal,resources,candidate,observe,skin
       const preview=candidate&&stack.layers.some(l=>l.id===candidate.id&&l.image===candidate.image);
       const data=prior?.get(name)?.data;
       const keys=Object.keys(livePaintTextureSpaces(channels));
-      const {maps}=updateLivePaintTextures(null,size,channels,space=>texture(space,size,data?.[keys.shift()]));
+      const {maps}=updateLivePaintTextures(null,size,channels,space=>texture(space,skin?1:size,data?.[keys.shift()]));
       for(const t of Object.values(maps)){resources.add(t);t.needsUpdate=true;}
+      let sampled;
       if(skin){
-        await skin.paint(name,maps,size);
+        sampled=await skin.paint(name,maps);
       }else if(observe){
         const {body,result}=pending??prepare(name);
         const {error,response}=await result;
@@ -98,14 +100,17 @@ async function applyPaint(model,doc,size,signal,resources,candidate,observe,skin
       }
       for(const m of materials){
         m.color.set(0xffffff);m.map=maps.color;
-        if(m.isMeshStandardMaterial){
+        // A color-only replacement must keep the original model's PBR parameters.
+        if(m.isMeshStandardMaterial&&(!skin||sampled.material)){
           m.metalnessMap=m.roughnessMap=maps.scalar;m.metalness=m.roughness=1;
           if(channels.includes('ao'))m.aoMap=maps.scalar;
           if(maps.normal){m.normalMap=maps.normal;m.normalScale.set(1,1);}
           if(channels.includes('height')){m.bumpMap=maps.detail;m.bumpScale=.04;}
           if(maps.emission){m.emissiveMap=maps.emission;m.emissive.set(0xffffff);}
         }
-        if(channels.includes('alpha')){m.alphaMap=maps.detail;m.transparent=true;m.opacity=1;}
+        if(sampled?.transparent){
+          m.alphaMap=null;m.alphaTest=0;m.transparent=true;m.opacity=1;m.depthWrite=false;
+        }else if(channels.includes('alpha')){m.alphaMap=maps.detail;m.transparent=true;m.opacity=1;}
         m.needsUpdate=true;
       }
     }

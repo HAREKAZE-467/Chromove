@@ -1,6 +1,6 @@
 //! Plan the subset and compositing state used to bake drawing layers.
 
-use super::{append_tree, identifier, locked, Error, Layer, Request, Tree, LAYER_LIMIT};
+use super::{append_tree, identifier, locked, Error, Layer, Request, Tree, DRAWING_LAYER_LIMIT};
 use crate::{drawing_layer_edit, drawing_mask};
 use serde_json::{json, Value};
 use std::collections::BTreeSet;
@@ -116,7 +116,7 @@ impl Combine {
                         .as_str()
                         .filter(|id| identifier(id) && !layers.iter().any(|layer| layer.id == *id))
                         .ok_or("盖印图层编号无效")?;
-                    if layers.len() >= LAYER_LIMIT {
+                    if layers.len() >= DRAWING_LAYER_LIMIT {
                         return Err("请先合并图层，为盖印结果腾出空间".into());
                     }
                     let mut saved = (0..layers.len())

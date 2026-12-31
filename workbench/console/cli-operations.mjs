@@ -77,8 +77,9 @@ export async function perform(def,a,ctx){
     case 'asset.import':{
       const layer=a.imageLayer;
       const imageLayer=layer?{documentId:layer.documentId,layerId:randomUUID(),x:layer.x,y:layer.y,scale:layer.scale}:undefined;
-      const r=await call('/paint/assets',{revision,name:a.name,data:a.data,imageLayer});
-      return {revision:r.document.revision,asset:r.asset.id,layerId:imageLayer?.layerId};
+      const r=await call('/paint/assets?receipt=1',{revision,name:a.name,data:a.data,imageLayer});
+      return {revision:r.revision??r.document.revision,asset:r.asset.id,layerId:imageLayer?.layerId,
+        changed:r.changed,reused:r.reused};
     }
     case 'canvas.list':return {canvases:Object.entries(paint.imageDocuments??{}).map(([id,d])=>({
       id,name:d.name,width:d.width,height:d.height,layers:d.layers.map(({id,name,kind,locked})=>({id,name,kind,locked}))}))};

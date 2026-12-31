@@ -2145,15 +2145,15 @@ export async function commitSurfaceSelectionScopes(doc,{revision,rasters,erase=f
   });
 }
 
-export async function importPaint(doc,request){
+export async function importPaint(doc,request,checkControl){
   const {revision,data}=request;
   if(doc.revision!==revision)throw revisionError(doc);
   return withPaintAssetStage(doc,async stage=>{
     const asset=await runAssetIntake(['prepare-png-upload',stage],[typeof data==='string'?data:'']);
-    return importPreparedPaint(read(doc.id),request,stage,asset);
+    return importPreparedPaint(read(doc.id),request,stage,asset,checkControl);
   });
 }
-export async function importBinaryPaint(id,request,stage,chunks,files){
+export async function importBinaryPaint(id,request,stage,chunks,files,checkControl){
   let asset;
   if(files){
     const manifest=path.join(stage,'maps.json');
@@ -2163,17 +2163,22 @@ export async function importBinaryPaint(id,request,stage,chunks,files){
     asset=entries[0];
   }else asset=await runAssetIntake(['prepare-binary-png',stage],chunks);
   // A streamed upload may overlap a paint edit. Re-read before committing.
-  return importPreparedPaint(read(id),request,stage,asset);
+  return importPreparedPaint(read(id),request,stage,asset,checkControl);
 }
-export function importPreparedPaint(doc,request,stage,asset){
+export async function importPreparedPaint(doc,request,stage,asset,checkControl){
   if(doc.workflowType!==PAINT)throw Error('请选择涂装工程');
   const png=stagedPaintAsset(doc,stage,asset,request.name);
-  if(request.uvTarget!==undefined)return importUVTexture(doc,request,png);
-  return withSlotAssets(doc,request,(view,write)=>applyImportedPaint(doc,request,png,view,write));
+  const result=request.uvTarget!==undefined?await importUVTexture(doc,request,png,checkControl):
+    await withSlotAssets(doc,request,(view,write)=>{
+      checkControl?.();
+      return applyImportedPaint(doc,request,png,view,write);
+    });
+  // Reusing bytes may still place a new layer and advance the document.
+  return {...result,reused:!!png.existing};
 }
 // Reuse the native per-slot edits, including lazy GLB material seeding. Every
 // layer has its own id, but the PNG and all recipients share one undo entry.
-async function importUVTexture(doc,request,png){
+async function importUVTexture(doc,request,png,checkControl){
   const {revision,uvTarget}=fields(request,['revision','data','name','uvTarget']);
   if(doc.revision!==revision)throw revisionError(doc);
   const {scope,slots}=fields(uvTarget,['scope','slots']);
@@ -2191,6 +2196,7 @@ async function importUVTexture(doc,request,png){
   expandedLists.add(operations);
   const seeds=await prepareTextureSetMaps(doc,{revision,operations},registered);
   try{
+    checkControl?.();
     return writePaintAsset(doc,revision,png,'AI 贴图 · '+slots.length+' 张',next=>{
       applyBatches(next,operations,registered,{textureSeeds:seeds});
       installSlotSeeds(next,seeds);

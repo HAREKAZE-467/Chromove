@@ -62,7 +62,7 @@ pub struct Draw {
     /// 指定交付贴图边长，将每项 region 向内对齐到完整像素，避免缩图串色（例如 2048）
     #[arg(long, value_parser=clap::value_parser!(u32).range(1..=4096))]
     region_grid: Option<u32>,
-    /// JSON 图形数组，单槽总计最多 64 层（包括已有图层）
+    /// JSON 图形数组，每批最多 64 个图形（含镜像）
     #[arg(long)]
     from: Option<PathBuf>,
     #[arg(long)]
@@ -316,7 +316,7 @@ pub fn run(project: Option<&str>, data: Option<PathBuf>, args: Draw) -> Result<V
     if map.as_ref().is_some_and(|m| m.material != slot) {
         return Err(Error::new("usage", "区域文件与目标材质槽不一致").into());
     }
-    if !(1..=arachne_paint::LAYER_LIMIT).contains(&entries.len()) || slot.trim().is_empty() {
+    if !(1..=64).contains(&entries.len()) || slot.trim().is_empty() {
         return Err(Error::new("usage", "请提供材质槽和 1–64 个图形").into());
     }
     let check = match (&args.baseline, &map) {
@@ -354,7 +354,6 @@ pub fn run(project: Option<&str>, data: Option<PathBuf>, args: Draw) -> Result<V
         .transpose()?;
     let mut operations = vec![];
     let mut boxes = vec![];
-    let mut added = 0;
     for (i, mut item) in entries.into_iter().enumerate() {
         let fail = |e: Box<dyn std::error::Error>| {
             Error::new("usage", format!("图形 #{}: {e}（见 draw --help）", i + 1))
@@ -380,18 +379,14 @@ pub fn run(project: Option<&str>, data: Option<PathBuf>, args: Draw) -> Result<V
             None
         };
         let edited = op["edit"]["op"] == "updateMark";
-        if !edited {
-            added += 1;
-        }
         operations.push(op);
         boxes.push((rect, details, edited));
         if let Some((op, rect, details)) = second {
-            added += 1;
             operations.push(op);
             boxes.push((rect, details, false));
         }
     }
-    if operations.len() > arachne_paint::LAYER_LIMIT {
+    if operations.len() > 64 {
         return Err(Error::new("usage", "含镜像在内每批最多 64 个图形").into());
     }
     drop(ruler);
@@ -405,7 +400,6 @@ pub fn run(project: Option<&str>, data: Option<PathBuf>, args: Draw) -> Result<V
             .into());
         }
         if let Some(output) = args.preview {
-            session.ensure_capacity(Some(slot), added)?;
             let views = if args.views.is_empty() {
                 vec!["left".into(), "right".into(), "hero".into()]
             } else {
@@ -429,7 +423,6 @@ pub fn run(project: Option<&str>, data: Option<PathBuf>, args: Draw) -> Result<V
             return Ok(receipt);
         }
     }
-    session.ensure_capacity(Some(slot), added)?;
     let result = session.submit(
         "commands",
         serde_json::Map::from_iter([("operations".into(), Value::Array(operations))]),

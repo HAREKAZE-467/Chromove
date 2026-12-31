@@ -61,7 +61,8 @@ pub(super) fn material_edit_field(field: &str, is_group: bool) -> bool {
     FOLDER_FIELDS.contains(&field) || !is_group && EDITABLE_LAYER_FIELDS.contains(&field)
 }
 
-pub const LAYER_LIMIT: usize = 64;
+// Drawing documents have separate raster and history constraints.
+pub const DRAWING_LAYER_LIMIT: usize = 64;
 
 pub(super) fn identifier(id: &str) -> bool {
     (1..=100).contains(&id.len())
@@ -679,7 +680,7 @@ fn validate(
     {
         return Err("底层通道开关无效".into());
     }
-    if stack.layers.len() > LAYER_LIMIT || !layer_values(&stack.base) {
+    if !layer_values(&stack.base) {
         return Err(STACK.into());
     }
     let (order, invalid_anchors) = topology(&stack.layers)?;
@@ -723,7 +724,7 @@ pub(super) fn histogram(bytes: &[u8], offset: usize, width: usize, linearize: bo
 
 #[cfg(test)]
 #[test]
-fn design_index_legacy_capacity() {
+fn material_capacity_is_not_drawing_capacity() {
     let check = |n| {
         let layers = (0..n).map(|id| serde_json::json!({
             "kind":"group","name":[65],"visible":true,"id":id.to_string()
@@ -736,5 +737,5 @@ fn design_index_legacy_capacity() {
         validate(stack, |layers| Ok(((0..layers.len()).collect(),vec![false;layers.len()])))
     };
     assert_eq!(check(64).unwrap().len(),64);
-    assert_eq!(check(65).unwrap_err(),STACK);
+    for n in [65, 128, 256] { assert_eq!(check(n).unwrap().len(), n); }
 }

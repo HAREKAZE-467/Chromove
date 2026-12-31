@@ -1,6 +1,6 @@
 //! Authoring and drag planning for the material stack.
 
-use super::{append_tree, identifier, utf16_prefix, Error, Request, Tree, LAYER_LIMIT};
+use super::{append_tree, identifier, utf16_prefix, Error, Request, Tree};
 use crate::material_stack::{material_edit_field, material_mask_present};
 use crate::selection_command::material_selection_stroke;
 use serde::Deserialize;
@@ -219,12 +219,10 @@ impl Tree<'_> {
     fn material_selection(&self, ids: &Value) -> Result<Vec<usize>, Error> {
         let list = ids
             .as_array()
-            .filter(|list| !list.is_empty() && list.len() <= LAYER_LIMIT)
+            .filter(|list| !list.is_empty() && list.len() <= self.layers.len())
             .ok_or("图层选择无效")?;
-        if list
-            .iter()
-            .enumerate()
-            .any(|(i, id)| list[..i].contains(id))
+        let mut seen = std::collections::BTreeSet::new();
+        if list.iter().any(|id| !seen.insert(id.as_str().unwrap_or("")))
         {
             return Err("图层选择无效".into());
         }

@@ -1250,7 +1250,8 @@ impl Stack {
             );
         }
         let planned = plan_material(&paint.layers, inspect, isolated)?;
-        let mut layers: Vec<Option<Layer>> = Vec::with_capacity(planned.len());
+        let mut layers: Vec<Option<Layer>> = Vec::new();
+        layers.try_reserve_exact(planned.len()).map_err(|_| "图层合成内存不足，请关闭其他工程后重试")?;
         let mut scopes: Vec<Vec<usize>> = Vec::with_capacity(planned.len());
         let mut fills = Vec::new();
         let mut spatial = material_plan.is_some() || inspecting;
@@ -1275,7 +1276,7 @@ impl Stack {
                 .ok_or("材质图片依赖不存在")?;
             *spatial = true;
             Ok(Some(if let Some(preview) = preview {
-                preview.preview_image(file.clone(), channels)?
+                cache.frame_image(preview, file.clone(), channels, None)?
             } else {
                 cache.bake_image(file.clone(), channels)?
             }))
@@ -1318,7 +1319,7 @@ impl Stack {
                 // Only untransformed atlas masks can be decoded directly into preview cells.
                 spatial = true;
                 let file = entry["mask"].as_str().and_then(|id| assets.get(id)).ok_or("材质蒙版依赖不存在")?;
-                Some(preview.preview_mask(file.clone(), side)?)
+                Some(cache.frame_image(preview, file.clone(), 1, Some(side))?)
             } else {
                 image(&entry["mask"], 1, &mut cache, preview.as_deref_mut(), &mut spatial)?
             };
@@ -1343,7 +1344,7 @@ impl Stack {
                 let file = assets.get(asset).ok_or("蒙版效果引用的图片不存在")?;
                 // Never downsample a categorical ID image before comparing its bytes.
                 if rgba { cache.bake_image(file.clone(),4) }
-                else if let Some(p) = preview.as_deref_mut() { p.preview_image(file.clone(),1) }
+                else if let Some(p) = preview.as_deref_mut() { cache.frame_image(p, file.clone(),1,None) }
                 else { cache.bake_image(file.clone(),1) }
             })?;
             let geometry = if entry["geometryMask"]["enabled"] == true {

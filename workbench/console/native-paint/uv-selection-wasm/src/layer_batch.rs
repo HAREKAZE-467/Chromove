@@ -14,7 +14,7 @@ mod preview;
 pub(super) use material::preset::plan as plan_smart_material;
 pub(super) use material::apply::process as apply_material_layers;
 
-pub(super) use crate::material_stack::{identifier, LAYER_LIMIT};
+pub(super) use crate::material_stack::{identifier, DRAWING_LAYER_LIMIT};
 const INVALID_SELECTION: &str = "请选择有效的图像图层";
 const INVALID_TREE: &str = "图层组归属无效，最多嵌套 4 层";
 const INVALID_COPY: &str = "图层副本编号无效";
@@ -483,7 +483,7 @@ impl<'a> Tree<'a> {
 
     fn check_duplicate(&self, batch: &Batch) -> Result<(), Error> {
         self.require_unlocked(&batch.roots)?;
-        if self.layers.len() + batch.affected.len() > LAYER_LIMIT {
+        if self.layers.len() + batch.affected.len() > DRAWING_LAYER_LIMIT {
             return Err("复制后将超过 64 个图层".into());
         }
         Ok(())

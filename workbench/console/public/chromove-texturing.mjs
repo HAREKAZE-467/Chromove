@@ -261,7 +261,7 @@ export function setupDesign(ctx){
     d.button(d.footer,'生成贴花',apply(d,doc,()=>{
       if(!id.value)throw Error('请先导入图片');
       const ops=surfacePattern(readPath(paths[+path.value][1]),id.value,+count.value,+scale.value/100,tangent.checked);
-      if(ops.length+doc.paint.layers.length>64)throw Error('当前组空间不足，请减少数量');
+      if(ops.length>64)throw Error('单批最多 64 个操作，请分批添加');
       return ops;
     }),true);d.box.showModal();
   }

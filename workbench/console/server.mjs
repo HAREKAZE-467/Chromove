@@ -141,7 +141,9 @@ const releaseProfile=await acquireServiceProfile(DATA,local,()=>{
   void shutdown(1);
 });
 process.once('exit',releaseProfile);
-const send=(res,status,data,headers={})=>{res.writeHead(status,{'Content-Type':'application/json; charset=utf-8','Cache-Control':'no-store',...headers});res.end(JSON.stringify(data));};
+import {usage as localUsage} from './local-usage.mjs';
+const activity=localUsage(path.join(DATA,'.chromove-usage.json'));
+const send=(res,status,data,headers={})=>{res.writeHead(status,{'Content-Type':'application/json; charset=utf-8','Cache-Control':'no-store',...headers});const body=JSON.stringify(data);res.end(body);return body;};
 function paintRevisionMatches({id,revision},version){
   // A file replacement can preserve the authored revision (for example a save).
   return (version!==null&&projectFileVersion(id)===version)||currentProjectRevision(id)===revision;
@@ -167,6 +169,12 @@ function publishCli(data,type=''){
   lastCliEdit.set(project,{revision,event});
   if(lastCliEdit.size>128)lastCliEdit.delete(lastCliEdit.keys().next().value);
   for(const {project:id,res} of cliListeners)if(id===project&&!res.destroyed)res.write(event);
+}
+function assetReply(req,res,url,id,options,result){
+  const {document,asset,reused}=result,revision=document.revision;
+  const receipt={project:id,revision,asset,reused,changed:revision!==options.revision};
+  notifyCli(req,id,'asset',options,result,document.source.material);
+  send(res,201,url.searchParams.get('receipt')==='1'?receipt:{...result,...receipt});
 }
 function notifyCli(req,project,kind,input,result,primary){
   if(req.headers['x-arachne-client']!=='arachne-cli')return;
@@ -462,12 +470,17 @@ const server=http.createServer({keepAliveTimeout:20000,keepAliveTimeoutBuffer:50
       const q=await body(req,65*1024*1024);
       const abort=new AbortController();
       res.once('close',()=>{if(!res.writableFinished)abort.abort()});
-      await cliMaterialQueue;
+      const meter=await activity.open(q,req.headers).catch(()=>null);
+      let answer,failed,wire;
       try{
-        const result=await aiRequest(q,{peers:cliListeners,options:actionContext,signal:abort.signal});
-        send(res,200,result);
+        await cliMaterialQueue;meter?.ready();
+        answer=await aiRequest(q,{peers:cliListeners,options:actionContext,signal:abort.signal,meter,activity});
+        wire=send(res,200,answer);
       }catch(e){
-        if(!res.destroyed)send(res,e.status??422,{error:e.message,currentRevision:e.currentRevision,...e.details});
+        failed=e.message;
+        if(!res.destroyed)wire=send(res,e.status??422,{error:e.message,currentRevision:e.currentRevision,...e.details});
+      }finally{
+        if(meter)try{meter.finish(answer,failed,wire?Buffer.byteLength(wire):0)}catch{}
       }
       return;
     }
@@ -480,6 +493,18 @@ const server=http.createServer({keepAliveTimeout:20000,keepAliveTimeoutBuffer:50
     if(req.method==='POST'&&incoming&&controlled&&
       !['preview','live','material-preview','image-export'].includes(incoming[3])&&journal.held(incoming[1])){
       send(res,409,{code:'conflict',error:'人工接管中，外部写入已暂停'});return;
+    }
+    let checkUpload;
+    if(controlled&&req.method==='POST'&&incoming?.[2]==='paint'&&incoming[3]==='assets'){
+      const id=incoming[1],scope=process.env.CHROMOVE_DECAL_PROJECT;
+      if(aiOff||process.env.CHROMOVE_AI_READ_ONLY==='1'||scope&&scope!==id){
+        send(res,403,{error:aiOff?'ai_disabled':scope&&scope!==id?'wrong_project':'read_only'});return;
+      }
+      const {allowed}=actionContext(id);
+      checkUpload=()=>{
+        if(!allowed())throw Object.assign(Error('control_changed'),{status:409});
+      };
+      checkUpload();
     }
     const handoff=/^\/api\/projects\/([\w-]{1,100})\/delivery-game$/.exec(url.pathname);
     if(handoff){
@@ -507,13 +532,14 @@ const server=http.createServer({keepAliveTimeout:20000,keepAliveTimeoutBuffer:50
       return;
     }
     if(controlled&&req.method==='POST'&&['/api/projects/model-import','/api/projects/obj-import','/api/projects/gltf-import','/api/projects/model-check','/api/projects/paint-import'].includes(url.pathname)&&
-        (aiOff||process.env.CHROMOVE_DECAL_PROJECT||req.headers.origin)){
+        (aiOff||process.env.CHROMOVE_DECAL_PROJECT||req.headers.origin||
+          process.env.CHROMOVE_AI_READ_ONLY==='1'&&url.pathname!=='/api/projects/model-check')){
       send(res,403,{error:'local_import_permission'});return;
     }
     const canvasModel=url.pathname.match(/^\/api\/projects\/([\w-]{1,100})\/paint\/canvas-model$/);
     if(req.method==='POST'&&canvasModel){
       const id=canvasModel[1],scope=process.env.CHROMOVE_DECAL_PROJECT;
-      if(controlled&&(aiOff||req.headers.origin||scope&&scope!==id||replayActive(id)||taskCenter.reserved(id)||
+      if(controlled&&(aiOff||process.env.CHROMOVE_AI_READ_ONLY==='1'||req.headers.origin||scope&&scope!==id||replayActive(id)||taskCenter.reserved(id)||
         pendingMaterialWrites.has(id)||surfaceApplyInFlight.has(id)||journal.held(id))){
         send(res,403,{error:'model_binding_permission'});return;
       }
@@ -634,7 +660,7 @@ const server=http.createServer({keepAliveTimeout:20000,keepAliveTimeoutBuffer:50
       if(!currentProjectHead(id).paint)throw Error('请选择涂装工程');
       const result=await withFileImport(req,96*1024*1024,'PNG 文件不能超过 96 MiB',
         async(stage,chunks)=>{
-          if(Number(req.headers['content-length'])<=24*1024*1024)return importBinaryPaint(id,options,stage,chunks);
+          if(Number(req.headers['content-length'])<=24*1024*1024)return importBinaryPaint(id,options,stage,chunks,null,checkUpload);
           const boundary='Chromove'+crypto.randomUUID();
           async function* stream(){
             yield Buffer.from('--'+boundary+'\r\nContent-Disposition: form-data; name="image"; filename="asset.png"\r\nContent-Type: image/png\r\n\r\n');
@@ -642,11 +668,9 @@ const server=http.createServer({keepAliveTimeout:20000,keepAliveTimeoutBuffer:50
             yield Buffer.from('\r\n--'+boundary+'--\r\n');
           }
           const {image:images}=await stageMultipartUpload(stream(),stage,'multipart/form-data; boundary='+boundary,'material',1,'请使用有效的 PNG 图片',96*1024*1024+1024,'PNG 文件不能超过 96 MiB');
-          return importBinaryPaint(id,options,stage,null,planFileUpload({operation:'materialFiles',images}));
+          return importBinaryPaint(id,options,stage,null,planFileUpload({operation:'materialFiles',images}),checkUpload);
         },projectDir(id));
-      notifyCli(req,id,'asset',options,result,result.document.source.material);
-      send(res,201,url.searchParams.get('receipt')==='1'
-        ?{revision:result.document.revision,asset:result.asset}:result);
+      assetReply(req,res,url,id,options,result);
       return;
     }
     const materialUpload=req.method==='POST'&&/^\/api\/projects\/([\w-]{1,100})\/paint\/material-maps$/.exec(url.pathname);
@@ -2347,7 +2371,10 @@ const server=http.createServer({keepAliveTimeout:20000,keepAliveTimeoutBuffer:50
           if(artworkScratch)await fs.promises.rm(artworkScratch,{recursive:true,force:true});
         }
       }
-      if(b.revision!==doc.revision){send(res,409,{error:'工程修订已变化',currentRevision:doc.revision});return;}
+      if(b.revision!==doc.revision){
+        send(res,409,{error:'工程修订已变化',currentRevision:doc.revision,
+          ...(operation==='assets'?{code:'revision_conflict',retry:'project.status'}:{})});return;
+      }
       flushProject(id);
       if(operation==='library-import'&&Object.hasOwn(b,'ids')){
         if(b.placement!==undefined||b.id!==undefined)throw Object.assign(Error('批量导入图片不能指定图层位置或单项编号'),{status:400});
@@ -2404,7 +2431,11 @@ const server=http.createServer({keepAliveTimeout:20000,keepAliveTimeoutBuffer:50
       if(operation==='artboards'&&parts.length===5){send(res,200,await createBoards(doc,b));return;}
       if(operation==='model-view'&&parts.length===5){send(res,200,await modelViewOperation(doc,b));return;}
       if(operation==='design-layers')send(res,201,await importDesign(doc,b));
-      else if(operation==='assets')send(res,201,b.openWorkingSpace!==undefined?await openDocumentPhoto(doc,b):b.inputFormat?await importDocumentPhoto(doc,b):await importPaint(doc,b));
+      else if(operation==='assets'){
+        if(b.openWorkingSpace!==undefined||b.inputFormat)
+          send(res,201,b.openWorkingSpace!==undefined?await openDocumentPhoto(doc,b):await importDocumentPhoto(doc,b));
+        else assetReply(req,res,url,id,b,await importPaint(doc,b,checkUpload));
+      }
       else if(operation==='fonts'&&parts.length===5)send(res,201,await importPaintFont(doc,b));
       else if(operation==='text'){
         const result=await savePaintText(doc,b);
@@ -2490,7 +2521,12 @@ const server=http.createServer({keepAliveTimeout:20000,keepAliveTimeoutBuffer:50
   }catch(e){
     if(res.destroyed||res.writableEnded)return;
     const detail=e.status===409&&Number.isInteger(e.currentRevision)?{currentRevision:e.currentRevision}:{};
-    send(res,e.status||((e.code==='ENOENT')?404:400),{error:e.message,...detail});
+    const status=e.status||((e.code==='ENOENT')?404:400);
+    if(req.method==='POST'&&/^\/api\/projects\/[\w-]+\/paint\/assets(?:\?|$)/.test(req.url)){
+      if(detail.currentRevision!==undefined)Object.assign(detail,{code:'revision_conflict',retry:'project.status'});
+      else if(status===404)Object.assign(detail,{code:'target_not_found',retry:'ai connect --project ID'});
+    }
+    send(res,status,{error:e.message,...detail});
   }
 });
 
@@ -2513,6 +2549,7 @@ async function shutdown(code=0){
   stopLivePaint();stopViewport();stopModelGeometry();stopMeshWorker();stopCompute();
   try{flushAllProjects();}
   catch(error){console.error('退出前写入工程恢复草稿失败',error);code=1;}
+  await activity.flush().catch(()=>{});
   try{await stop();}
   catch(error){console.error('无法清理工作台后台任务',error);code=1;}
   finally{stopProjectStorage();await releaseProfile();if(!code)await finishDesktopInstall();process.exit(code);}

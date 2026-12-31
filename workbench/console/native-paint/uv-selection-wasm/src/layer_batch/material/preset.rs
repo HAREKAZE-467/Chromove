@@ -1,5 +1,5 @@
 //! Capture and apply portable smart materials without decoding stroke payloads.
-use super::super::{Layer, Tree, LAYER_LIMIT};
+use super::super::{Layer, Tree};
 use crate::material_graph::{library, ImageAsset};
 use indexmap::{IndexMap, IndexSet};
 use serde::{Deserialize, Serialize};
@@ -280,9 +280,6 @@ fn apply(request: ApplyRequest<'_>) -> Result<Vec<u8>, String> {
     let limit = crate::document_command::LIMIT;
     if recipe.version != 1 || recipe.layers.len() != layer_ids.len() {
         return Err(INVALID.into());
-    }
-    if project_layers.len() + recipe.layers.len() > LAYER_LIMIT {
-        return Err("应用智能材质后会超过 64 个材质图层".into());
     }
     if project_documents.len() + recipe.documents.len() > limit {
         return Err(format!("应用智能材质后会超过 {limit} 个贴图文档"));

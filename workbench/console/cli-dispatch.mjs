@@ -11,7 +11,7 @@ import {requireAction as check,target,validate} from './cli-edits.mjs';
 const sessions=new Map(),recent=new Map(),pending=new Set();
 export function sessionTarget(key){
   const link=typeof key==='string'&&sessions.get(key);
-  if(link&&link.expires>Date.now())return {project:link.project,readOnly:link.readOnly,view:link.view,slot:link.slot};
+  if(link&&link.expires>Date.now())return {project:link.project,readOnly:link.readOnly,view:link.view,viewLayer:link.viewLayer,slot:link.slot};
 }
 function drop(key){sessions.get(key)?.disposeStudio?.();sessions.delete(key)}
 setInterval(()=>{for(const [key,s] of sessions)if(s.expires<=Date.now())drop(key)},60000).unref();
@@ -37,7 +37,8 @@ function context(project,doc,requestId,selected,options){
       headers:{'X-Arachne-Client':'arachne-cli','Content-Type':'application/json'}});
     if(route.endsWith('/log')&&r.ok)return (await r.text()).slice(-8192);
     const data=await r.json();
-    check(r.ok,data.error??data.message??data.code??'project_error',r.status,{currentRevision:data.currentRevision});
+    check(r.ok,data.error??data.message??data.code??'project_error',r.status,
+      {currentRevision:data.currentRevision,...(data.retry?{code:data.code,retry:data.retry}:{})});
     return data;
   };
   return {project,doc,revision:doc.revision,requestId,selected,call,signal,allowed,work:b=>work(project,b,{...options,snapshot:doc})};
@@ -60,7 +61,10 @@ async function sequence(steps,ctx,options){
     }catch(e){results.push({step:i,requestId,error:e.message,...e.details});break}
   }
   const failed=results.some(x=>x.error||x.observation?.error);
-  return {atomic:false,results,revision,write:failed?'stopped':'completed',skipped:steps.length-results.length};
+  const last=results.at(-1);
+  return {atomic:false,results,revision,write:failed?'stopped':'completed',skipped:steps.length-results.length,
+    completed:results.length-Number(failed),...(failed?{failedStep:results.length-1,
+      retry:last.observation?.error?'observe_only':'review_completed_steps'}:{})};
 }
 
 export async function dispatch(project,q,options){
@@ -101,12 +105,12 @@ export async function dispatch(project,q,options){
   if(name==='session.sync')check(link&&expected===revision,'confirm_current_revision',409,{currentRevision:revision});
   else if(expected!=null&&expected!==revision||link&&link.revision!==revision)
     check(false,'revision_conflict',409,{currentRevision:revision,...changes(doc,link?.revision??expected),retry:'review then session.sync'});
-  if(name==='session.sync'){drop(session);sessions.set(session,{project,control,revision,expires:link.expires,readOnly:link.readOnly,view:link.view,slot:link.slot});return status}
+  if(name==='session.sync'){drop(session);sessions.set(session,{project,control,revision,expires:link.expires,readOnly:link.readOnly,view:link.view,viewLayer:link.viewLayer,slot:link.slot});return status}
   if(name==='session.open'||name==='layer.select'){
     const token=name==='session.open'?randomUUID():session;
     check(token,'session_required');
     const ref=a.id==null?null:target(a,ctx),selected=ref?{id:ref.id,slot:ref.slot}:undefined;
-    retain(sessions,token,Object.assign(name==='session.open'?{}:link,{project,control,revision,selected,expires:Date.now()+1800000,...(name==='session.open'?{readOnly:options.readOnly,view:options.view,slot:options.slot}:{})}),256);
+    retain(sessions,token,Object.assign(name==='session.open'?{}:link,{project,control,revision,selected,expires:Date.now()+1800000,...(name==='session.open'?{readOnly:options.readOnly,view:options.view,viewLayer:options.viewLayer,slot:options.slot}:{})}),256);
     return {...status,session:token,selected};
   }
   if(writing){
@@ -124,21 +128,25 @@ export async function dispatch(project,q,options){
       check(name==='observe.release'||currentProjectRevision(project)===revision,'revision_conflict',409);
       return {...result,revision:rev};
     }
-    const response={...result,revision:rev,requestId};
+    const response={...result,revision:rev,requestId,...(name==='edit.batch'?{atomic:true}:{})};
     if(def.undo&&rev===revision+1&&!Object.hasOwn(response,'undo')&&name!=='design.round'&&!name.startsWith('history.'))
       response.undo={revision:rev,steps:1,manualOnly:!!doc.paint.designSystem?.layerLocks?.length};
     if(link&&link.revision===revision&&options.allowed())link.revision=rev;
     const compact={...response};
     delete compact.observation;
-    retain(recent,key,{signature,result:JSON.stringify(compact).length<=32768?compact:{revision:rev,requestId,write:response.write,summaryOnly:true}},256);
+    const {write,atomic,completed,failedStep,skipped,retry}=response;
+    retain(recent,key,{signature,result:JSON.stringify(compact).length<=32768?compact:
+      {revision:rev,requestId,write,atomic,completed,failedStep,skipped,retry,summaryOnly:true}},256);
     if(observe!==undefined&&response.write!=='stopped'){
       try{response.observation=(await ctx.work({revision:rev,since:rev,observe})).observation}
       catch(e){response.observation={error:e.message,retry:'observe_only'}}
+      if(response.observation?.error)response.observation.retry='observe_only';
     }
     return response;
   }catch(e){
     const currentRevision=currentProjectRevision(project);
-    e.details={...e.details,requestId,currentRevision,...(writing&&currentRevision!==revision?{check:'project.receipt',state:'unknown'}:{})};
+    e.details={...e.details,requestId,currentRevision,...(name==='edit.batch'?{atomic:true}:{}),
+      ...(writing&&currentRevision!==revision?{check:'project.receipt',state:'unknown'}:{})};
     throw e;
   }finally{if(writing)pending.delete(key)}
 }

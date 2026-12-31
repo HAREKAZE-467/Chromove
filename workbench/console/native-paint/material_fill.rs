@@ -226,11 +226,10 @@ mod tests {
         assert!(add(&doc, "Shell", &"🦊".repeat(51)).is_err());
         assert!(add(&doc, "Unseeded", "test").unwrap().is_none());
         assert!(add(&doc, "__proto__", "test").is_err());
-        doc["paint"]["layers"] = json!(vec![layer.clone(); super::super::LAYER_LIMIT]);
-        assert_eq!(
-            add(&doc, "Shell", "test").unwrap_err().to_string(),
-            super::super::STACK
-        );
+        doc["paint"]["layers"] = json!((0..64).map(|i| {
+            let mut item = layer.clone(); item["id"] = json!(i.to_string()); item
+        }).collect::<Vec<_>>());
+        assert!(add(&doc, "Shell", "test").unwrap().is_some());
         for patch in [
             json!({"parentId":"folder"}),
             json!({"kind":"paint"}),

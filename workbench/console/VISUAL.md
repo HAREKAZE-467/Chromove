@@ -1,4 +1,12 @@
-# Chromove 0.2.3 · 视觉检查 / Visual inspection
+## 0.2.4 · 涂装层与本机诊断
+
+贴图组按资源扩展，单批仍须分批提交（每批最多 64 个底层绘制操作）。完整层列表用 ai run layer.list。超过 64 层请保留新版工作台。
+
+ai stats 查询本机七天汇总，show 读取结构化详情，off 停用，on 启用，clear 清空。可选 ai stats show --save usage.json 新建导出。只统计到达工作台的 Rust AI 调用，外部耗时未知。
+
+observe.model 的 size 控制画幅，textureSize 为采样上界，8192 意图最高按 4096 采样。exactTexture 为 true 时禁止降档。
+
+# Chromove 0.2.4 · 视觉检查 / Visual inspection
 
 ## 工作台
 
@@ -24,6 +32,10 @@
 .\Chromove-CLI.cmd ai find 面を選択
 .\Chromove-CLI.cmd ai describe surface.unwrap
 ```
+
+工作台未启动时，`ai find 环绕` 和 `ai describe surface.unwrap` 可查询本机目录。离线结果中 `authorized:false` 表示没有取得工程授权。已保存选区的长度环绕使用 `{"selectionId":"<selectionId>","mode":"hull"}`，仅预览用 `surface.preview`，创建稿件用 `surface.unwrap`。绕指定轴展开用 `wrap`。曲面框请从工作台的表面选择进入。
+
+`ai` 和 `visual` 均不接受 `--brief`、`--limit`。默认已返回精简结果。旧离线命令可用 `--brief`，`layout --islands` 可用 `--limit 20`。查询 UV 三角面时使用动作输入 `{"offset":0,"limit":64}`。素材导入可直接沿用返回的 `asset` 和 `revision`。普通 JSON 上传保留 `document.revision`，PNG 与 JSON 上传均可选 `?receipt=1`。
 
 一组相关改动可以一次提交。只有支持原子编辑的动作可放入此组，批内可用 `$名称` 引用前面创建的对象。需要保留独立提交时使用 `edit.sequence` 并检查停止位置。
 
@@ -54,6 +66,10 @@
 **日本語。** 操作が分かっていれば `ai run` で直接実行できます。接続先の確認には `ai connect`、操作の検索には `ai find`、引数の確認には `ai describe` を使います。まとめて編集する場合は `ai batch`、連続操作には `ai pipe`、仕上がりを確認するときは `ai observe` で得た実際の画像を開きます。
 
 ## 兼容入口 visual
+
+**EN**  Offline catalog matches grant no access. Use `ai find hull` for `mode:"hull"` and `surface.preview` for a read-only check. Both CLI entry points reject `--brief` and `--limit`. Use `--brief` for legacy offline commands and `--limit` for `layout --islands`.
+
+**JA**  オフライン検索では編集権限は付与されません。`ai find 船体展開` で `mode:"hull"` を確認できます。プレビューは `surface.preview` です。`ai` と `visual` は `--brief` と `--limit` に対応していません。`--brief` は従来のオフライン操作、`--limit` は `layout --islands` で使います。
 
 从已启动桌面的当前更新槽进入 workbench/console，使用 Node 24。若安装提供统一启动器，可用 Chromove-CLI.cmd visual 替换下例中的 node visual-cli.mjs。旧宿主的原生 CLI 保持可用。用视觉检查页标出的工程 ID 和服务端口。已知命令可直接运行，帮助完全离线。
 

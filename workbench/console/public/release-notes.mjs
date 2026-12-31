@@ -3,6 +3,14 @@ import {DISPLAY_VERSION} from './app-version.mjs';
 export const releaseVersion=DISPLAY_VERSION.replace(/-dev$/,'');
 export const guideKey='chromove.whats-new.'+releaseVersion;
 const releases={
+ '0.2.4':[
+  ['preview','继续叠加涂装图层','同一贴图组可超过 64 层，容量取决于资源。超过 64 层的工程请用新版打开。','Keep adding paint layers','Paint stacks can exceed 64 layers as resources allow. Open larger stacks with the new version.','塗装レイヤーを追加','リソースに応じて同じセットに 64 層を超えて追加できます。大きなスタックは新版で開いてください。'],
+  ['preview','查看调用统计和采样档位','ai stats 可查本机汇总，off 停用，clear 清空。模型预览反馈实际采样，精确模式不降档。','Local usage and texture sampling','Use ai stats for local totals, off to disable and clear to reset. Model previews report sampling. Exact mode never falls back.','ローカル統計と解像度','ai stats で集計を表示し、off で停止、clear で消去します。モデルの実際の解像度を表示し、厳密指定時は下げません。'],
+  ['surface','查找路径和展开工具','Rust CLI 的 ai find 贝塞尔 可查画布曲线示例，ai find 环绕 可查展开参数。工作台关闭时也能检索。','Find paths and unwrap modes','Use ai find bezier for a canvas curve example or ai find hull for unwrap settings. Both searches work offline.','パスと展開方法を検索','Rust CLI の ai find ベジェ曲線 で作例を、ai find 船体展開 で展開の引数を確認できます。オフラインでも検索できます。'],
+  ['preview','接续编辑与复用素材','按工程和图层 ID 接续编辑。导入 PNG 后可直接使用返回的素材 ID 和修订号。','Resume edits and reuse assets','Continue with project and layer IDs. Reuse the asset ID and revision returned when you import a PNG.','編集の再開と素材の再利用','プロジェクトとレイヤーの ID で編集を続けられます。PNG 読み込み時の素材 ID とリビジョンを再利用できます。'],
+  ['preview','共享 UV 预览','修复 1024 和 2048 预览中共享 UV 区域的文字和色带消失问题。显式保护仍然有效。','Preview shared UVs','Text and stripes on shared UVs now appear in 1024 and 2048 previews. Explicit protection still applies.','共有 UV のプレビュー','1024 と 2048 のプレビューで共有 UV 上の文字や帯が消える問題を修正しました。指定した保護は維持されます。'],
+  ['preview','查看交付检查结果','已知绑定的矩形 DDS 可在模型上回看。文件解析、内容对照与模型比对分别显示，游戏效果仍需在客户端确认。','Review an export','Preview rectangular DDS textures with known bindings on the model. Parsing, content checks and model comparisons are reported separately. Verify in-game results in the client.','出力結果を確認','割り当てが分かる長方形の DDS をモデル上で確認できます。解析、内容照合、モデル比較の結果を個別に表示します。ゲーム内の表示はクライアントで確認してください。']
+ ],
  '0.2.3':[
   ['preview','直接编辑','Rust CLI 可找到本机工作台，按图层 ID 连续编辑。用 ai find 搜索动作，按需查看参数。','Direct editing','The Rust CLI locates the running workbench and edits layers by ID. Use ai find to look up actions as needed.','直接編集','Rust CLI で起動中のワークベンチに接続し、レイヤー ID を指定して連続編集できます。操作は ai find で検索できます。'],
   ['preview','按需观察','复用相同视角的有效画面。常规预览 1024，精细布置可选 4K。导出精度保持不变。','Review on demand','Reuse current views. Preview at 1024 or choose 4K for precise placement. Export resolution stays unchanged.','必要なときに確認','同じ条件の画像を再利用します。通常は 1024、細かな配置には 4K を選べます。出力解像度は変わりません。'],
@@ -86,6 +94,10 @@ export function releaseFor(version,lang='zh-CN'){
  return (Object.hasOwn(releases,version)?releases[version]:[]).map(row=>({icon:row[0],title:row[i],text:row[i+1]}));
 }
 const details={
+ '0.2.4':{
+  intro:'适用于 Windows x64 的 0.2.0 至 0.2.3。请先备份工程，在设置中检查更新，下载后重启。',
+  tips:'目录查询不授予工程权限。提交结果不明确时可用原请求号查询 project.receipt。设置中可重新打开本次更新和新手教程。'
+ },
  '0.2.3':{
   intro:'适用于 Windows x64 的 0.2.0、0.2.1 和 0.2.2。保存工程后从设置检查更新，安装后重启。',
   tips:'共享 UV 可能同时影响多个表面。请先检查预览并备份工程。回读不验证游戏客户端显示，迁移包可能包含私有素材。'

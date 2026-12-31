@@ -60,11 +60,12 @@ async function image(project,shot,detail){
     if(detail)return result;
     const {id,width,height,file}=result.contact??result.frames[0];
     return {id,revision:result.revision,width,height,file,format:'png',cached:!!result.cached,
+      ...(result.requestedTextureSize!=null?{requestedTextureSize:result.requestedTextureSize,textureSize:result.textureSize,samplingReason:result.samplingReason}:{}),
       ...(result.warnings?.length?{warnings:result.warnings.slice(0,3)}:{}),
       ...(result.contact?{views:result.frames.length}:{})};
   }catch(e){return {error:e.message,retry:'observe_only'}}
 }
-export async function aiRequest(q,{peers,options,signal}){
+export async function aiRequest(q,{peers,options,signal,meter,activity}){
   const meta=describeInstance();
   check(q?.protocol===7&&q.pid===meta.pid&&q.cli===meta.cli&&q.build===meta.build,
     'build_mismatch',409,{protocol:7,build:meta.build});
@@ -85,6 +86,12 @@ export async function aiRequest(q,{peers,options,signal}){
   const scope=process.env.CHROMOVE_DECAL_PROJECT;
   const explicit=link?.project??q.project;
   const readOnly=!!(link?.readOnly||q.readOnly||process.env.CHROMOVE_AI_READ_ONLY==='1');
+  if(op==='stats'){
+    check(activity&&!token&&explicit==null,'stats_local_only',403);
+    check(['summary','show','clear','on','off'].includes(query),'stats_action');
+    check(!readOnly||['summary','show'].includes(query),'read_only',403);
+    return activity.command(query);
+  }
   if(op==='find'||op==='describe'){
     if(explicit!=null)check(idOk(explicit)&&(!scope||scope===explicit),'project_scope',403);
     return lookup({op,query,language,readOnly:readOnly||!!(explicit&&!options(explicit).allowed())});
@@ -98,23 +105,28 @@ export async function aiRequest(q,{peers,options,signal}){
   const writing=def.requiresRevision,connecting=name==='session.open';
   const pages=listeners.filter(x=>x.project===project);
   const needsView=connecting||writing||(!link&&!input.id&&['layer.get','observe.layer'].includes(name));
-  let selection,view,slot;
+  let selection,view,viewLayer,slot;
   if(needsView){
     check(!link?.view||pages.some(x=>x.aiId===link.view),'view_changed',409);
     if(pages.length){
       const states=await Promise.all(pages.map(ask));
-      check(states.every(Boolean),'view_unavailable',409);
-      check(states.every(s=>!s.pending),'unsaved_edits',409);
+      check(states.every(Boolean),'view_unavailable',409,{project,retry:'ai connect --project '+project});
+      check(states.every(s=>!s.pending),'unsaved_edits',409,{project,review:'save_or_finish_manual_edit'});
       const current=states[0];
       if(pages.length>1&&(link?.view||!input.id&&!link))check(false,'choose_view',409,{missing:['id']});
       if(pages.length===1){
         view=pages[0].aiId;slot=current.slot;
         check(!link?.slot||link.slot===slot,'material_changed',409);
+        // Only a session which inherited the UI selection follows that view.
+        // Explicit stable IDs remain usable when the artist selects another row.
+        if(writing&&link?.viewLayer&&!input.id)
+          check(current.layer===link.viewLayer,'selection_changed',409,{project,retry:'ai connect --project '+project});
         if(!link&&!Object.hasOwn(input,'id')&&current.layer){
           check(current.revision===read(project).revision,'view_outdated',409);
           selection={id:current.layer,slot};
           if(connecting){
             check(input.slot==null||input.slot===slot,'material_changed',409);
+            viewLayer=current.layer;
             Object.assign(input,selection);
           }
           else if(writing&&q.project==null&&name==='layer.opacity')input.revision??=current.revision;
@@ -130,8 +142,9 @@ export async function aiRequest(q,{peers,options,signal}){
   signal.throwIfAborted();
   let result;
   try{
-    result=await dispatch(project,{name,input},{...settings,selection,view,slot,readOnly,signal});
+    result=await dispatch(project,{name,input},{...settings,selection,view,viewLayer,slot,readOnly,signal,meter});
   }catch(e){
+    if(e.message==='unknown_action')e.details={...e.details,help:'ai find KEYWORD'};
     if(e.message==='action_parameters'&&e.details?.name===name){
       const missing=requiredFields(name,input);
       e.details={...e.details,missing,help:'ai describe '+name};

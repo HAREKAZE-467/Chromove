@@ -40,7 +40,7 @@ use std::{
 
 const ROOT_HELP: &str = r##"Arachne · 离线涂装速查（UV 左上原点，右、下为正，范围 0..1）
   ai run layer.opacity --session TOKEN --stdin  读取 JSON 修改已选层。ai --help 查询连接、调用与观察。
-  已有工作 ID 就从 view 开始。否则 project open scene.arcd --json 取 ID。
+  已知工作 ID 可直接运行目标命令。需要从归档建立工作副本时用 project open scene.arcd --json。
   view --project ID --regions regions.json --output axes.png  只读方向图，红向右、绿向下
   layout --project ID --regions regions.json --brief  量可印面毫米尺寸。无区域文件可先用 --islands --json
   draw --project ID --regions regions.json --from layers.json --preview draft.png --brief
@@ -60,7 +60,8 @@ const ROOT_HELP: &str = r##"Arachne · 离线涂装速查（UV 左上原点，�
   material layers --slot Shell --project ID --kind text --fields id,color,bounds,content,editable --brief
   text set --project ID --layer-id ID --text A12 --tracking 4
   material preview --project ID --slot Shell --crop 0.2,0.3,0.5,0.4 --size 4096 --output crop.png
-每槽最多 64 层。--brief 精简回执，--json 完整回执。view --size 128..1024。
+涂装层按资源管理，draw 单批最多 64 个图形。离线命令可用 --brief 精简回执、--json 完整回执。layout --islands 支持 --limit。
+ai 不接受 --brief 或 --limit。view --size 128..1024。
 project 还支持 undo、redo、history。其他命令：part 建模、mesh 网格、asset 素材、render 路径追踪（须启动本机工作台）。
 运行 arachne guide 重看此流程，命令参数见 arachne <命令> -h。"##;
 
@@ -805,10 +806,6 @@ fn brief(mut value: Value, projected: bool) -> Value {
     if let Some(rows) = value.get_mut("slots").and_then(Value::as_array_mut) {
         for row in rows {
             layers(row, projected);
-            if let Some(n) = row["layerCount"].as_u64() {
-                row["remainingLayers"] =
-                    json!((arachne_paint::LAYER_LIMIT as u64).saturating_sub(n));
-            }
         }
         if let Some(fields) = value.as_object_mut() {
             fields.remove("objects");

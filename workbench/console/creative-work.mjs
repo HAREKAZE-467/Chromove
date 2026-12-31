@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: GPL-3.0-only
 import {read,currentProjectRevision} from './store.mjs';
+import {sizes} from './public/visual-sampling.mjs';
 import {brief,batch} from './paint-batch.mjs';
 import {visualRound} from './visual-round.mjs';
 
@@ -16,7 +17,7 @@ function roundReceipt(s,q){
 
 // One write at most. Inspection is deliberately outside the commit boundary.
 // The caller decides what to do with the evidence, including when capture fails.
-export async function work(id,q,{origin,signal,allowed,onCommit,snapshot}){
+export async function work(id,q,{origin,signal,allowed,onCommit,snapshot,meter}){
   const t=performance.now();
   requireWork(q&&typeof q==='object'&&!Array.isArray(q)&&
     Object.keys(q).every(k=>['round','operations','observe','revision','requestId','since','timing'].includes(k)),'work_fields');
@@ -43,7 +44,7 @@ export async function work(id,q,{origin,signal,allowed,onCommit,snapshot}){
   result.id=id;
   result.write=committed?'committed':result.replayed?'replayed':'none';
   const ready=performance.now();
-  if(committed)onCommit(result);
+  if(committed){meter?.phase('writeMs',ready-t);onCommit(result)}
   if(q.observe!==undefined){
     try{
       const rev=result.committedRevision??result.revision;
@@ -51,9 +52,11 @@ export async function work(id,q,{origin,signal,allowed,onCommit,snapshot}){
       requireWork(currentProjectRevision(id)===rev&&
         (q.observe.revision==null||q.observe.revision===rev),'visual_revision_changed',409);
       const {observeProject}=await import('./visual-session.mjs');
-      result.observation=await observeProject(id,{compact:true,...q.observe,revision:rev},{origin,signal,allowed:canCommit});
+      result.observation=await observeProject(id,{compact:true,...q.observe,revision:rev},{origin,signal,allowed:canCommit,meter});
     }catch(e){
       result.observation={error:e.message,revision:currentProjectRevision(id),retry:'observe_only'};
+      if(['visual_texture_budget','visual_texture_unsupported','visual_render_failed'].includes(e.message))
+        Object.assign(result.observation,{supportedTextureSizes:sizes,requestedTextureSize:q.observe.textureSize??q.observe.size??1024});
     }
   }
   if(q.timing)result.timing={commandMs:Math.round(ready-t),totalMs:Math.round(performance.now()-t)};

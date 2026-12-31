@@ -110,14 +110,11 @@ impl MaterialImageCache {
             policy: Policy::Preview { max_entries: 16 } }
     }
 
-    pub(crate) fn preview_image(&mut self, file: PathBuf, channels: u8) -> Result<Arc<MaterialImage>> {
-        self.load(Key { file, channels, edge: 2048, atlas_side: None, profile: String::new() }, None, false)
-    }
-
-    pub(crate) fn preview_mask(&mut self, file: PathBuf, side: usize) -> Result<Arc<MaterialImage>> {
-        self.load(Key {
-            file, channels: 1, edge: 2048, atlas_side: Some(side), profile: String::new(),
-        }, None, false)
+    // The shared LRU can evict an image still pinned by this frame. Deduplicate
+    // by decode key for the entire job, including masks, and spill overflow.
+    pub(crate) fn frame_image(&mut self, preview: &mut Self, file: PathBuf, channels: u8,
+        atlas_side: Option<usize>) -> Result<Arc<MaterialImage>> {
+        self.load(Key { file, channels, edge: 2048, atlas_side, profile: String::new() }, Some(preview), true)
     }
 
     pub(crate) fn bake_image(&mut self, file: PathBuf, channels: u8) -> Result<Arc<MaterialImage>> {
@@ -182,7 +179,7 @@ impl MaterialImageCache {
                     if !spill {
                         return Err("材质图像超过本次合成的内存预算".into());
                     }
-                    image = Arc::new(image.spill()?);
+                    image = Arc::new(image.spill().map_err(|e| format!("材质缓存暂存失败，请释放临时磁盘空间或降低预览采样 ({e})"))?);
                     bytes = 0;
                 }
                 self.entries.insert(

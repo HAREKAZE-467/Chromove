@@ -1,7 +1,7 @@
 //! Prepare archived paint and render state for project restoration.
 
 use super::{
-    layer_batch::{identifier, LAYER_LIMIT},
+    layer_batch::identifier,
     material_stack::material_edit_field,
     paint_stroke,
     render_options::Catalog,
@@ -69,9 +69,6 @@ fn stored_stroke(value: Value, mask: bool) -> Result<()> {
 fn layers(input: Option<&RawValue>) -> Result<()> {
     let entries: Vec<&RawValue> =
         serde_json::from_str(input.ok_or(LAYERS)?.get()).map_err(|_| LAYERS)?;
-    if entries.len() > LAYER_LIMIT {
-        return Err(LAYERS);
-    }
     for raw in entries {
         let layer: Fields<'_> = serde_json::from_str(raw.get()).map_err(|_| ATTRIBUTES)?;
         let kind = layer

@@ -16,6 +16,7 @@ import {checkRelease} from './check-release.mjs';
 import {generateDesktopUpdate} from './windows-desktop-update.mjs';
 import {stagePlugins} from './stage-wt-plugins.mjs';
 import {stageWorkbench} from './stage-workbench.mjs';
+import {verifyWindowsPreview} from './verify-windows-preview.mjs';
 import {Data,NtExecutable,NtExecutableResource,Resource} from 'resedit';
 
 const root=path.resolve(import.meta.dirname,'..');
@@ -96,6 +97,7 @@ try{
   const helpers=nativeWindows?host:path.dirname(process.env.ARACHNE_WINDOWS_PAINT_KERNEL);
   for(const name of ['chromove-hd-preview.exe','d3-uv-mask.exe'])
     await copy(path.join(helpers,name),path.join(consoleOut,name));
+  await verifyWindowsPreview(path.join(helpers,'chromove-hd-preview.exe'),workspace);
   const inputs=await stageReleaseDemo(workspace,hostTool);
   for(const name of ['Rust-LICENSE-APACHE.txt','Rust-LICENSE-MIT.txt','Rust-PNG-LICENSES.txt','Rust-ICC-LICENSES.txt','Rust-TIFF-LICENSES.txt','Rust-FONT-LICENSES.txt','Rust-SELECTION-LICENSES.txt','Rust-MCP-LICENSES.txt','Rust-UPLOAD-LICENSES.txt','Rust-CLI-LICENSES.txt'])
     await copy(path.join(root,'release-support/licenses',name),path.join(resources,'licenses',name));

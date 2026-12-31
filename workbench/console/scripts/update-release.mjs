@@ -23,7 +23,7 @@ export async function signingKey(file){
 
 // Offsets are relative to a single range-capable release asset. The adjacent
 // signed index lets clients plan without first downloading the archive.
-export async function generateUpdate({workspace,output,host,key,notes='',channel='preview',base:baseline}){
+export async function generateUpdate({workspace,output,host,key,notes='',channel='preview',base:baseline,validateFiles}){
   const {buildId,version,platform}=host;
   const base=asset(channel,platform);
   if(baseline)ensure(baseline.updateProtocol===2&&baseline.platform===platform&&baseline.updateKey===host.updateKey&&
@@ -35,13 +35,14 @@ export async function generateUpdate({workspace,output,host,key,notes='',channel
     try{
       for(const name of (await walk(workspace)).sort()){
         const file=path.join(workspace,name),data=await fs.readFile(file);
-        const hash=sha(data),exec=!!((await fs.stat(file)).mode&0o111);
+        const hash=sha(data),exec=(platform==='windows-x64'&&name==='workbench/console/chromove-hd-preview.exe')||!!((await fs.stat(file)).mode&0o111);
         const reuse=baseline&&await verified(baseline.root,{name,size:data.length,hash,exec});
         const packed=reuse?null:await compress(data);
         files.push([name,data.length,hash,packed?.length??0,exec]);
         if(packed)await handle.writeFile(packed);
       }
     }finally{await handle.close();}
+    if(validateFiles)await validateFiles(files);
     const mode=baseline?{protocol:2,baseVersion:baseline.version,baseBuildId:baseline.buildId}:{protocol:1};
     const payload=JSON.stringify({...mode,host:1,storage:1,read:[1,2],buildId,version,platform,channel,notes,files});
     const signature=sign(null,Buffer.from(payload),key).toString('base64');

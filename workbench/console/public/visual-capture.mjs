@@ -13,7 +13,7 @@ import {surfaceGuideSvg} from './surface-design-guide.mjs';
 import {liveChannelFormat,rasterLiveChannel} from './uv-selection-geometry.mjs';
 export {viewSets};
 
-const sizes=[512,1024,2048,4096];
+import {sizes,textureSampling} from './visual-sampling.mjs';
 const surface=(width,height=width)=>{
   const c=document.createElement('canvas');c.width=width;c.height=height;return c;
 };
@@ -150,6 +150,7 @@ async function flatFrame(doc,options,signal,emit){
   check(kind!=='layer'||typeof layerId==='string'&&layerId.length>0,'visual_unknown_layer');
   const crop=region(options.crop);
   const sourceSize=options.textureSize??(options.crop?4096:size);
+  if(sourceSize===8192)throw Error('visual_texture_unsupported');
   check(sizes.includes(sourceSize));
   const src=documentId?await imageFrame(doc,{documentId,layerId,size:sourceSize},signal):
     await textureFrame(doc,{textureSet,channel,layerId,size:sourceSize,uvGuide},signal);
@@ -237,9 +238,11 @@ async function run(doc,options,{signal=new AbortController().signal,read,viewpor
   // original design never change size. Report the actual sampling tier.
   const maps=[doc.paint,...Object.values(doc.paint.textureSets??{})].reduce((count,stack)=>
     count+Object.keys(livePaintTextureSpaces(activePaintChannels(stack))).length,0);
-  const fits=n=>maps*n*n*4<=512*1024*1024;
-  const textureSize=options.textureSize??sizes.findLast(n=>n<=size&&fits(n));
-  check(sizes.includes(textureSize)&&fits(textureSize),'visual_texture_budget');
+  // The DDS readback path has its own binding and byte checks. Never resample it.
+  if(skin)check(skin.textureBytes<=512*1024*1024,'visual_texture_budget');
+  const tier=textureSampling(options.textureSize===undefined?size:options.textureSize,
+    skin?true:options.exactTexture,skin?0:maps);
+  const {textureSize}=tier;
   // One renderer, pose rig and material set in the service-owned page.
   // Interactive tabs and readback from disk always use independent studios.
   const start=performance.now();
@@ -277,7 +280,8 @@ async function run(doc,options,{signal=new AbortController().signal,read,viewpor
       try{
         const frame=frameScene(scene,{...settings,view,crop},current);
         ({camera,record}=frame);
-        src=studio.render(camera,lighting,frame.width,frame.height);
+        try{src=studio.render(camera,lighting,frame.width,frame.height)}
+        catch(e){if(e.message?.startsWith('visual_')||signal.aborted)throw e;throw Error('visual_render_failed')}
         output=frameCanvas(src,transparent);
       }catch(e){
         if(!warnings||!['visual_empty_frame','visual_edge_on','visual_subject_outside'].includes(e.message))throw e;
@@ -286,7 +290,8 @@ async function run(doc,options,{signal=new AbortController().signal,read,viewpor
         continue;
       }finally{if(timing)timing.render+=performance.now()-begin}
       try{
-        await emit(output,{viewIndex:index,modelSha256,vehicle,...axes,view:config.name??view,subject,poses,crop,transparent,textureSize,
+        const sampling=skin?{textureMaps:skin.report.rows.map(({slot,role,w,h})=>({slot,role,w,h}))}:tier;
+        await emit(output,{viewIndex:index,modelSha256,vehicle,...axes,view:config.name??view,subject,poses,crop,transparent,...sampling,
           lighting,camera:record,points:await probe(scene,camera,points,doc,signal),
           bounds:[scene.world.min.toArray(),scene.world.max.toArray()],
           subjects:limitedList(scene.subjects.keys()),subjectCount:scene.subjects.size,

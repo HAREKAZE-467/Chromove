@@ -14,7 +14,7 @@ const pbr={color:'#rrggbb',metallic:'0..1',roughness:'0..1'};
 const fill={name:'layer name',slot:layer.slot,...pbr,opacity:'0..1',parentId:'group ID'};
 const uv={x:'0..1 from left',y:'0..1 from top',scale:'UV width fraction',rotation:'degrees'};
 const image={documentId:'canvas ID',layerId:'canvas layer ID'};
-const view={vehicle:'generic, air, ground or sea',view:'one camera name',points:'screen points',uvGuide:'boolean',views:'camera names or records[]',forward:'e.g. +z',size:'512|1024 (default)|2048|4096',textureSize:'optional source sampling',crop:'[x,y,w,h] normalized',before:'frame IDs[]',fresh:'render again',bypass:'skip reuse',lighting:'lighting preset',poses:'part poses',subject:'model part',transparent:'boolean',textureSet:'slot',layerId:'layer ID',documentId:'canvas ID',channel:'color|metallic|roughness|normal|height|ao|emission|alpha'};
+const view={vehicle:'generic, air, ground or sea',view:'one camera name',points:'screen points',uvGuide:'boolean',views:'camera names or records[]',forward:'e.g. +z',size:'512|1024 (default)|2048|4096',textureSize:'model texture upper bound: 512|1024|2048|4096|8192 (output size unchanged)',exactTexture:'boolean, model only: require exact sampling (512|1024|2048|4096)',crop:'[x,y,w,h] normalized',before:'frame IDs[]',fresh:'render again',bypass:'skip reuse',lighting:'lighting preset',poses:'part poses',subject:'model part',transparent:'boolean',textureSet:'slot',layerId:'layer ID',documentId:'canvas ID',channel:'color|metallic|roughness|normal|height|ao|emission|alpha'};
 define('session.open','连接当前工程并取得修订','协作连接','session',layer);
 define('session.sync','确认当前修订并清除旧选中目标','协作连接','session',{revision:'current revision'},['revision']);
 define('session.close','释放本次连接','协作连接','session');
@@ -80,7 +80,7 @@ define('asset.list','工程素材清单','素材库');
 define('asset.import','导入指定 PNG 为工程素材','素材导入','write',{name:'filename.png',data:'PNG base64 or use --png FILE',imageLayer:'optional {documentId,x,y,scale} in a project canvas'},['name','data']);
 define('canvas.list','素材画布与可编辑图层','素材创作台');
 define('canvas.create','新建素材画布','素材创作台','edit',{name:'name',width:'pixels, default 4096',height:'pixels, default 4096' });
-define('canvas.add','添加画布图层','素材创作台','edit',{documentId:image.documentId,index:'stack index',parentId:'parent layer',kind:'pixel|image|group',patch:'layer properties'},['documentId','kind']);
+define('canvas.add','添加画布图层','素材创作台','edit',{documentId:image.documentId,index:'stack index',parentId:'parent layer',kind:'pixel|image|group|shape',patch:'layer properties. For a path use shape.geometry. Handles are offsets from each anchor.'},['documentId','kind']);
 define('canvas.update','编辑画布图层','素材创作台','edit',{...image,patch:'changed layer fields'},['documentId','layerId','patch']);
 define('element.search','查找内置图形','内置图形库','read',{query:'keyword',offset:'first match'});
 define('element.describe','仅查看一个图形的参数','内置图形库','read',{element:'builtin ID',version:'default 1'},['element']);
@@ -161,8 +161,12 @@ export function describeAction(id){
 }
 export function searchActions(query=''){
   const terms=query.trim().toLowerCase().split(/\s+/);
-  return actions.filter(a=>terms.every(t=>[a.id,a.title,a.gui,a.description,...a.aliases??[]].join(' ').toLowerCase().includes(t)))
-    .map(({id,title,mode})=>({id,title,mode}));
+  // Existing visual scripts consume catalog order. Append intent hits only.
+  const legacy=actions.filter(a=>terms.every(t=>[a.id,a.title,a.gui,a.description,...a.aliases??[]].join(' ').toLowerCase().includes(t)));
+  const matches=relatedActions(query);
+  return [...legacy,...matches.filter(a=>!legacy.includes(a))].map(({id,title,mode})=>({
+    id,title,mode,...searchHint(id,query)
+  }));
 }
 export function directory(){
   const groups={};
@@ -173,6 +177,7 @@ export function directory(){
 // Synonyms add search terms only. They never act as executable aliases.
 // Descriptions, availability and accepted parameters still come from actions.
 export const intents = {
+  'canvas.add':['添加画布图层','キャンバスにレイヤーを追加','add canvas layer','贝塞尔曲线','贝塞尔','ベジェ曲線','ベジエ曲線','bezier curve','bézier path','bezier path','bézier curve'],
   'layer.opacity':['透明度','不透明度','透過率','opacity','transparency'],
   'assistant.layer':['图层','レイヤー','layer'],
   'layer.list':['图层列表','图层锁定','レイヤー一覧','list layers','locked layers'],
@@ -193,7 +198,9 @@ export const intents = {
   'surface.select':['选面','选择表面','保存选区','面選択','面を選択','面を選ぶ','select surface','select faces','save selection'],
   'surface.pick':['表面拾取','面を取得','pick face'],
   'surface.list':['已保存选区','保存済みの選択','saved selections'],
-  'surface.unwrap':['展开','重新展平','展開','unwrap','unfold'],
+  'surface.unwrap':['展开','重新展平','展開','unwrap','unfold','再展开'],
+  'surface.preview':['展开预览','检查展开','展開を確認','preview unwrap'],
+  'surface.preflight':['共享UV','共享纹素','回贴范围','UV共有','shared UV'],
   'surface.project':['投影','投射','投影デカール','project decal','projection','project onto'],
   'surface.apply':['回贴','貼り戻し','apply draft'],
   'surface.place':['原UV布置','UV貼り付け','place decal'],
@@ -207,8 +214,18 @@ export const intents = {
   'studio.viewport':['隔离','隐藏物体','框选','定位UV','単独表示','非表示','矩形選択','isolate','box select','hide objects'],
   'studio.transform':['自由变换','镜像','自由変形','反転','transform selection','flip','mirror'],
   'studio.sample':['取色','スポイト','sample color'],
-  'design.tile':['无缝','平铺','タイル','seamless'],
-  'design.repeat':['路径排列','パスに沿う','repeat along path'],
+  'design.tile':['无缝','平铺','纹样','タイル','seamless','repeat pattern'],
+  'design.repeat':['路径排列','沿路径排列','沿线排列','路径文字','文字沿路径','パスに沿う','repeat along path','text on path'],
+  'design.styles':['全局配色','整体调色','配色を変更','global palette','渐变','描边','轮廓','gradient','outline','グラデーション','縁取り'],
+  'design.targets':['渐变目标','描边目标','轮廓目标','style targets','スタイルの対象'],
+  'assistant.index':['母版','实例清单','图层关联','master groups','マスター一覧'],
+  'assistant.component':['编辑母版','母版实例','linked groups','マスター編集'],
+  'layer.group':['图层编组','组合图层','グループ化','group layers'],
+  'text.set':['换字','改字','修改文字','文字を変更','edit text'],
+  'observe.history':['拍摄记录','观察记录','撮影履歴','view history'],
+  'observe.layer':['单层预览','单独看图层','単一レイヤー','preview layer'],
+  'canvas.list':['素材画布','源画布','キャンバス一覧','list canvases'],
+  'project.dependencies':['资源依赖','缺失素材','リンク切れ','missing resources'],
   'history.undo':['撤销','撤回修改','元に戻す','取り消し','undo'],
   'history.redo':['重做','やり直し','redo'],
   'project.receipt':['回执','提交结果','操作履歴照会','request status'],
@@ -216,6 +233,44 @@ export const intents = {
   'export.backup':['另存','保存工程','バックアップ','名前を付けて保存','save project','backup'],
 };
 const normalize=s=>s.normalize('NFKC').toLowerCase().replace(/[\s_.\-]+/gu,'');
+// Only modes accepted by surface.create. The curve-box editor is GUI-only.
+const unwrapModes={
+ hull:['舰体','船体','舷侧','环绕','沿表面长度','船体展開','表面長','hull wrap','wrap by surface length'],
+ wrap:['绕轴','轴向环绕','軸周り','axis wrap'],
+ cylinder:['圆柱展开','炮管展开','円柱','cylindrical'],
+ bridge:['跨板','接边','パネル接続','join panels'],
+ boards:['多板','装甲板展开','複数パネル','multi-panel'],
+ fold:['沿共边','折角展开','共有辺','unfold edges'],
+ curved:['局部曲面','曲面展开','局所曲面','curved surface'],
+ path:['路径条带','路径展开','経路に沿って展開','path unwrap'],
+ orthographic:['正交展开','正投影展開','orthographic unwrap'],
+ lowDistortion:['低变形','低畸变','低歪み','low distortion']
+};
+const isSurface=id=>id==='surface.unwrap'||id==='surface.preview';
+const compareTerms=['同机位','复拍','对照','比较','同じ視点','比較','compare views','same camera'];
+const modes=Object.entries(unwrapModes).flatMap(([mode,words])=>[mode,...words].map(word=>[normalize(word),mode]))
+ .sort(([a],[b])=>b.length-a.length);
+function modeFor(key){
+  return modes.find(([word,mode])=>word===key||word!==normalize(mode)&&key.includes(word))?.[1];
+}
+export function searchHint(id,query){
+  const key=normalize(query);
+  if(id==='canvas.add'&&/贝塞尔|ベジェ|ベジエ|b[eé]zier/.test(key))return {input:{documentId:'<documentId>',kind:'shape'},inspect:'canvas.add'};
+  if(id==='assistant.index'&&/母版|实例清单|图层关联|mastergroups|マスター/.test(key))
+    return {input:{kind:'components',slot:0,offset:0}};
+  if(id==='design.styles'&&/渐变|描边|轮廓|gradient|outline|グラデーション|縁取り/.test(key))
+    return {inspect:'design.targets',bindingModes:/渐变|gradient|グラデーション/.test(key)?['gradient']:['outline','stroke']};
+  if(id==='design.tile')return {input:{maps:{color:'<image>'},repeat:4}};
+  if(isSurface(id)){
+    const mode=modeFor(key);
+    if(mode)return {input:{selectionId:'<selectionId>',mode},...(mode==='path'?{needs:['route']}:{}),
+      ...(key==='环绕'?{alternatives:['wrap']}: {})};
+  }
+  if(id==='observe.model'&&compareTerms.some(t=>key.includes(normalize(t))))return {input:{before:['<frameId>'],views:['front-left']}};
+  if(id==='design.repeat')return {input:{documentId:'<documentId>',layerId:'<pathLayerId>',
+    ...(/文字|text/.test(key)?{textId:'<textLayerId>'}:{image:'<image>'})}};
+  return {};
+}
 const terms=new Map(actions.map(a=>[a.id,{
   labels:[a.id,a.title,...intents[a.id]??[],...a.aliases??[]].map(normalize),
   context:normalize([a.description,a.gui].join(' '))
@@ -228,8 +283,11 @@ export function relatedActions(query,candidates=actions,limit=4){
   if(!text||text.length>160)return [];
   const exact=candidates.find(a=>a.id.toLowerCase()===text);
   if(exact)return [exact];
+  if(/^[a-z]+\.[\w.]+$/i.test(text))return [];
   const key=normalize(text),words=text.split(/[\s_.-]+/u).filter(Boolean);
   if(!/[\p{L}\p{N}]/u.test(key))return [];
+  const mode=modeFor(key),preview=/预览|检查|確認|preview/.test(key);
+  const compare=compareTerms.some(t=>key.includes(normalize(t)));
   return candidates.map(a=>{
     const entry=terms.get(a.id);
     if(!entry)return [a,0];
@@ -243,6 +301,8 @@ export function relatedActions(query,candidates=actions,limit=4){
     }
     if(!score&&context.includes(key))score=80;
     if(!score&&words.length>1&&words.every(w=>labels.some(t=>t.includes(w))||context.includes(w)))score=60;
+    if(mode&&isSurface(a.id))score=(a.id==='surface.preview')===preview?1200:1100;
+    if(compare&&a.id==='observe.model')score=1100;
     return [a,score];
   }).filter(([,score])=>score).sort((a,b)=>b[1]-a[1]).slice(0,limit).map(([a])=>a);
 }
